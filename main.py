@@ -42,7 +42,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261120i"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261124a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -170,6 +170,29 @@ CREATE TABLE IF NOT EXISTS book_requests(
   created_at TEXT, updated_at TEXT, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_book_requests_state ON book_requests(state);
 CREATE INDEX IF NOT EXISTS idx_book_requests_work ON book_requests(provider_id);
+CREATE TABLE IF NOT EXISTS games(
+  id INTEGER PRIMARY KEY, title TEXT, slug TEXT, cover TEXT, backdrop TEXT, year INTEGER,
+  release_date TEXT, platforms TEXT, genres TEXT, developer TEXT, publisher TEXT, franchise TEXT,
+  rating REAL, rating_count INTEGER, game_type INTEGER, ttb_main REAL, ttb_extra REAL,
+  ttb_complete REAL, ttb_checked TEXT, details TEXT, last_refreshed TEXT);
+CREATE TABLE IF NOT EXISTS game_states(
+  user_id INTEGER, game_id INTEGER, state TEXT, platform TEXT, minutes INTEGER DEFAULT 0,
+  rating INTEGER, completed INTEGER DEFAULT 0, started_at TEXT, finished_at TEXT,
+  last_played_at TEXT, added_at TEXT, updated_at TEXT, PRIMARY KEY(user_id, game_id));
+CREATE TABLE IF NOT EXISTS game_sessions(
+  id INTEGER PRIMARY KEY, user_id INTEGER, game_id INTEGER, started_at TEXT, ended_at TEXT,
+  minutes INTEGER, source TEXT, ext_id TEXT, meta TEXT, created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_gsessions_user ON game_sessions(user_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_gsessions_game ON game_sessions(user_id, game_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_gsessions_ext ON game_sessions(ext_id);
+CREATE TABLE IF NOT EXISTS game_accounts(
+  user_id INTEGER, provider TEXT, account_id TEXT, display TEXT, region TEXT, key_fp TEXT,
+  linked_at TEXT, last_sync_at TEXT, last_ok_at TEXT, last_error TEXT, cursor TEXT,
+  PRIMARY KEY(user_id, provider));
+CREATE TABLE IF NOT EXISTS steam_playtime(
+  user_id INTEGER, appid INTEGER, minutes INTEGER, last_played INTEGER, game_id INTEGER,
+  name TEXT, polled_at TEXT, PRIMARY KEY(user_id, appid));
+CREATE TABLE IF NOT EXISTS game_external(source TEXT, ext TEXT, game_id INTEGER, PRIMARY KEY(source, ext));
 """
 
 
@@ -1274,6 +1297,10 @@ def headline_counts(con, uid, feats=None):
             FROM {kind}_states s JOIN {READ_TABLES[kind]} i ON i.id=s.{kind}_id
             WHERE s.user_id=?""", (uid,)).fetchone()
         out[READ_FEATURE[kind]], out[unit] = r["fin"], r["units"]
+    if (feats or {}).get("games"):
+        r = con.execute("""SELECT COUNT(*) n, COALESCE(SUM(minutes),0) m FROM game_states
+            WHERE user_id=? AND state<>'want'""", (uid,)).fetchone()
+        out["games"], out["game_hours"] = r["n"], round(r["m"] / 60)
     return out
 
 
@@ -2192,7 +2219,7 @@ def push_notif(con, user_id, ntype, title, body, link, dedup=None, seed=False):
 def review_link(item_type, item_id):
     if item_type == "episode":
         return f"show/{item_id // 1000000}/e/{(item_id % 1000000) // 1000}/{item_id % 1000}"
-    if item_type in ("movie", "book", "manga"):
+    if item_type in ("movie", "book", "manga", "game"):
         return f"{item_type}/{item_id}"
     return f"show/{item_id}"
 
@@ -2231,9 +2258,12 @@ def notify_new_review(item_type, item_id, actor):
             # wish, and a review would spoil the thing they haven't started
             rows = con.execute(f"""SELECT DISTINCT user_id FROM {item_type}_states
                 WHERE {item_type}_id=? AND state IN ('reading','finished')""", (item_id,)).fetchall()
+        elif item_type == "game":
+            rows = con.execute("""SELECT DISTINCT user_id FROM game_states
+                WHERE game_id=? AND state IN ('playing','finished','dropped')""", (item_id,)).fetchall()
         else:
             rows = con.execute("SELECT DISTINCT user_id FROM watches WHERE show_id=?", (item_id,)).fetchall()
-        verb = "read" if item_type in ("book", "manga") else "watched"
+        verb = "read" if item_type in ("book", "manga") else "played" if item_type == "game" else "watched"
         link, title = review_link(item_type, item_id), f"{_actor_name(actor)} reviewed something you {verb}"
         for r in rows:
             if r["user_id"] != actor["id"]:
@@ -2805,7 +2835,7 @@ def dashboard(user=Depends(current_user)):
         # recent shared reviews across the household — reading is opt-in, so book /
         # manga reviews only reach members who switched that shelf on
         feats = user_feats(user)
-        hidden = [t for t, f in READ_FEATURE.items() if not feats.get(f)] or [""]
+        hidden = [t for t, f in {**READ_FEATURE, "game": "games"}.items() if not feats.get(f)] or [""]
         reviews = con.execute(f"""
           SELECT r.item_type, r.item_id, r.rating, r.body, r.updated_at,
                  u.username, u.display_name, u.avatar
@@ -2842,7 +2872,8 @@ def dashboard(user=Depends(current_user)):
                 title = row and f'{row["title"]} · S{se} E{nu}'
             else:
                 tbl, img = {"show": ("shows", "poster"), "movie": ("movies", "poster"),
-                            "book": ("books", "cover"), "manga": ("manga", "cover")}.get(t, (None, None))
+                            "book": ("books", "cover"), "manga": ("manga", "cover"),
+                            "game": ("games", "cover")}.get(t, (None, None))
                 row = tbl and con.execute(f"SELECT title, {img} AS poster FROM {tbl} WHERE id=?",
                                           (iid,)).fetchone()
                 title = row and row["title"]
@@ -2865,9 +2896,22 @@ def dashboard(user=Depends(current_user)):
             if feats.get(key):
                 reading_now += [{**it, "kind": kind} for it in rd[key]["reading"]]
         reading_now.sort(key=lambda x: x.get("last_read_at") or x.get("started_at") or "", reverse=True)
+    # Now playing — games on the Playing shelf, most recently played first
+    playing = []
+    if feats.get("games"):
+        with db() as con:
+            playing = [_game_out(r) for r in con.execute("""
+                SELECT g.*, s.state, s.platform, s.minutes, s.rating AS user_rating, s.completed,
+                       s.started_at, s.finished_at, s.last_played_at, s.added_at
+                FROM game_states s JOIN games g ON g.id=s.game_id WHERE s.user_id=? AND s.state='playing'
+                ORDER BY COALESCE(s.last_played_at, s.updated_at) DESC LIMIT 12""", (uid,))]
+            last = _gm_last_sessions(con, uid, [g["id"] for g in playing])
+            for g in playing:
+                g["last"] = last.get(g["id"])
     with db() as con:
         enrich_show_cards(con, uid, wl_rail)
     return {
+        "playing": playing,
         "up_next": home_data["watch_next"],
         "stale": home_data["stale"],
         "watchlist": wl_rail,
@@ -3777,7 +3821,7 @@ async def set_features(request: Request, user=Depends(current_user)):
             feats = json.loads(u["features"]) if u and u["features"] else {}
         except ValueError:
             feats = {}
-        for k in ("books", "manga"):
+        for k in ("books", "manga", "games"):
             if k in body:
                 feats[k] = 1 if body[k] else 0
         con.execute("UPDATE users SET features=? WHERE id=?", (json.dumps(feats), user["id"]))
@@ -8987,6 +9031,1142 @@ def service_worker():
                         headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
+# ---------------------------------------------------------------- games (opt-in)
+# Video games, per-user opt-in like reading (users.features {"games": 1}). Catalogue and
+# art come from IGDB (Twitch client credentials, admin-set in Settings › Household). Play
+# can arrive three ways: logged by hand, Riot match history (League of Legends + TFT,
+# one game_sessions row per match) and Steam playtime deltas. game_states.minutes is the
+# running total for a game; every session that lands adds its minutes to it, deleting
+# one takes them back off, and editing the total by hand just moves the baseline.
+
+GAME_STATES = ("want", "playing", "paused", "finished", "dropped")
+IGDB_API = "https://api.igdb.com/v4"
+IGDB_IMG = "https://images.igdb.com/igdb/image/upload"
+_igdb_lock = threading.Lock()
+_igdb_tok = {"token": None, "exp": 0.0, "cid": None}
+_igdb_last = [0.0]
+# IGDB game_type ids worth keeping in search: drop mods, forks, packs and updates
+GM_SKIP_TYPES = (5, 12, 13, 14)
+GM_TYPE_LABEL = {1: "DLC", 2: "Expansion", 3: "Bundle", 4: "Standalone expansion", 6: "Episode",
+                 7: "Season", 8: "Remake", 9: "Remaster", 10: "Expanded edition", 11: "Port"}
+GM_FIELDS = ("name,slug,cover.image_id,first_release_date,platforms.name,platforms.abbreviation,"
+             "genres.name,themes.name,game_modes.name,involved_companies.company.name,"
+             "involved_companies.developer,involved_companies.publisher,summary,total_rating,"
+             "total_rating_count,game_type,version_parent,parent_game.name,franchises.name,"
+             "collections.name,artworks.image_id,screenshots.image_id,url")
+
+
+def igdb_creds(con=None):
+    def read(c):
+        cid, sec = setting(c, "igdb_client_id"), setting(c, "igdb_client_secret")
+        return (cid, sec) if cid and sec else None
+    if con is not None:
+        return read(con)
+    with db() as c:
+        return read(c)
+
+
+def _igdb_token(cid, secret, force=False):
+    """A Twitch app token (client-credentials, ~60 days). Kept in memory and in settings,
+    so a restart doesn't mint a new one."""
+    if not force and _igdb_tok["token"] and _igdb_tok["cid"] == cid and _igdb_tok["exp"] > time.time() + 600:
+        return _igdb_tok["token"]
+    if not force:
+        with db() as con:
+            tok, exp = setting(con, "igdb_token"), float(setting(con, "igdb_token_exp") or 0)
+            if tok and exp > time.time() + 600 and setting(con, "igdb_token_cid") == cid:
+                _igdb_tok.update(token=tok, exp=exp, cid=cid)
+                return tok
+    r = httpx.post("https://id.twitch.tv/oauth2/token", timeout=20, params={
+        "client_id": cid, "client_secret": secret, "grant_type": "client_credentials"})
+    r.raise_for_status()
+    d = r.json()
+    exp = time.time() + int(d.get("expires_in") or 3600)
+    _igdb_tok.update(token=d["access_token"], exp=exp, cid=cid)
+    with db() as con:
+        for k, v in (("igdb_token", d["access_token"]), ("igdb_token_exp", str(exp)), ("igdb_token_cid", cid)):
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
+    return d["access_token"]
+
+
+def igdb(endpoint, query, creds=None, raise_errors=False):
+    """POST an Apicalypse query to IGDB. Returns the list it answers with, or None when
+    IGDB isn't configured or is unreachable. Paced under IGDB's 4 requests a second."""
+    creds = creds or igdb_creds()
+    if not creds:
+        if raise_errors:
+            raise HTTPException(503, "IGDB isn't set up — an admin adds it in Settings › Household")
+        return None
+    cid, secret = creds
+    for attempt in (0, 1):
+        try:
+            tok = _igdb_token(cid, secret, force=attempt == 1)
+            with _igdb_lock:
+                wait = 0.27 - (time.time() - _igdb_last[0])
+                if wait > 0:
+                    time.sleep(wait)
+                _igdb_last[0] = time.time()
+            r = httpx.post(f"{IGDB_API}/{endpoint}", content=query.encode(), timeout=20, headers={
+                "Client-ID": cid, "Authorization": f"Bearer {tok}", "Accept": "application/json"})
+            if r.status_code == 401 and attempt == 0:
+                continue
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(1.0)
+                continue
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:  # noqa: BLE001 — a flaky catalogue must never take a page down
+            if attempt == 1 or not isinstance(e, httpx.HTTPStatusError):
+                log.warning("igdb %s failed: %s", endpoint, e)
+                if raise_errors:
+                    raise HTTPException(502, "IGDB didn't answer — try again in a moment")
+                return None
+    return None
+
+
+def _igdb_img(image_id, size="t_cover_big_2x"):
+    return f"{IGDB_IMG}/{size}/{image_id}.jpg" if image_id else None
+
+
+def igdb_row(g):
+    """One IGDB game as Marquee's row: flat fields for the shelf, the rest in details."""
+    ts = g.get("first_release_date")
+    rel = datetime.fromtimestamp(ts).date().isoformat() if ts else None
+    comps = g.get("involved_companies") or []
+    dev = [c["company"]["name"] for c in comps if c.get("developer") and c.get("company")]
+    pub = [c["company"]["name"] for c in comps if c.get("publisher") and c.get("company")]
+    plats = [{"name": p.get("name"), "abbr": p.get("abbreviation") or p.get("name")}
+             for p in g.get("platforms") or [] if p.get("name")]
+    art = (g.get("artworks") or []) + (g.get("screenshots") or [])
+    gt = g.get("game_type")
+    gt = gt.get("id") if isinstance(gt, dict) else gt
+    franchise = ((g.get("franchises") or [{}])[0].get("name")
+                 or (g.get("collections") or [{}])[0].get("name"))
+    return {
+        "id": g["id"], "title": g.get("name"), "slug": g.get("slug"),
+        "cover": _igdb_img((g.get("cover") or {}).get("image_id")),
+        "backdrop": _igdb_img(art[0].get("image_id"), "t_1080p") if art else None,
+        "year": int(rel[:4]) if rel else None, "release_date": rel,
+        "platforms": plats, "genres": [x["name"] for x in g.get("genres") or [] if x.get("name")],
+        "themes": [x["name"] for x in g.get("themes") or [] if x.get("name")],
+        "modes": [x["name"] for x in g.get("game_modes") or [] if x.get("name")],
+        "developer": ", ".join(dev[:2]) or None, "publisher": ", ".join(pub[:2]) or None,
+        "franchise": franchise, "rating": round(g["total_rating"] / 10, 1) if g.get("total_rating") else None,
+        "rating_count": g.get("total_rating_count") or 0, "game_type": gt or 0,
+        "type_label": GM_TYPE_LABEL.get(gt or 0),
+        "parent": (g.get("parent_game") or {}).get("name") if isinstance(g.get("parent_game"), dict) else None,
+        "summary": g.get("summary") or "", "url": g.get("url"),
+        "screens": [_igdb_img(s.get("image_id"), "t_screenshot_big") for s in art[:8] if s.get("image_id")],
+    }
+
+
+def _gm_rank(q, r):
+    """IGDB's own search order surfaces obscure ports and fan games; a title match and how
+    many people have rated it are a far better guess at the game somebody meant."""
+    nq, nt = _norm_txt(q), _norm_txt(r["title"])
+    s = 0.0
+    if nt == nq:
+        s += 1000
+    elif nt.startswith(nq):
+        s += 300
+    elif nq in nt:
+        s += 120
+    s += math.log1p(r["rating_count"]) * 40
+    if r["game_type"] in (0, 8, 9, 10):
+        s += 60
+    elif r["game_type"] in (1, 6, 7, 3):
+        s -= 120
+    if r["release_date"] and r["release_date"] > date.today().isoformat():
+        s += 20          # an upcoming game is what people go looking for
+    return s
+
+
+def upsert_game(con, g):
+    """Write an igdb_row into the shared catalogue."""
+    con.execute("""INSERT INTO games(id,title,slug,cover,backdrop,year,release_date,platforms,genres,
+          developer,publisher,franchise,rating,rating_count,game_type,details,last_refreshed)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+          title=excluded.title, slug=excluded.slug, cover=COALESCE(excluded.cover,games.cover),
+          backdrop=COALESCE(excluded.backdrop,games.backdrop), year=excluded.year,
+          release_date=excluded.release_date, platforms=excluded.platforms, genres=excluded.genres,
+          developer=excluded.developer, publisher=excluded.publisher, franchise=excluded.franchise,
+          rating=excluded.rating, rating_count=excluded.rating_count, game_type=excluded.game_type,
+          details=excluded.details, last_refreshed=excluded.last_refreshed""",
+        (g["id"], g["title"], g["slug"], g["cover"], g["backdrop"], g["year"], g["release_date"],
+         json.dumps(g["platforms"]), ", ".join(g["genres"][:4]), g["developer"], g["publisher"],
+         g["franchise"], g["rating"], g["rating_count"], g["game_type"],
+         json.dumps({k: g[k] for k in ("summary", "themes", "modes", "screens", "url", "parent", "type_label")}),
+         datetime.now().isoformat()))
+
+
+def igdb_game(gid, raise_errors=False):
+    d = igdb("games", f"fields {GM_FIELDS}; where id = {int(gid)};", raise_errors=raise_errors)
+    return igdb_row(d[0]) if d else None
+
+
+def igdb_ttb(gid):
+    """How long it takes to beat (hours): main story, main + extras, completionist."""
+    d = igdb("game_time_to_beats", f"fields hastily,normally,completely,count; where game_id = {int(gid)};")
+    if not d:
+        return None
+    t = d[0]
+    hrs = lambda s: round(s / 3600, 1) if s else None
+    return {"main": hrs(t.get("hastily")), "extra": hrs(t.get("normally")),
+            "complete": hrs(t.get("completely")), "count": t.get("count")}
+
+
+def ensure_game(con, gid):
+    """The catalogue row for an IGDB id, fetched on first use. Returns False if IGDB doesn't know it."""
+    if con.execute("SELECT 1 FROM games WHERE id=?", (gid,)).fetchone():
+        return True
+    g = igdb_game(gid)
+    if not g:
+        return False
+    upsert_game(con, g)
+    return True
+
+
+def _game_out(r):
+    """A games row (optionally joined with the member's game_states) as the client sees it."""
+    k = r.keys()
+    try:
+        plats = json.loads(r["platforms"] or "[]")
+    except (TypeError, ValueError):
+        plats = []
+    out = {"id": r["id"], "title": r["title"], "cover": r["cover"], "backdrop": r["backdrop"],
+           "year": r["year"], "release_date": r["release_date"], "genres": r["genres"] or "",
+           "developer": r["developer"], "platforms": plats, "community_rating": r["rating"],
+           "ttb_main": r["ttb_main"] if "ttb_main" in k else None}
+    if "state" in k:
+        out.update({"state": r["state"], "platform": r["platform"], "minutes": r["minutes"] or 0,
+                    "rating": r["user_rating"] if "user_rating" in k else None,
+                    "completed": bool(r["completed"]), "started_at": r["started_at"],
+                    "finished_at": r["finished_at"], "last_played_at": r["last_played_at"],
+                    "added_at": r["added_at"]})
+    return out
+
+
+def _gm_last_sessions(con, uid, ids):
+    """The newest session per game — a card's "Win · Ahri 7/2/9" or "2 h yesterday"."""
+    if not ids:
+        return {}
+    out = {}
+    for r in con.execute(f"""SELECT s.* FROM game_sessions s JOIN (SELECT game_id, MAX(started_at) m
+            FROM game_sessions WHERE user_id=? AND game_id IN ({_ph(ids)}) GROUP BY game_id) x
+            ON x.game_id=s.game_id AND x.m=s.started_at WHERE s.user_id=?""", (uid, *ids, uid)):
+        try:
+            meta = json.loads(r["meta"]) if r["meta"] else None
+        except ValueError:
+            meta = None
+        out[r["game_id"]] = {"minutes": r["minutes"], "started_at": r["started_at"], "ended_at": r["ended_at"],
+                             "source": r["source"], "meta": meta}
+    return out
+
+
+def _gm_require(user):
+    if not _feats(user).get("games"):
+        raise HTTPException(403, "game tracking is off — switch it on in Settings")
+
+
+@app.get("/api/games/search")
+def games_search(q: str, user=Depends(current_user)):
+    q = (q or "").strip().replace('"', "")
+    if len(q) < 2:
+        return {"results": []}
+    rows, seen = [], set()
+    skip = ",".join(map(str, GM_SKIP_TYPES))
+    for v in _q_variants(q)[:2]:
+        d = igdb("games", f'search "{v}"; fields {GM_FIELDS}; '
+                          f"where version_parent = null & game_type != ({skip}); limit 40;",
+                 raise_errors=not rows) or []
+        for g in d:
+            if g["id"] not in seen:
+                seen.add(g["id"]); rows.append(igdb_row(g))
+        if len(rows) >= 8:
+            break
+    rows.sort(key=lambda r: -_gm_rank(q, r))
+    with db() as con:
+        mine = {r["game_id"]: r["state"] for r in con.execute(
+            "SELECT game_id, state FROM game_states WHERE user_id=?", (user["id"],))}
+    return {"results": [{**{k: r[k] for k in ("id", "title", "cover", "year", "release_date", "developer",
+                                                "rating", "type_label", "parent")},
+                         "platforms": [p["abbr"] for p in r["platforms"]][:5],
+                         "state": mine.get(r["id"])} for r in rows[:30]]}
+
+
+def _gm_add_state(con, uid, gid, state, platform=None, minutes=0, when=None):
+    now = when or datetime.now().isoformat()
+    con.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,started_at,finished_at,
+          last_played_at,added_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(user_id,game_id) DO UPDATE SET state=excluded.state,
+          platform=COALESCE(excluded.platform, game_states.platform),
+          started_at=COALESCE(game_states.started_at, excluded.started_at),
+          finished_at=COALESCE(excluded.finished_at, game_states.finished_at),
+          updated_at=excluded.updated_at""",
+        (uid, gid, state, platform, minutes, now if state in ("playing", "finished") else None,
+         now if state == "finished" else None, None, now, now))
+
+
+@app.post("/api/games/add")
+async def games_add(request: Request, user=Depends(current_user)):
+    body = await request.json()
+    gid = int_or_400(body.get("id"), "id")
+    state = body.get("state") or "want"
+    if state not in GAME_STATES:
+        raise HTTPException(400, "unknown game state")
+    platform = (body.get("platform") or "").strip()[:40] or None
+    g = await run_in_threadpool(igdb_game, gid, True)
+    if not g:
+        raise HTTPException(404, "IGDB doesn't know that game")
+    with db() as con:
+        upsert_game(con, g)
+        _gm_add_state(con, user["id"], gid, state, platform)
+    return {"ok": True, "id": gid}
+
+
+@app.get("/api/games")
+def games_shelf(user=Depends(current_user)):
+    uid = user["id"]
+    with db() as con:
+        rows = [_game_out(r) for r in con.execute("""
+            SELECT g.*, s.state, s.platform, s.minutes, s.rating AS user_rating, s.completed,
+                   s.started_at, s.finished_at, s.last_played_at, s.added_at
+            FROM game_states s JOIN games g ON g.id=s.game_id WHERE s.user_id=?
+            ORDER BY COALESCE(s.last_played_at, s.updated_at) DESC""", (uid,))]
+        # the last fortnight per game — "3 h this week" is what makes a Playing card useful
+        recent = {r["game_id"]: r for r in con.execute("""
+            SELECT game_id, SUM(minutes) mins, COUNT(*) n FROM game_sessions
+            WHERE user_id=? AND started_at >= ? GROUP BY game_id""",
+            (uid, (datetime.now() - timedelta(days=14)).isoformat()))}
+        accts = [dict(r) for r in con.execute(
+            "SELECT provider, display, last_ok_at, last_error FROM game_accounts WHERE user_id=?", (uid,))]
+        last = _gm_last_sessions(con, uid, [r["id"] for r in rows if r["state"] == "playing"])
+    for r in rows:
+        r["last"] = last.get(r["id"])
+        x = recent.get(r["id"])
+        r["recent_minutes"], r["recent_sessions"] = (x["mins"] or 0, x["n"]) if x else (0, 0)
+    today = date.today().isoformat()
+    shelves = {st: [r for r in rows if r["state"] == st] for st in GAME_STATES}
+    # wishlist titles that aren't out yet sort by release, soonest first
+    shelves["want"].sort(key=lambda r: (not (r["release_date"] and r["release_date"] > today),
+                                        r["release_date"] or "9999"))
+    return {"games": shelves, "accounts": accts,
+            "totals": {"games": len(rows), "minutes": sum(r["minutes"] for r in rows),
+                       "finished": len(shelves["finished"])}}
+
+
+def _gm_riot_summary(con, uid, gid):
+    """Win rate, form and favourite champions from synced League matches; placements for TFT."""
+    rows = con.execute("""SELECT minutes, started_at, meta FROM game_sessions
+        WHERE user_id=? AND game_id=? AND source='riot' ORDER BY started_at DESC LIMIT 400""",
+        (uid, gid)).fetchall()
+    if not rows:
+        return None
+    ms = []
+    for r in rows:
+        try:
+            ms.append({**json.loads(r["meta"] or "{}"), "minutes": r["minutes"]})
+        except ValueError:
+            pass
+    lol = [m for m in ms if m.get("product") == "lol" and not m.get("remake")]
+    tft = [m for m in ms if m.get("product") == "tft"]
+    out = {"matches": len(ms)}
+    if lol:
+        wins = sum(1 for m in lol if m.get("win"))
+        champs = {}
+        for m in lol:
+            c = champs.setdefault(m.get("champion") or "?", {"name": m.get("champion") or "?", "games": 0, "wins": 0,
+                                                             "k": 0, "d": 0, "a": 0})
+            c["games"] += 1; c["wins"] += 1 if m.get("win") else 0
+            c["k"] += m.get("k") or 0; c["d"] += m.get("d") or 0; c["a"] += m.get("a") or 0
+        top = sorted(champs.values(), key=lambda c: (-c["games"], -c["wins"]))[:5]
+        for c in top:
+            c["kda"] = round((c["k"] + c["a"]) / max(1, c["d"]), 2)
+        queues = {}
+        for m in lol:
+            q = m.get("queue") or "Other"
+            queues[q] = queues.get(q, 0) + 1
+        out["lol"] = {"games": len(lol), "wins": wins, "form": [bool(m.get("win")) for m in lol[:10]],
+                      "champions": top, "queues": sorted(queues.items(), key=lambda x: -x[1])[:4],
+                      "kda": round(sum((m.get("k") or 0) + (m.get("a") or 0) for m in lol)
+                                   / max(1, sum(m.get("d") or 0 for m in lol)), 2)}
+    if tft:
+        pl = [m["placement"] for m in tft if m.get("placement")]
+        out["tft"] = {"games": len(tft), "top4": sum(1 for p in pl if p <= 4), "wins": sum(1 for p in pl if p == 1),
+                      "avg": round(sum(pl) / len(pl), 2) if pl else None, "form": pl[:10]}
+    return out
+
+
+@app.get("/api/game/{gid}")
+def game_detail(gid: int, user=Depends(current_user)):
+    uid = user["id"]
+    with db() as con:
+        r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
+        stale = not r or not r["last_refreshed"] or r["last_refreshed"] < (datetime.now() - timedelta(days=14)).isoformat()
+    if stale:
+        g = igdb_game(gid)
+        if g:
+            with db() as con:
+                upsert_game(con, g)
+        elif not r:
+            raise HTTPException(404, "game not found")
+    with db() as con:
+        r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
+        need_ttb = r["ttb_checked"] is None or r["ttb_checked"] < (datetime.now() - timedelta(days=30)).isoformat()
+    if need_ttb:
+        t = igdb_ttb(gid)
+        with db() as con:
+            con.execute("UPDATE games SET ttb_main=?, ttb_extra=?, ttb_complete=?, ttb_checked=? WHERE id=?",
+                        ((t or {}).get("main"), (t or {}).get("extra"), (t or {}).get("complete"),
+                         datetime.now().isoformat(), gid))
+    with db() as con:
+        r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
+        item = _game_out(r)
+        try:
+            det = json.loads(r["details"] or "{}")
+        except ValueError:
+            det = {}
+        item.update({"summary": det.get("summary") or "", "themes": det.get("themes") or [],
+                     "modes": det.get("modes") or [], "screens": det.get("screens") or [],
+                     "url": det.get("url"), "slug": r["slug"], "publisher": r["publisher"],
+                     "franchise": r["franchise"], "type_label": det.get("type_label"), "parent": det.get("parent"),
+                     "ttb": {"main": r["ttb_main"], "extra": r["ttb_extra"], "complete": r["ttb_complete"]}})
+        st = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+        state = None
+        if st:
+            state = {k: st[k] for k in ("state", "platform", "minutes", "rating", "started_at",
+                                        "finished_at", "last_played_at")}
+            state["completed"] = bool(st["completed"])
+        sessions = [{"id": s["id"], "started_at": s["started_at"], "ended_at": s["ended_at"],
+                     "minutes": s["minutes"] or 0, "source": s["source"] or "manual",
+                     "meta": json.loads(s["meta"]) if s["meta"] else None}
+                    for s in con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=?
+                        ORDER BY started_at DESC LIMIT 40""", (uid, gid))]
+        agg = con.execute("""SELECT COUNT(*) n, COALESCE(SUM(minutes),0) m, MIN(started_at) first
+            FROM game_sessions WHERE user_id=? AND game_id=?""", (uid, gid)).fetchone()
+        house = [{**user_public(h), "state": h["state"], "rating": h["rating"], "minutes": h["minutes"] or 0}
+                 for h in con.execute("""SELECT u.*, s.state, s.rating, s.minutes FROM game_states s
+                     JOIN users u ON u.id=s.user_id WHERE s.game_id=? AND s.user_id<>?""", (gid, uid))
+                 if _feats(h).get("games")]
+        riot = _gm_riot_summary(con, uid, gid)
+    return {"item": item, "tracked": bool(st), "state": state, "sessions": sessions,
+            "totals": {"sessions": agg["n"], "minutes": agg["m"], "first": agg["first"]},
+            "household": house, "riot": riot}
+
+
+def _gm_bump(con, uid, gid, minutes, played_at):
+    """A session landed: add its time to the total and keep last-played current."""
+    con.execute("""UPDATE game_states SET minutes=COALESCE(minutes,0)+?,
+        last_played_at=MAX(COALESCE(last_played_at,''), ?), updated_at=? WHERE user_id=? AND game_id=?""",
+        (max(0, minutes or 0), played_at, datetime.now().isoformat(), uid, gid))
+
+
+@app.post("/api/game/{gid}/state")
+async def game_state(gid: int, request: Request, user=Depends(current_user)):
+    body = await request.json()
+    uid, now = user["id"], datetime.now().isoformat()
+    with db() as con:
+        if body.get("state") == "none":
+            snap = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+            con.execute("DELETE FROM game_states WHERE user_id=? AND game_id=?", (uid, gid))
+            # sessions stay: they're history (Riot/Steam would only send theirs again), and
+            # keeping them makes Undo exact — the snapshot's total still matches its log
+            return {"ok": True, "snapshot": dict(snap) if snap else None}
+        cur = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+        if not cur:
+            if not ensure_game(con, gid):
+                raise HTTPException(404, "game not found")
+            _gm_add_state(con, uid, gid, body.get("state") or "want")
+            cur = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+        state = body.get("state") or cur["state"]
+        if state not in GAME_STATES:
+            raise HTTPException(400, "unknown game state")
+        rating = rating_or_none(body["rating"]) if "rating" in body else cur["rating"]
+        platform = ((body.get("platform") or "").strip()[:40] or None) if "platform" in body else cur["platform"]
+        minutes = max(0, int_or_400(body["minutes"], "minutes")) if "minutes" in body else cur["minutes"]
+        completed = (1 if body["completed"] else 0) if "completed" in body else cur["completed"]
+        if "started_at" in body:
+            started = date_or_none(body["started_at"], "started_at")
+        else:
+            started = cur["started_at"] or (now if state in ("playing", "finished") else None)
+        if "finished_at" in body:
+            finished = date_or_none(body["finished_at"], "finished_at") if state == "finished" else None
+        else:
+            finished = (now if cur["state"] != "finished" else cur["finished_at"]) if state == "finished" else None
+        con.execute("""UPDATE game_states SET state=?, rating=?, platform=?, minutes=?, completed=?,
+            started_at=?, finished_at=?, updated_at=? WHERE user_id=? AND game_id=?""",
+            (state, rating, platform, minutes, completed, started, finished, now, uid, gid))
+    return {"ok": True}
+
+
+@app.post("/api/game/{gid}/undo")
+async def game_restore(gid: int, request: Request, user=Depends(current_user)):
+    """Undo a removal: put the shelf entry back exactly as it was."""
+    s = await request.json()
+    if not isinstance(s, dict) or (s.get("state") or "") not in GAME_STATES:
+        raise HTTPException(400, "unknown game state")
+    with db() as con:
+        if not ensure_game(con, gid):
+            raise HTTPException(404, "game not found")
+        con.execute("""INSERT OR REPLACE INTO game_states(user_id,game_id,state,platform,minutes,rating,completed,
+            started_at,finished_at,last_played_at,added_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (user["id"], gid, s["state"], s.get("platform"), int(s.get("minutes") or 0),
+             rating_or_none(s.get("rating")), 1 if s.get("completed") else 0,
+             date_or_none(s.get("started_at")), date_or_none(s.get("finished_at")),
+             date_or_none(s.get("last_played_at")), date_or_none(s.get("added_at")) or datetime.now().isoformat(),
+             datetime.now().isoformat()))
+    return {"ok": True}
+
+
+@app.post("/api/game/{gid}/session")
+async def game_log_session(gid: int, request: Request, user=Depends(current_user)):
+    """Log a sitting by hand: a date (or start time) and how long."""
+    body = await request.json()
+    minutes = int_or_400(body.get("minutes"), "minutes")
+    if not 1 <= minutes <= 24 * 60:
+        raise HTTPException(400, "minutes must be between 1 and 1440")
+    when = date_or_none(body.get("date") or datetime.now().isoformat(), "date")
+    start = datetime.fromisoformat(when)
+    if len(when) == 10:      # a bare date: say it ended now-ish on that day
+        start = start.replace(hour=20) if start.date() != date.today() else datetime.now() - timedelta(minutes=minutes)
+    end = start + timedelta(minutes=minutes)
+    uid = user["id"]
+    with db() as con:
+        if not con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone():
+            if not ensure_game(con, gid):
+                raise HTTPException(404, "game not found")
+            _gm_add_state(con, uid, gid, "playing", when=start.isoformat())
+        con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,meta,created_at)
+            VALUES(?,?,?,?,?,'manual',?,?)""", (uid, gid, start.isoformat(timespec="seconds"),
+            end.isoformat(timespec="seconds"), minutes,
+            json.dumps({"note": (body.get("note") or "").strip()[:200]}) if body.get("note") else None,
+            datetime.now().isoformat()))
+        _gm_bump(con, uid, gid, minutes, end.isoformat(timespec="seconds"))
+        # playing it means you're playing it — a wishlist or paused game moves to Playing
+        con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
+            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped')""",
+            (start.isoformat(timespec="seconds"), uid, gid))
+    return {"ok": True}
+
+
+@app.post("/api/game/session/{sid}")
+async def game_edit_session(sid: int, request: Request, user=Depends(current_user)):
+    body = await request.json()
+    with db() as con:
+        s = con.execute("SELECT * FROM game_sessions WHERE id=? AND user_id=?", (sid, user["id"])).fetchone()
+        if not s:
+            raise HTTPException(404)
+        if body.get("delete"):
+            con.execute("DELETE FROM game_sessions WHERE id=?", (sid,))
+            con.execute("""UPDATE game_states SET minutes=MAX(0, COALESCE(minutes,0)-?)
+                WHERE user_id=? AND game_id=?""", (s["minutes"] or 0, user["id"], s["game_id"]))
+            return {"ok": True}
+        if s["source"] != "manual":
+            raise HTTPException(400, "synced sessions can be removed but not edited")
+        minutes = int_or_400(body.get("minutes", s["minutes"]), "minutes")
+        if not 1 <= minutes <= 24 * 60:
+            raise HTTPException(400, "minutes must be between 1 and 1440")
+        start = datetime.fromisoformat(s["started_at"])
+        if body.get("date"):
+            d = datetime.fromisoformat(date_or_none(body["date"]))
+            start = start.replace(year=d.year, month=d.month, day=d.day)
+        con.execute("UPDATE game_sessions SET started_at=?, ended_at=?, minutes=? WHERE id=?",
+                    (start.isoformat(timespec="seconds"),
+                     (start + timedelta(minutes=minutes)).isoformat(timespec="seconds"), minutes, sid))
+        con.execute("""UPDATE game_states SET minutes=MAX(0, COALESCE(minutes,0)+?)
+            WHERE user_id=? AND game_id=?""", (minutes - (s["minutes"] or 0), user["id"], s["game_id"]))
+    return {"ok": True}
+
+
+@app.get("/api/games/stats")
+def games_stats(user=Depends(current_user)):
+    uid = user["id"]
+    today = date.today()
+    start = today - timedelta(days=7 * 26 - 1 + today.weekday())       # 26 Monday-weeks
+    with db() as con:
+        ses = con.execute("""SELECT s.game_id, s.started_at, s.minutes, s.source, g.title, g.cover
+            FROM game_sessions s JOIN games g ON g.id=s.game_id
+            WHERE s.user_id=? AND s.started_at >= ?""", (uid, start.isoformat())).fetchall()
+        states = con.execute("""SELECT s.*, g.title, g.cover, g.platforms, g.genres FROM game_states s
+            JOIN games g ON g.id=s.game_id WHERE s.user_id=?""", (uid,)).fetchall()
+    weeks = [0] * 26
+    by_game, by_source, by_dow, by_hour = {}, {}, [0] * 7, [0] * 24
+    for s in ses:
+        try:
+            t = datetime.fromisoformat(s["started_at"])
+        except (TypeError, ValueError):
+            continue
+        i = (t.date() - start).days // 7
+        if 0 <= i < 26:
+            weeks[i] += s["minutes"] or 0
+        g = by_game.setdefault(s["game_id"], {"id": s["game_id"], "title": s["title"], "cover": s["cover"], "minutes": 0})
+        g["minutes"] += s["minutes"] or 0
+        src = s["source"] or "manual"
+        by_source[src] = by_source.get(src, 0) + (s["minutes"] or 0)
+        by_dow[t.weekday()] += s["minutes"] or 0
+        by_hour[t.hour] += s["minutes"] or 0
+    yr = str(today.year)
+    plat = {}
+    for s in states:
+        if s["platform"]:
+            plat[s["platform"]] = plat.get(s["platform"], 0) + (s["minutes"] or 0)
+    genres = {}
+    for s in states:
+        for gname in (s["genres"] or "").split(", "):
+            if gname:
+                genres[gname] = genres.get(gname, 0) + 1
+    all_time = sorted(({"id": s["game_id"], "title": s["title"], "cover": s["cover"], "minutes": s["minutes"] or 0}
+                       for s in states if s["minutes"]), key=lambda x: -x["minutes"])[:8]
+    return {
+        "weeks": [{"start": (start + timedelta(days=7 * i)).isoformat(), "minutes": m} for i, m in enumerate(weeks)],
+        "top_recent": sorted(by_game.values(), key=lambda x: -x["minutes"])[:6],
+        "top_all": all_time,
+        "sources": by_source, "dow": by_dow, "hours": by_hour,
+        "platforms": sorted(plat.items(), key=lambda x: -x[1])[:6],
+        "genres": sorted(genres.items(), key=lambda x: -x[1])[:6],
+        "totals": {"minutes": sum(s["minutes"] or 0 for s in states), "games": len(states),
+                   "finished_year": sum(1 for s in states if s["state"] == "finished" and (s["finished_at"] or "")[:4] == yr),
+                   "finished": sum(1 for s in states if s["state"] == "finished"),
+                   "completed": sum(1 for s in states if s["completed"]),
+                   "minutes_26w": sum(weeks)},
+    }
+
+
+# --- admin: catalogue + integration keys ------------------------------------------
+
+def _key_hint(v):
+    return f"…{v[-4:]}" if v and len(v) > 6 else ("set" if v else None)
+
+
+@app.get("/api/admin/games")
+def admin_games_get(_=Depends(admin_user)):
+    with db() as con:
+        return {"igdb_client_id": setting(con, "igdb_client_id"),
+                "igdb_secret": _key_hint(setting(con, "igdb_client_secret")),
+                "riot_key": _key_hint(setting(con, "riot_api_key")),
+                "riot_key_at": setting(con, "riot_api_key_at"),
+                "steam_key": _key_hint(setting(con, "steam_api_key"))}
+
+
+@app.post("/api/admin/games")
+async def admin_games_set(request: Request, _=Depends(admin_user)):
+    """Set any of the IGDB client id/secret, the Riot key and the Steam key, and test each
+    one that changed. An empty string clears a key."""
+    body = await request.json()
+    keys = {"igdb_client_id": "igdb_client_id", "igdb_client_secret": "igdb_client_secret",
+            "riot_api_key": "riot_api_key", "steam_api_key": "steam_api_key"}
+    with db() as con:
+        for f, k in keys.items():
+            if f in body:
+                v = (body.get(f) or "").strip()
+                con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
+                if f == "riot_api_key" and v:
+                    # dev keys die after 24 h — remember when it was set so Settings can say so
+                    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('riot_api_key_at',?)",
+                                (datetime.now().isoformat(),))
+    out = {}
+    if "igdb_client_id" in body or "igdb_client_secret" in body:
+        _igdb_tok.update(token=None, exp=0, cid=None)
+        def t_igdb():
+            c = igdb_creds()
+            if not c:
+                return None
+            try:
+                _igdb_token(*c, force=True)
+                return bool(igdb("games", "fields name; where id = 1942;", creds=c))
+            except Exception:  # noqa: BLE001
+                return False
+        out["igdb"] = await run_in_threadpool(t_igdb)
+    if body.get("riot_api_key"):
+        def t_riot():
+            try:
+                r = httpx.get("https://americas.api.riotgames.com/riot/account/v1/accounts/by-riot-id/Riot/NA1",
+                              timeout=15, headers={"X-Riot-Token": body["riot_api_key"].strip()})
+                return r.status_code in (200, 404)        # 401/403 = a bad or expired key
+            except httpx.HTTPError:
+                return False
+        out["riot"] = await run_in_threadpool(t_riot)
+        threading.Thread(target=riot_sync_all, kwargs={"force": True}, daemon=True).start()
+    if body.get("steam_api_key"):
+        def t_steam():
+            try:
+                r = httpx.get("https://api.steampowered.com/ISteamWebAPIUtil/GetSupportedAPIList/v1/",
+                              timeout=15, params={"key": body["steam_api_key"].strip()})
+                return r.status_code == 200 and "IPlayerService" in r.text
+            except httpx.HTTPError:
+                return False
+        out["steam"] = await run_in_threadpool(t_steam)
+    return {"ok": True, "tested": out}
+
+
+# --- linked accounts (Riot, Steam) --------------------------------------------------
+
+RIOT_REGIONS = ("americas", "europe", "asia", "sea")
+RIOT_QUEUES = {0: "Custom", 400: "Normal Draft", 420: "Ranked Solo/Duo", 430: "Normal Blind",
+               440: "Ranked Flex", 450: "ARAM", 480: "Swiftplay", 490: "Quickplay", 700: "Clash",
+               720: "ARAM Clash", 830: "Co-op vs AI", 840: "Co-op vs AI", 850: "Co-op vs AI",
+               870: "Co-op vs AI", 880: "Co-op vs AI", 890: "Co-op vs AI", 900: "ARURF", 1020: "One for All",
+               1300: "Nexus Blitz", 1400: "Ultimate Spellbook", 1700: "Arena", 1710: "Arena", 1900: "URF",
+               2300: "Brawl", 2400: "ARAM Mayhem", 3100: "Custom"}
+TFT_QUEUES = {1090: "Normal", 1100: "Ranked", 1130: "Hyper Roll", 1160: "Double Up", 1170: "Fortune's Favor",
+              1180: "Choncc's Treasure", 1210: "Tocker's Trials", 6000: "Normal", 6100: "Ranked"}
+RIOT_SLUGS = {"lol": "league-of-legends", "tft": "teamfight-tactics"}
+_riot_last = [0.0]
+_riot_lock = threading.Lock()
+_sync_running = {"riot": False, "steam": False}
+
+
+class RiotError(Exception):
+    pass
+
+
+def riot_get(path, region="americas", params=None, key=None):
+    """GET a Riot API path, paced for a personal key (100 calls / 2 min) and patient with 429s.
+    Returns JSON, or None for a 404."""
+    if not key:
+        with db() as con:
+            key = setting(con, "riot_api_key")
+    if not key:
+        raise RiotError("no Riot API key")
+    for _ in range(4):
+        with _riot_lock:
+            wait = 1.25 - (time.time() - _riot_last[0])
+            if wait > 0:
+                time.sleep(wait)
+            _riot_last[0] = time.time()
+        r = httpx.get(f"https://{region}.api.riotgames.com{path}", params=params, timeout=20,
+                      headers={"X-Riot-Token": key})
+        if r.status_code == 429:
+            time.sleep(min(120, int(r.headers.get("Retry-After") or 10)))
+            continue
+        if r.status_code == 404:
+            return None
+        if r.status_code in (401, 403):
+            raise RiotError("the Riot API key was refused — development keys expire after 24 hours")
+        if r.status_code == 400 and "decrypt" in r.text.lower():
+            raise RiotError("decrypt")
+        if r.status_code >= 500:
+            time.sleep(3)
+            continue
+        r.raise_for_status()
+        return r.json()
+    raise RiotError("Riot kept asking us to slow down")
+
+
+def _key_fp(key):
+    return hashlib.sha256((key or "").encode()).hexdigest()[:12]
+
+
+def riot_resolve(riot_id, region):
+    name, _, tag = riot_id.partition("#")
+    if not name.strip() or not tag.strip():
+        raise HTTPException(400, "a Riot ID looks like Name#TAG")
+    try:
+        acc = riot_get(f"/riot/account/v1/accounts/by-riot-id/{urllib.parse.quote(name.strip())}/"
+                       f"{urllib.parse.quote(tag.strip())}", region)
+    except RiotError as e:
+        raise HTTPException(502, str(e))
+    if not acc:
+        raise HTTPException(404, f"Riot doesn't know {riot_id}")
+    return acc["puuid"], f'{acc.get("gameName") or name}#{acc.get("tagLine") or tag}'
+
+
+def _riot_game_id(con, product):
+    """The IGDB id for League / TFT, looked up once by slug and remembered."""
+    r = con.execute("SELECT game_id FROM game_external WHERE source='riot' AND ext=?", (product,)).fetchone()
+    if r and r["game_id"]:
+        return r["game_id"]
+    d = igdb("games", f'fields {GM_FIELDS}; where slug = "{RIOT_SLUGS[product]}";')
+    if not d:
+        return None
+    g = igdb_row(d[0])
+    upsert_game(con, g)
+    con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES('riot',?,?)", (product, g["id"]))
+    return g["id"]
+
+
+def _ms_local(ms):
+    return datetime.fromtimestamp(ms / 1000).isoformat(timespec="seconds") if ms else None
+
+
+def _riot_lol_session(m, puuid):
+    info = m.get("info") or {}
+    me = next((p for p in info.get("participants") or [] if p.get("puuid") == puuid), None)
+    if not me:
+        return None
+    start = info.get("gameStartTimestamp") or info.get("gameCreation")
+    dur = info.get("gameDuration") or 0
+    if not info.get("gameEndTimestamp"):      # pre-11.20 matches reported milliseconds
+        dur = dur / 1000
+    q = info.get("queueId")
+    return {"started_at": _ms_local(start),
+            "ended_at": _ms_local(info.get("gameEndTimestamp") or (start + dur * 1000 if start else None)),
+            "minutes": max(1, round(dur / 60)),
+            "meta": {"product": "lol", "match": m["metadata"]["matchId"], "champion": me.get("championName"),
+                     "win": bool(me.get("win")), "k": me.get("kills"), "d": me.get("deaths"), "a": me.get("assists"),
+                     "cs": (me.get("totalMinionsKilled") or 0) + (me.get("neutralMinionsKilled") or 0),
+                     "role": me.get("teamPosition") or me.get("individualPosition") or None,
+                     "queue": RIOT_QUEUES.get(q, info.get("gameMode", "").title() or "Other"), "queue_id": q,
+                     "remake": bool(me.get("gameEndedInEarlySurrender")), "level": me.get("champLevel")}}
+
+
+def _riot_tft_session(m, puuid):
+    info = m.get("info") or {}
+    me = next((p for p in info.get("participants") or [] if p.get("puuid") == puuid), None)
+    if not me:
+        return None
+    length = info.get("game_length") or 0
+    # game_datetime is when the lobby finished; a player is done when they're knocked out
+    end_ms = info.get("game_datetime")
+    start_ms = info.get("gameCreation") or (end_ms - length * 1000 if end_ms else None)
+    played = me.get("time_eliminated") or length
+    q = info.get("queue_id") or info.get("queueId")
+    return {"started_at": _ms_local(start_ms), "ended_at": _ms_local(start_ms + played * 1000 if start_ms else end_ms),
+            "minutes": max(1, round(played / 60)),
+            "meta": {"product": "tft", "match": m["metadata"]["match_id"], "placement": me.get("placement"),
+                     "level": me.get("level"), "queue": TFT_QUEUES.get(q, "TFT"), "queue_id": q,
+                     "set": info.get("tft_set_number"),
+                     "win": (me.get("placement") or 9) <= (2 if info.get("tft_game_type") == "pairs" else 4)}}
+
+
+RIOT_BACKFILL_DAYS = 30
+RIOT_SYNC_MINUTES = 15
+
+
+def riot_sync_account(uid, force=False):
+    """Pull new League + TFT matches for one linked account into game_sessions."""
+    with db() as con:
+        a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='riot'", (uid,)).fetchone()
+        key = setting(con, "riot_api_key")
+        feats_on = _feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
+    if not a or not key or not feats_on:
+        return {"added": 0}
+    region = a["region"] or "americas"
+    puuid = a["account_id"]
+    added, err = 0, None
+    try:
+        if a["key_fp"] != _key_fp(key):
+            # PUUIDs are encrypted per API key: a new key (24-hour dev key → personal key)
+            # needs the Riot ID looked up again before anything else works
+            puuid, disp = riot_resolve(a["display"], region)
+            with db() as con:
+                con.execute("UPDATE game_accounts SET account_id=?, display=?, key_fp=? WHERE user_id=? AND provider='riot'",
+                            (puuid, disp, _key_fp(key), uid))
+        try:
+            cur = json.loads(a["cursor"] or "{}")
+        except ValueError:
+            cur = {}
+        for product in ("lol", "tft"):
+            since = int(cur.get(product) or (time.time() - RIOT_BACKFILL_DAYS * 86400))
+            path = (f"/lol/match/v5/matches/by-puuid/{puuid}/ids" if product == "lol"
+                    else f"/tft/match/v1/matches/by-puuid/{puuid}/ids")
+            ids = riot_get(path, region, {"startTime": since, "count": 100}) or []
+            with db() as con:
+                have = {r["ext_id"] for r in con.execute(
+                    f"SELECT ext_id FROM game_sessions WHERE ext_id IN ({_ph(ids)})",
+                    [f"riot:{i}:{uid}" for i in ids])} if ids else set()
+            newest = since
+            for mid in reversed(ids):           # oldest first, so the cursor only moves forward
+                if f"riot:{mid}:{uid}" in have:
+                    continue
+                m = riot_get((f"/lol/match/v5/matches/{mid}" if product == "lol" else f"/tft/match/v1/matches/{mid}"), region)
+                if not m:
+                    continue
+                s = (_riot_lol_session if product == "lol" else _riot_tft_session)(m, puuid)
+                if not s or not s["started_at"]:
+                    continue
+                with db() as con:
+                    gid = _riot_game_id(con, product)
+                    if not gid:
+                        raise RiotError("IGDB isn't set up, so matches have no game to land on")
+                    if not con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone():
+                        _gm_add_state(con, uid, gid, "playing", platform="PC", when=s["started_at"])
+                    cur_ins = con.execute("""INSERT OR IGNORE INTO game_sessions(user_id,game_id,started_at,ended_at,
+                        minutes,source,ext_id,meta,created_at) VALUES(?,?,?,?,?,'riot',?,?,?)""",
+                        (uid, gid, s["started_at"], s["ended_at"], s["minutes"], f"riot:{mid}:{uid}",
+                         json.dumps(s["meta"]), datetime.now().isoformat()))
+                    if cur_ins.rowcount:
+                        _gm_bump(con, uid, gid, s["minutes"], s["ended_at"] or s["started_at"])
+                        con.execute("""UPDATE game_states SET state='playing', started_at=MIN(COALESCE(started_at,?),?)
+                            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped')""",
+                            (s["started_at"], s["started_at"], uid, gid))
+                        con.execute("""UPDATE game_states SET started_at=? WHERE user_id=? AND game_id=?
+                            AND (started_at IS NULL OR started_at > ?)""", (s["started_at"], uid, gid, s["started_at"]))
+                        added += 1
+                newest = max(newest, int(datetime.fromisoformat(s["started_at"]).timestamp()))
+            cur[product] = newest
+            with db() as con:
+                con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'",
+                            (json.dumps(cur), uid))
+    except (RiotError, HTTPException, httpx.HTTPError) as e:
+        err = getattr(e, "detail", None) or str(e)
+        if err == "decrypt":
+            err = "Riot couldn't read the saved account — unlink and link it again"
+        log.warning("riot sync for user %s: %s", uid, err)
+    with db() as con:
+        con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
+            last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider='riot'""",
+            (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid))
+    return {"added": added, "error": err}
+
+
+def riot_sync_all(force=False):
+    if _sync_running["riot"]:
+        return
+    _sync_running["riot"] = True
+    try:
+        stale = (datetime.now() - timedelta(minutes=RIOT_SYNC_MINUTES - 1)).isoformat()
+        with db() as con:
+            uids = [r["user_id"] for r in con.execute("""SELECT user_id FROM game_accounts WHERE provider='riot'
+                AND (? OR last_sync_at IS NULL OR last_sync_at < ?)""", (1 if force else 0, stale))]
+        for uid in uids:
+            riot_sync_account(uid, force)
+    finally:
+        _sync_running["riot"] = False
+
+
+# Steam: one household Web API key; each member links a public profile. Playtime only
+# moves forward, so every poll's difference becomes (or extends) a session.
+STEAM_API = "https://api.steampowered.com"
+STEAM_SYNC_MINUTES = 15
+STEAM_RECENT_DAYS = 14
+
+
+def steam_get(path, **params):
+    with db() as con:
+        key = setting(con, "steam_api_key")
+    if not key:
+        raise HTTPException(503, "Steam isn't set up — an admin adds the key in Settings › Household")
+    r = httpx.get(f"{STEAM_API}{path}", params={"key": key, "format": "json", **params}, timeout=20)
+    if r.status_code in (401, 403):
+        raise HTTPException(502, "Steam refused the API key")
+    r.raise_for_status()
+    return r.json()
+
+
+def steam_resolve(text):
+    """A SteamID64, a profile URL or a custom URL name → (steamid, persona, public?)."""
+    t = (text or "").strip().rstrip("/")
+    m = re.search(r"(7656\d{13})", t)
+    sid = m.group(1) if m else None
+    if not sid:
+        vanity = re.sub(r"^.*steamcommunity\.com/id/", "", t)
+        d = steam_get("/ISteamUser/ResolveVanityURL/v1/", vanityurl=vanity).get("response") or {}
+        if d.get("success") != 1:
+            raise HTTPException(404, "Steam doesn't know that profile — paste the profile link")
+        sid = d["steamid"]
+    p = ((steam_get("/ISteamUser/GetPlayerSummaries/v2/", steamids=sid).get("response") or {}).get("players") or [{}])[0]
+    if not p:
+        raise HTTPException(404, "Steam doesn't know that profile")
+    return sid, p.get("personaname") or sid, p.get("communityvisibilitystate") == 3
+
+
+def steam_owned(sid):
+    d = steam_get("/IPlayerService/GetOwnedGames/v1/", steamid=sid, include_appinfo=1,
+                  include_played_free_games=1).get("response") or {}
+    return d.get("games")       # None when the profile's game details are private
+
+
+def steam_game_id(con, appid, name):
+    """IGDB id for a Steam app: IGDB's own Steam cross-reference, then an exact-title search."""
+    r = con.execute("SELECT game_id FROM game_external WHERE source='steam' AND ext=?", (str(appid),)).fetchone()
+    if r:
+        return r["game_id"]
+    gid = None
+    d = igdb("external_games", f'fields game; where uid = "{appid}" & external_game_source = 1; limit 1;')
+    if d is None:
+        d = igdb("external_games", f'fields game; where uid = "{appid}" & category = 1; limit 1;')
+    if d:
+        gid = d[0].get("game")
+    if not gid and name:
+        n = name.replace('"', "")
+        hits = igdb("games", f'search "{n}"; fields {GM_FIELDS}; where version_parent = null; limit 10;') or []
+        for h in hits:
+            if _norm_txt(h.get("name")) == _norm_txt(name):
+                gid = h["id"]; break
+    if gid and not con.execute("SELECT 1 FROM games WHERE id=?", (gid,)).fetchone():
+        g = igdb_game(gid)
+        if g:
+            upsert_game(con, g)
+        else:
+            gid = None
+    if d is not None or gid:       # don't cache a miss caused by IGDB being down
+        con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES('steam',?,?)", (str(appid), gid))
+    return gid
+
+
+def steam_sync_account(uid, first=False):
+    with db() as con:
+        a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='steam'", (uid,)).fetchone()
+        u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not a or not _feats(u).get("games"):
+        return {"added": 0}
+    err, added = None, 0
+    try:
+        owned = steam_owned(a["account_id"])
+        if owned is None:
+            raise HTTPException(400, "your Steam game details are private — set them to Public in Steam's privacy settings")
+        now = datetime.now()
+        with db() as con:
+            snap = {r["appid"]: r for r in con.execute("SELECT * FROM steam_playtime WHERE user_id=?", (uid,))}
+        for g in owned:
+            appid, total = g["appid"], g.get("playtime_forever") or 0
+            last = g.get("rtime_last_played") or 0
+            prev = snap.get(appid)
+            delta = total - (prev["minutes"] if prev else 0)
+            recent = last and last > time.time() - STEAM_RECENT_DAYS * 86400
+            # first poll: just remember where everything stands; shelve what's being played now
+            track = (delta > 0 and prev is not None) or (first and recent and total > 0)
+            gid = prev["game_id"] if prev and prev["game_id"] else None
+            if track and not gid:
+                with db() as con:
+                    gid = steam_game_id(con, appid, g.get("name"))
+            with db() as con:
+                con.execute("""INSERT INTO steam_playtime(user_id,appid,minutes,last_played,game_id,name,polled_at)
+                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,appid) DO UPDATE SET minutes=excluded.minutes,
+                    last_played=excluded.last_played, game_id=COALESCE(excluded.game_id, steam_playtime.game_id),
+                    name=excluded.name, polled_at=excluded.polled_at""",
+                    (uid, appid, total, last, gid, g.get("name"), now.isoformat()))
+                if not track or not gid:
+                    continue
+                st = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+                ended = datetime.fromtimestamp(last) if last else now
+                if not st:
+                    # new to the shelf: it arrives with its whole Steam history as the total
+                    _gm_add_state(con, uid, gid, "playing", platform="PC", when=ended.isoformat(timespec="seconds"))
+                    con.execute("UPDATE game_states SET minutes=?, last_played_at=? WHERE user_id=? AND game_id=?",
+                                (total - max(0, delta if prev else 0), ended.isoformat(timespec="seconds"), uid, gid))
+                if prev is None or delta <= 0:
+                    continue
+                # one sitting spread over several polls stays one session
+                lastses = con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=? AND source='steam'
+                    ORDER BY ended_at DESC LIMIT 1""", (uid, gid)).fetchone()
+                if lastses and lastses["ended_at"] and \
+                        datetime.fromisoformat(lastses["ended_at"]) >= ended - timedelta(minutes=delta + 45):
+                    con.execute("UPDATE game_sessions SET ended_at=?, minutes=minutes+? WHERE id=?",
+                                (max(lastses["ended_at"], ended.isoformat(timespec="seconds")), delta, lastses["id"]))
+                else:
+                    con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,ext_id,meta,created_at)
+                        VALUES(?,?,?,?,?,'steam',?,?,?)""",
+                        (uid, gid, (ended - timedelta(minutes=delta)).isoformat(timespec="seconds"),
+                         ended.isoformat(timespec="seconds"), delta, f"steam:{appid}:{uid}:{int(now.timestamp())}",
+                         json.dumps({"appid": appid}), now.isoformat()))
+                _gm_bump(con, uid, gid, delta, ended.isoformat(timespec="seconds"))
+                con.execute("""UPDATE game_states SET state='playing' WHERE user_id=? AND game_id=?
+                    AND state IN ('want','paused','dropped')""", (uid, gid))
+                added += 1
+    except (HTTPException, httpx.HTTPError) as e:
+        err = getattr(e, "detail", None) or str(e)
+        log.warning("steam sync for user %s: %s", uid, err)
+    with db() as con:
+        con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
+            last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider='steam'""",
+            (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid))
+    return {"added": added, "error": err}
+
+
+def steam_sync_all():
+    if _sync_running["steam"]:
+        return
+    _sync_running["steam"] = True
+    try:
+        stale = (datetime.now() - timedelta(minutes=STEAM_SYNC_MINUTES - 1)).isoformat()
+        with db() as con:
+            if not setting(con, "steam_api_key"):
+                return
+            uids = [r["user_id"] for r in con.execute("""SELECT user_id FROM game_accounts WHERE provider='steam'
+                AND (last_sync_at IS NULL OR last_sync_at < ?)""", (stale,))]
+        for uid in uids:
+            steam_sync_account(uid)
+    finally:
+        _sync_running["steam"] = False
+
+
+def games_sync_loop():
+    time.sleep(90)
+    while True:
+        for fn in (riot_sync_all, steam_sync_all):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                log.exception("%s failed", fn.__name__)
+        time.sleep(300)
+
+
+@app.get("/api/games/accounts")
+def games_accounts(user=Depends(current_user)):
+    with db() as con:
+        rows = con.execute("SELECT * FROM game_accounts WHERE user_id=?", (user["id"],)).fetchall()
+        avail = {"riot": bool(setting(con, "riot_api_key")), "steam": bool(setting(con, "steam_api_key")),
+                 "igdb": bool(igdb_creds(con))}
+        counts = {r["source"]: r["n"] for r in con.execute(
+            "SELECT source, COUNT(*) n FROM game_sessions WHERE user_id=? GROUP BY source", (user["id"],))}
+    return {"available": avail, "regions": RIOT_REGIONS,
+            "accounts": [{"provider": r["provider"], "display": r["display"], "region": r["region"],
+                          "linked_at": r["linked_at"], "last_sync_at": r["last_sync_at"],
+                          "last_ok_at": r["last_ok_at"], "error": r["last_error"],
+                          "sessions": counts.get(r["provider"], 0)} for r in rows]}
+
+
+@app.post("/api/games/accounts/{provider}")
+async def games_link(provider: str, request: Request, user=Depends(current_user)):
+    _gm_require(user)
+    body = await request.json()
+    uid, now = user["id"], datetime.now().isoformat()
+    if provider == "riot":
+        region = body.get("region") or "americas"
+        if region not in RIOT_REGIONS:
+            raise HTTPException(400, "unknown region")
+        with db() as con:
+            key = setting(con, "riot_api_key")
+        if not key:
+            raise HTTPException(503, "Riot isn't set up — an admin adds the key in Settings › Household")
+        puuid, disp = await run_in_threadpool(riot_resolve, (body.get("riot_id") or "").strip(), region)
+        with db() as con:
+            con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
+                linked_at,cursor) VALUES(?,?,?,?,?,?,?,NULL)""", (uid, "riot", puuid, disp, region, _key_fp(key), now))
+        threading.Thread(target=riot_sync_account, args=(uid, True), daemon=True).start()
+        return {"ok": True, "display": disp}
+    if provider == "steam":
+        sid, persona, public = await run_in_threadpool(steam_resolve, body.get("profile") or "")
+        if not public:
+            raise HTTPException(400, f"{persona}'s Steam profile is private — set it to Public first")
+        with db() as con:
+            con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
+                linked_at) VALUES(?,?,?,?,NULL,NULL,?)""", (uid, "steam", sid, persona, now))
+            con.execute("DELETE FROM steam_playtime WHERE user_id=?", (uid,))
+        threading.Thread(target=steam_sync_account, args=(uid, True), daemon=True).start()
+        return {"ok": True, "display": persona}
+    raise HTTPException(404, "unknown provider")
+
+
+@app.post("/api/games/accounts/{provider}/sync")
+async def games_sync_now(provider: str, user=Depends(current_user)):
+    _gm_require(user)
+    if provider == "riot":
+        return await run_in_threadpool(riot_sync_account, user["id"], True)
+    if provider == "steam":
+        return await run_in_threadpool(steam_sync_account, user["id"])
+    raise HTTPException(404, "unknown provider")
+
+
+@app.post("/api/games/accounts/{provider}/unlink")
+async def games_unlink(provider: str, request: Request, user=Depends(current_user)):
+    """Stop syncing. Play already recorded stays unless asked to go too."""
+    body = await request.json()
+    with db() as con:
+        con.execute("DELETE FROM game_accounts WHERE user_id=? AND provider=?", (user["id"], provider))
+        if provider == "steam":
+            con.execute("DELETE FROM steam_playtime WHERE user_id=?", (user["id"],))
+        if body.get("forget"):
+            for r in con.execute("""SELECT game_id, SUM(minutes) m FROM game_sessions WHERE user_id=? AND source=?
+                    GROUP BY game_id""", (user["id"], provider)).fetchall():
+                con.execute("UPDATE game_states SET minutes=MAX(0, COALESCE(minutes,0)-?) WHERE user_id=? AND game_id=?",
+                            (r["m"] or 0, user["id"], r["game_id"]))
+            con.execute("DELETE FROM game_sessions WHERE user_id=? AND source=?", (user["id"], provider))
+    return {"ok": True}
+
+
 @app.exception_handler(404)
 async def spa_fallback(request: Request, exc):
     if request.url.path.startswith(("/api/", "/static/")):
@@ -9091,6 +10271,7 @@ def startup():
     threading.Thread(target=folio_heal_loop, daemon=True).start()
     threading.Thread(target=shelfmark_loop, daemon=True).start()
     threading.Thread(target=_backfill_series_pos, daemon=True).start()
+    threading.Thread(target=games_sync_loop, daemon=True).start()
 
 
 if __name__ == "__main__":

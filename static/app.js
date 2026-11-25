@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261120i";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261124a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -712,7 +712,7 @@ function parseHash() {
   else (routes[p[0]] || routes.home)(p[1]);
   const active = { list: "lists", movie: "library", movies: "library", shows: "library", show: "home", u: "profile",
     recap: "profile", stats: "profile", watched: "profile", book: "library",
-    books: "library", manga: "library", reading: "library" }[p[0]] || p[0] || "home";
+    books: "library", manga: "library", reading: "library", games: "library", game: "library" }[p[0]] || p[0] || "home";
   $$("#nav a, #tabbar a, .gear, .bell").forEach(a =>
     a.classList.toggle("on", a.dataset.r === active));
 }
@@ -1116,6 +1116,8 @@ function renderHome(d, animate = true) {
       <div class="hrail up ${rv}">${pastStrip(d.recent)}${d.up_next.map(x => bigCard(x)).join("")}</div>` : ""}
     ${(d.reading || []).length ? `${railHead("Continue reading", "#/reading")}
       <div class="hrail ${rv}">${d.reading.map(homeReadCard).join("")}</div>` : ""}
+    ${(d.playing || []).length ? `${railHead("Now playing", "#/games")}
+      <div class="hrail ${rv}">${d.playing.map(homeGameCard).join("")}</div>` : ""}
     ${d.up_next.length ? "" : (d.watchlist || []).length
       ? `<a class="lib-pick home-nudge" href="#/shows/watchlist">${I.check}<span><b>All caught up.</b> ${d.watchlist.length} show${d.watchlist.length === 1 ? "" : "s"} waiting on your watchlist</span>${I.chevS}</a>`
       : (d.recent || []).length ? `<div class="empty">Nothing in the queue — everything is crossed off.</div>`
@@ -1161,6 +1163,13 @@ function renderHome(d, animate = true) {
 
 function homePunchHandler() {
   view.onclick = async e => {
+    const gp = e.target.closest(".gmcard .rpunch");
+    if (gp) {
+      e.preventDefault();
+      const it = ((CACHE["/dashboard"] || {}).playing || []).find(x => x.id === +gp.closest(".gmcard").dataset.id);
+      if (it) gmLogSheet(it, () => { it.minutes = (it.minutes || 0); delete CACHE["/dashboard"]; routes.home(); });
+      return;
+    }
     const rp = e.target.closest(".rpunch"), rb = !rp && e.target.closest(".rc-bar");
     if (rp || rb) { e.preventDefault(); homeReadAction((rp || rb).closest(".rcard"), rp ? rp.dataset.a : "log"); return; }
     const b = e.target.closest(".punch");
@@ -2398,7 +2407,7 @@ function libHeadHTML(kind) {
   const seg = (k, label) => `<button data-k="${k}" class="${kind === k ? "on" : ""}" role="tab" aria-selected="${kind === k}">${label}</button>`;
   return `<div class="lib-head"><h1>Library</h1>
     <div class="libswitch" role="tablist" aria-label="Library">
-      ${seg("shows", "Shows")}${seg("movies", "Movies")}${f.books || f.manga ? seg("reading", READ_LABEL()) : ""}
+      ${seg("shows", "Shows")}${seg("movies", "Movies")}${f.books || f.manga ? seg("reading", READ_LABEL()) : ""}${f.games ? seg("games", "Games") : ""}
     </div></div>`;
 }
 function wireLibHead(kind) {
@@ -2497,7 +2506,8 @@ routes.movies = shelf => libRoute("movies", shelf);
 routes.library = () => {
   const f = (ME && ME.features) || {};
   const pref = libPref("kind", "shows");
-  const kind = pref === "movies" ? "movies" : pref === "reading" && (f.books || f.manga) ? "reading" : "shows";
+  const kind = pref === "movies" ? "movies" : pref === "reading" && (f.books || f.manga) ? "reading"
+    : pref === "games" && f.games ? "games" : "shows";
   history.replaceState(history.state, "", `#/${kind}`);
   routes[kind]();
 };
@@ -4019,6 +4029,542 @@ routes.reading = (tab) => {
   }).catch(() => {});
 };
 
+/* ---------- video games — per-user opt-in (features.games) ----------
+   IGDB catalogue; play arrives by hand, from Riot match history (League + TFT) or from
+   Steam playtime. A game's total lives on its shelf entry; sessions are the history. */
+const PAD_ICO = `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M7.2 7.5h9.6a4.6 4.6 0 0 1 4.5 3.7l.9 4.6a2.6 2.6 0 0 1-4.5 2.2l-2-2.3H8.3l-2 2.3a2.6 2.6 0 0 1-4.5-2.2l.9-4.6a4.6 4.6 0 0 1 4.5-3.7z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M7.5 10.6v3.2M5.9 12.2h3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.6" cy="11.3" r="1" fill="currentColor"/><circle cx="17.6" cy="13.3" r="1" fill="currentColor"/></svg>`;
+const GM_STATES = [["want", "Want to play"], ["playing", "Playing"], ["finished", "Beaten"], ["paused", "Paused"], ["dropped", "Dropped"]];
+const GM_LABEL = Object.fromEntries(GM_STATES);
+const GM_SRC = { riot: ["Riot", "var(--c-pink)"], steam: ["Steam", "var(--c-blue)"], manual: ["Logged", "var(--c-yellow)"] };
+const gmHrs = m => { m = Math.round(m || 0);
+  return m < 60 ? `${m} min` : m < 600 ? `${(m / 60).toFixed(1).replace(/\.0$/, "")} h` : `${Math.round(m / 60).toLocaleString()} h`; };
+const gmPlats = it => (it.platforms || []).map(p => typeof p === "string" ? p : p.abbr).filter(Boolean);
+const gmUpcoming = it => it.release_date && it.release_date > nowStamp().slice(0, 10);
+const gmSoon = it => { const days = Math.round((new Date(it.release_date + "T00:00") - new Date()) / 864e5);
+  return days <= 0 ? "Out today" : days === 1 ? "Out tomorrow" : days < 45 ? `Out in ${days} days` : `Out ${fmtDate(it.release_date)}`; };
+const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
+// one line that says what last happened in a game: the League result, the TFT finish, the sitting
+function gmLastLine(s) {
+  if (!s) return "";
+  const m = s.meta || {};
+  if (m.product === "lol") return `<b class="${m.remake ? "" : m.win ? "gm-w" : "gm-l"}">${m.remake ? "Remake" : m.win ? "Win" : "Loss"}</b> · ${esc(m.champion || "")} ${num(m.k)}/${num(m.d)}/${num(m.a)}`;
+  if (m.product === "tft") return `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}`;
+  return `Played ${rsAgo(s.ended_at || s.started_at)} · ${gmHrs(s.minutes)}`;
+}
+
+function gmBigCard(it) {
+  const sub = it.last ? gmLastLine(it.last) : it.recent_minutes ? `${gmHrs(it.recent_minutes)} in the last 2 weeks` : "";
+  const ttb = it.ttb_main && it.minutes ? Math.min(100, Math.round(100 * it.minutes / 60 / it.ttb_main)) : 0;
+  return `<div class="bcard gmcard" data-id="${it.id}">
+    <img class="poster" loading="lazy" src="${POSTER(it.cover)}" alt="">
+    <div class="scrim"></div>
+    <a class="fill" href="#/game/${it.id}" aria-label="${esc(it.title)}"></a>
+    <button class="punch" data-a="log" aria-label="Log a session of ${esc(it.title)}" title="Log a session">${I.plus}</button>
+    <div class="info">
+      <div class="t">${esc(it.title)}</div>
+      <div class="ep">${gmHrs(it.minutes)} played${it.platform ? ` · ${esc(it.platform)}` : ""}</div>
+      ${sub ? `<div class="sub">${sub}</div>` : ""}
+      ${ttb ? `<div class="pbar" title="${ttb}% of the main story's usual length">
+        <div class="pbar-track"><div class="pbar-fill" style="--p:${ttb}%"></div></div>
+        <div class="pbar-num">${ttb}%</div></div>` : ""}
+    </div></div>`;
+}
+function gmCard(it, section) {
+  const acts = section === "want" || section === "paused"
+    ? `<button title="Start playing" aria-label="Start ${esc(it.title)}" data-a="start">${PLAY_ICO}</button>
+       <button title="Remove" aria-label="Remove ${esc(it.title)}" data-a="none">${I.x}</button>`
+    : `<button title="Remove" aria-label="Remove ${esc(it.title)}" data-a="none">${I.x}</button>`;
+  const status = it.state === "finished" ? ["read", it.completed ? "100%" : "Beaten", I.check]
+    : it.state === "playing" ? ["reading", "Playing", null] : it.state === "paused" ? ["unread", "Paused", null]
+    : it.state === "dropped" ? ["unread", "Dropped", null] : null;
+  const line = section === "want" && gmUpcoming(it) ? `<b class="amb">${gmSoon(it)}</b>`
+    : section === "finished" && it.finished_at ? `${gmHrs(it.minutes)} · ${esc(fmtDate(it.finished_at.slice(0, 10)))}`
+    : it.minutes ? `${gmHrs(it.minutes)}${it.platform ? ` · ${esc(it.platform)}` : ""}`
+    : esc(it.developer || gmPlats(it).slice(0, 3).join(" · "));
+  return `<div class="pcard gmcard" data-id="${it.id}">
+    <div class="pshot"><a href="#/game/${it.id}"><img class="poster" loading="lazy" src="${POSTER(it.cover)}" alt=""></a>
+      ${it.rating ? `<span class="badge">${num(it.rating)}/10</span>` : ""}
+      ${status ? `<span class="rd-status ${status[0]}">${status[2] || ""}${status[1]}</span>` : ""}
+      <div class="act">${acts}</div></div>
+    <a class="t" href="#/game/${it.id}">${esc(it.title)}</a>
+    <div class="y">${line}</div></div>`;
+}
+/* keep CACHE["/games"] coherent after a change elsewhere, so Library redraws instantly */
+function gmPatchShelf(id, fn) {
+  delete CACHE["/games/stats"]; delete CACHE["/dashboard"];
+  const c = CACHE["/games"]; if (!c) return;
+  let it = null;
+  for (const [k] of GM_STATES) {
+    const arr = c.games[k] = c.games[k] || [];
+    const i = arr.findIndex(x => x.id === id);
+    if (i > -1) { it = arr.splice(i, 1)[0]; break; }
+  }
+  const out = fn(it);
+  if (out === null || !(out || it)) return;
+  it = out || it;
+  if (GM_LABEL[it.state]) c.games[it.state].unshift(it);
+}
+
+/* log a sitting: how long, which day, an optional note */
+function gmLogSheet(it, done) {
+  const today = nowStamp().slice(0, 10);
+  const s = sheet(`<div class="rd-sheet gm-log"><div class="sh-t">Log a session</div>
+    <div class="gm-log-t"><img src="${POSTER(it.cover)}" alt=""><b>${esc(it.title)}</b></div>
+    <div class="gm-quick">${[[30, "30 min"], [60, "1 h"], [90, "1½ h"], [120, "2 h"], [180, "3 h"]].map(([v, l]) =>
+      `<button class="lead-chip ${v === 60 ? "on" : ""}" data-m="${v}">${l}</button>`).join("")}</div>
+    <div class="rdw-dates">
+      <label>Hours<input type="number" id="glh" min="0" max="24" step="1" value="1" inputmode="numeric"></label>
+      <label>Minutes<input type="number" id="glm" min="0" max="59" step="5" value="0" inputmode="numeric"></label>
+      <label>Day<input type="date" id="gld" value="${today}" max="${today}"></label></div>
+    <label class="gm-note">Note <span class="hint">optional</span><input id="gln" maxlength="200" placeholder="Beat the Radahn fight…"></label>
+    <div class="rdw-nav"><span></span><button class="btn pri" id="glsave">${I.check} Log it</button></div></div>`);
+  const setM = v => { $("#glh", s.el).value = Math.floor(v / 60); $("#glm", s.el).value = v % 60;
+    $$(".gm-quick .lead-chip", s.el).forEach(c => c.classList.toggle("on", +c.dataset.m === v)); };
+  $$(".gm-quick .lead-chip", s.el).forEach(c => c.onclick = () => setM(+c.dataset.m));
+  ["#glh", "#glm"].forEach(q => $(q, s.el).oninput = () => $$(".gm-quick .lead-chip", s.el).forEach(c => c.classList.remove("on")));
+  $("#glsave", s.el).onclick = async () => {
+    const minutes = (+$("#glh", s.el).value || 0) * 60 + (+$("#glm", s.el).value || 0);
+    if (minutes < 1) { toast("How long did you play?"); return; }
+    const b = $("#glsave", s.el); b.disabled = true;
+    const d = $("#gld", s.el).value;
+    const r = await api(`/game/${it.id}/session`, { body: { minutes, date: d === today ? nowStamp() : d,
+      note: $("#gln", s.el).value.trim() } }).catch(() => null);
+    if (!r) { b.disabled = false; return; }
+    s.close(); toast(`${gmHrs(minutes)} of ${it.title} logged`);
+    gmPatchShelf(it.id, x => { if (x) { x.minutes = (x.minutes || 0) + minutes; x.recent_minutes = (x.recent_minutes || 0) + minutes;
+      if (["want", "paused", "dropped"].includes(x.state)) x.state = "playing"; } return x; });
+    done && done(minutes);
+  };
+}
+
+function gmTabs(tab) {
+  return `<div class="tabs rdtabs">${[["shelf", "Games"], ["stats", "Stats"]].map(([t, l]) =>
+    `<button data-t="${t}" class="${tab === t ? "on" : ""}">${l}</button>`).join("")}</div>`;
+}
+function wireGmTabs() {
+  $$(".tabs.rdtabs button", view).forEach(b => b.onclick = () => {
+    history.replaceState(history.state, "", `#/games/${b.dataset.t}`); routes.games(b.dataset.t); });
+}
+function renderGames(d, animate = true) {
+  navHere("Games");
+  const rv = animate ? "reveal" : "";
+  const g = d.games;
+  const sec = (title, arr, key) => !arr.length ? "" : key === "playing"
+    ? `<div class="sub-h">${title} · ${arr.length}</div><div class="rd-biggrid ${rv}">${arr.map(gmBigCard).join("")}</div>`
+    : `<div class="sub-h">${title} · ${arr.length}</div><div class="pgrid ${rv}">${arr.map(x => gmCard(x, key)).join("")}</div>`;
+  const total = GM_STATES.reduce((a, [k]) => a + (g[k] || []).length, 0);
+  const T = d.totals || {};
+  view.innerHTML = `${libHeadHTML("games")}${gmTabs("shelf")}
+    ${total ? `<div class="gm-sum ${rv}"><span><b>${gmHrs(T.minutes)}</b> played</span><span><b>${num(T.finished)}</b> beaten</span>
+      <span><b>${num(total)}</b> on the shelf</span>${(d.accounts || []).map(a => `<a class="gm-acct ${a.last_error ? "err" : ""}" href="#/settings"
+        title="${esc(a.last_error || "Syncing automatically")}" style="--h:${(GM_SRC[a.provider] || GM_SRC.manual)[1]}"><i></i>${esc((GM_SRC[a.provider] || [a.provider])[0])}</a>`).join("")}</div>` : ""}
+    ${sec("Playing", g.playing || [], "playing")}
+    ${sec("Want to play", g.want || [], "want")}
+    ${sec("Paused", g.paused || [], "paused")}
+    ${sec("Beaten", g.finished || [], "finished")}
+    ${sec("Dropped", g.dropped || [], "dropped")}
+    ${total ? (d.accounts || []).length ? "" : `<a class="lib-pick home-nudge" href="#/settings">${PAD_ICO}<span><b>Play League, TFT or on Steam?</b> Link your account in Settings and play logs itself.</span>${I.chevS}</a>`
+      : `<div class="empty gm-empty">${PAD_ICO}<b>No games yet.</b>Find one in <a class="tlink" href="#/search">Search</a>, or link Riot or Steam in <a class="tlink" href="#/settings">Settings</a> and what you play shows up here.</div>`}`;
+  wireLibHead("games"); wireGmTabs();
+  view.onclick = async e => {
+    const b = e.target.closest(".gmcard [data-a]"); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const card = b.closest(".gmcard"), id = +card.dataset.id;
+    const it = GM_STATES.flatMap(([k]) => g[k] || []).find(x => x.id === id); if (!it) return;
+    if (b.dataset.a === "log") return gmLogSheet(it, () => renderGames(CACHE["/games"] || d, false));
+    if (b.dataset.a === "start") {
+      sparks(b);
+      await api(`/game/${id}/state`, { body: { state: "playing" } }).catch(() => {});
+      gmPatchShelf(id, x => { x.state = "playing"; x.started_at = x.started_at || nowStamp(); return x; });
+      renderGames(CACHE["/games"] || d, false); toast(`${it.title} — playing`);
+    }
+    if (b.dataset.a === "none") {
+      const snap = { ...it };
+      if (await api(`/game/${id}/state`, { body: { state: "none" } }).then(() => false, () => true)) return;
+      gmPatchShelf(id, () => null); renderGames(CACHE["/games"] || d, false);
+      undoToast(`Removed ${it.title}`, async () => {
+        await api(`/game/${id}/undo`, { body: snap }).catch(() => {});
+        delete CACHE["/games"]; routes.games();
+      });
+    }
+  };
+}
+function renderGameStats(d, animate = true) {
+  navHere("Games");
+  const rv = animate ? "reveal" : "";
+  const T = d.totals;
+  const tile = (cls, hue, v, l, sub) => `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
+    <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+  const hrsUnit = m => `${Math.round(m / 60).toLocaleString()}<small class="unit">h</small>`;
+  const wk = d.weeks.map(w => Math.round(w.minutes / 6) / 10);
+  const hourLabel = h => h === 0 ? "12a" : h < 12 ? h + "a" : h === 12 ? "12p" : (h - 12) + "p";
+  const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const srcs = Object.entries(d.sources || {}).filter(([, v]) => v);
+  view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="stats-wrap" id="gmstats">
+    ${!T.games ? `<div class="empty">Nothing played yet — log a session or link an account and this fills in.</div>` : `
+    <div class="tiles ${rv}">
+      ${tile("big", "amber", hrsUnit(T.minutes), "hours played", `${gmHrs(T.minutes_26w)} in the last six months`)}
+      ${tile("", "blue", T.finished_year, "beaten this year", `${T.finished} all-time${T.completed ? ` · ${T.completed} at 100%` : ""}`)}
+      ${tile("", "green", T.games, "games on the shelf", "")}
+      ${tile("", "violet", hrsUnit(d.weeks.slice(-4).reduce((a, w) => a + w.minutes, 0)), "last 4 weeks",
+        `${gmHrs(d.weeks.slice(-1)[0].minutes)} this week`)}
+    </div>
+    ${wk.some(Boolean) ? `<div class="chart ${rv}"><div class="ch-head"><h3>Week by week</h3>
+      <span class="ch-badge">${gmHrs(T.minutes_26w)} in 26 weeks</span></div>
+      <div class="sub">hours played · drag across to read any week</div>
+      ${lineChart(d.weeks.map(w => w.start.slice(5).replace("-", "/")), wk,
+        { series: "hours", labelFmt: l => `Week of ${l}`, valFmt: v => `${v} h` })}</div>` : ""}
+    ${d.top_recent.length ? `<div class="chart ${rv}"><div class="ch-head"><h3>Most played lately</h3></div>
+      <div class="sub">the last six months</div>
+      ${rankBars(d.top_recent.map(x => ({ name: x.title, v: x.minutes, label: gmHrs(x.minutes), img: x.cover })), { face: true, hue: "amber" })}</div>` : ""}
+    ${d.top_all.length ? `<div class="chart ${rv}"><div class="ch-head"><h3>All-time</h3></div>
+      ${rankBars(d.top_all.map(x => ({ name: x.title, v: x.minutes, label: gmHrs(x.minutes), img: x.cover })), { face: true, hue: "blue" })}</div>` : ""}
+    ${d.dow.some(Boolean) ? `<div class="chart ${rv}"><div class="ch-head"><h3>When you play</h3></div>
+      <div class="sub">minutes by day of the week</div>
+      ${colBar(d.dow.map((v, i) => ({ label: DOW[i], v, color: "var(--c-violet)" })), "min")}
+      <div class="sub" style="margin-top:14px">and by the hour a session starts</div>
+      ${colBar(d.hours.map((v, h) => ({ label: hourLabel(h), xlabel: h % 6 === 0 ? hourLabel(h) : "", v, color: "var(--c-blue)" })), "min")}</div>` : ""}
+    ${d.platforms.length > 1 || srcs.length > 1 ? `<div class="statcols ${rv}">
+      ${d.platforms.length > 1 ? `<div class="chart"><div class="ch-head"><h3>Platforms</h3></div>
+        ${segBar(d.platforms.map(([n, v], i) => ({ label: n, v: Math.round(v / 60), color: `var(--c-${["amber", "blue", "green", "violet", "pink", "aqua"][i]})` })))}</div>` : ""}
+      ${srcs.length > 1 ? `<div class="chart"><div class="ch-head"><h3>How it got here</h3></div>
+        ${segBar(srcs.map(([k, v]) => ({ label: (GM_SRC[k] || [k])[0], v: Math.round(v / 60), color: (GM_SRC[k] || GM_SRC.manual)[1] })))}</div>` : ""}
+    </div>` : ""}`}</div>`;
+  wireLibHead("games"); wireGmTabs();
+  wireStats($("#gmstats"));
+}
+routes.games = (tab) => {
+  const f = (ME && ME.features) || {};
+  if (!f.games) { location.hash = "#/"; return; }
+  libSave("kind", "games");
+  if (tab === "stats") {
+    const c = cached("/games/stats");
+    if (c.stale) renderGameStats(c.stale);
+    else view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="tiles">${Array.from({ length: 4 }, () => `<div class="sk tile-sk"></div>`).join("")}</div>`;
+    c.refresh(() => seg()[0] === "games", d => renderGameStats(d, !c.stale));
+    return;
+  }
+  const c = cached("/games");
+  if (c.stale) renderGames(c.stale);
+  else view.innerHTML = `${libHeadHTML("games")}${gmTabs("shelf")}<div class="pgrid">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
+  c.refresh(() => seg()[0] === "games", d => renderGames(d, !c.stale));
+};
+
+/* ---------- one game ---------- */
+function gmRiotHTML(r) {
+  if (!r) return "";
+  const L = r.lol, T = r.tft;
+  return `${L ? `<div class="gm-riot">
+      <div class="gm-riot-top">
+        <div class="gm-wr"><b>${Math.round(100 * L.wins / Math.max(1, L.games))}<i>%</i></b><span>win rate</span></div>
+        <div class="gm-wr"><b>${L.kda}</b><span>KDA</span></div>
+        <div class="gm-wr"><b>${num(L.games)}</b><span>games synced</span></div></div>
+      <div class="gm-form" aria-label="Last ${L.form.length} games">${L.form.map(w => `<i class="${w ? "w" : "l"}">${w ? "W" : "L"}</i>`).join("")}</div>
+      <div class="gm-champs">${L.champions.map(c => `<div class="gm-champ">
+        <img loading="lazy" alt="" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${encodeURIComponent(c.name)}_0.jpg" onerror="this.style.visibility='hidden'">
+        <b>${esc(c.name)}</b><span>${c.games} game${c.games === 1 ? "" : "s"} · ${Math.round(100 * c.wins / c.games)}% · ${c.kda} KDA</span></div>`).join("")}</div>
+      ${L.queues.length > 1 ? `<div class="rdt-chips">${L.queues.map(([q, n]) => `<span class="chip">${esc(q)} · ${n}</span>`).join("")}</div>` : ""}
+    </div>` : ""}
+    ${T ? `<div class="gm-riot">
+      <div class="gm-riot-top">
+        <div class="gm-wr"><b>${T.avg ?? "–"}</b><span>avg placement</span></div>
+        <div class="gm-wr"><b>${Math.round(100 * T.top4 / Math.max(1, T.games))}<i>%</i></b><span>top four</span></div>
+        <div class="gm-wr"><b>${num(T.wins)}</b><span>firsts</span></div></div>
+      <div class="gm-form tft">${T.form.map(p => `<i class="${p <= 4 ? "w" : "l"}">${p}</i>`).join("")}</div></div>` : ""}`;
+}
+function gmSessionRow(s) {
+  const m = s.meta || {};
+  const [lbl, hue] = GM_SRC[s.source] || GM_SRC.manual;
+  const what = m.product === "lol"
+    ? `<b class="${m.remake ? "" : m.win ? "gm-w" : "gm-l"}">${m.remake ? "Remake" : m.win ? "W" : "L"}</b> ${esc(m.champion || "")} · ${num(m.k)}/${num(m.d)}/${num(m.a)} · ${esc(m.queue || "")}`
+    : m.product === "tft" ? `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}${m.set ? ` · Set ${num(m.set)}` : ""}`
+    : m.note ? esc(m.note) : "";
+  return `<button class="rdt-lrow gm-lrow" data-sid="${s.id}"><b>${fmtDate(s.started_at.slice(0, 10))}</b>
+    <span>${gmHrs(s.minutes)}${what ? ` · ${what}` : ""}</span>
+    <span class="bk-src" style="--h:${hue}">${lbl}</span></button>`;
+}
+function gmSessionSheet(s, after) {
+  const synced = s.source !== "manual";
+  const sh = sheet(`<div class="rd-sheet"><div class="sh-t">${synced ? `From ${(GM_SRC[s.source] || [s.source])[0]}` : "Edit session"}</div>
+    ${synced ? `<p class="hint">Synced play can't be edited, but you can take it off your history. It won't come back on the next sync.</p>`
+      : `<div class="rdw-dates">
+      <label>Day<input type="date" id="gsd" value="${s.started_at.slice(0, 10)}" max="${nowStamp().slice(0, 10)}"></label>
+      <label>Minutes<input type="number" id="gsm" min="1" max="1440" value="${s.minutes}"></label></div>`}
+    <div class="rdw-nav"><button class="btn danger ghost" id="gsdel">${I.x} Delete</button>
+      ${synced ? "<span></span>" : `<button class="btn pri" id="gssave">${I.check} Save</button>`}</div></div>`);
+  const done = () => { sh.close(); gmPatchShelf(-1, () => null); delete CACHE["/games"]; after(); };
+  if ($("#gssave", sh.el)) $("#gssave", sh.el).onclick = async () => {
+    await api(`/game/session/${s.id}`, { body: { date: $("#gsd", sh.el).value, minutes: +$("#gsm", sh.el).value || s.minutes } }).catch(() => {});
+    toast("Session updated"); done(); };
+  $("#gsdel", sh.el).onclick = async () => {
+    await api(`/game/session/${s.id}`, { body: { delete: true } }).catch(() => {}); toast("Session removed"); done(); };
+}
+function gmHoursSheet(st, after) {
+  const sh = sheet(`<div class="rd-sheet"><div class="sh-t">Total time played</div>
+    <p class="hint">For time from before Marquee, or another platform. Sessions you log add on top.</p>
+    <div class="rdw-dates"><label>Hours<input type="number" id="gth" min="0" value="${Math.floor((st.minutes || 0) / 60)}" inputmode="numeric"></label>
+      <label>Minutes<input type="number" id="gtm" min="0" max="59" value="${(st.minutes || 0) % 60}" inputmode="numeric"></label></div>
+    <div class="rdw-nav"><span></span><button class="btn pri" id="gtsave">${I.check} Save</button></div></div>`);
+  $("#gtsave", sh.el).onclick = () => { sh.close();
+    after((+$("#gth", sh.el).value || 0) * 60 + (+$("#gtm", sh.el).value || 0)); };
+}
+function renderGame(d) {
+  const it = d.item, st = d.state || {};
+  navHere(it.title);
+  const rerun = () => routes.game(it.id);
+  const stars = r => Array.from({ length: 5 }, (_, k) => `<span data-v="${(k + 1) * 2}" class="${(r || 0) >= (k + 1) * 2 ? "b" : ""}">${I.star}</span>`).join("");
+  const plats = gmPlats(it);
+  const ttb = it.ttb || {};
+  const hrs = (st.minutes || 0) / 60;
+  const goal = st.completed || st.state === "finished" ? ttb.complete || ttb.extra || ttb.main : ttb.main || ttb.extra;
+  const ttbPct = goal && hrs ? Math.min(100, Math.round(100 * hrs / goal)) : 0;
+  const genres = (it.genres || "").split(",").map(s => s.trim()).filter(Boolean);
+  view.innerHTML = `
+    <div class="rdt-hero gm-hero">${it.backdrop || it.cover ? `<img class="rdt-bg${it.backdrop ? " gm-bg" : ""}" src="${esc(it.backdrop || it.cover)}" alt="">` : ""}
+      <div class="rdt-head">
+        <img class="rdt-cover" src="${POSTER(it.cover)}" alt="">
+        <div class="rdt-meta reveal">
+          ${crumb("#/games", "Games")}
+          <h1>${esc(it.title)}</h1>
+          <div class="rdt-by">${esc(it.developer || it.publisher || "")}${it.release_date ? `${it.developer || it.publisher ? " · " : ""}${gmUpcoming(it) ? `<b class="amb">${gmSoon(it)}</b>` : it.year}` : ""}</div>
+          ${it.franchise ? `<div class="rdt-ser gm-fr">${SERIES_ICO}<span>${esc(it.franchise)}</span></div>` : ""}
+          <div class="rdt-chips">
+            ${it.type_label ? `<span class="chip">${esc(it.type_label)}${it.parent ? ` · ${esc(it.parent)}` : ""}</span>` : ""}
+            ${it.community_rating ? `<span class="chip star">${I.star} ${num(it.community_rating)}</span>` : ""}
+            ${ttb.main ? `<span class="chip">~${num(ttb.main)} h to beat</span>` : ""}
+            ${genres.slice(0, 3).map(g => `<span class="chip">${esc(g)}</span>`).join("")}
+          </div>
+          ${plats.length ? `<div class="gm-plats">${plats.slice(0, 8).map(p => `<span>${esc(p)}</span>`).join("")}</div>` : ""}
+        </div></div></div>
+    <div class="rdt-body reveal">
+      <div class="act-row rdt-acts"><button class="chip-btn" id="gmshare">${I.share}<span>Share</span></button></div>
+      ${d.tracked ? `
+      <div id="gmstates">
+        <div class="rd-states">${GM_STATES.slice(0, 3).map(([x, l]) => `<button class="rd-st ${st.state === x ? "on" : ""}" data-st="${x}" aria-pressed="${st.state === x}">${l}</button>`).join("")}</div>
+        <div class="rd-states rd-states2">${GM_STATES.slice(3).map(([x, l]) => `<button class="rd-st ${st.state === x ? "on" : ""}" data-st="${x}" aria-pressed="${st.state === x}">${l}</button>`).join("")}</div></div>
+      ${st.state !== "want" ? `
+      <button class="rdt-progress gm-time" id="gmtime" aria-label="Edit total time played">
+        ${ttbPct ? `<div class="rdt-bar big"><i style="width:${ttbPct}%"></i></div>` : ""}
+        <div class="rdt-blabel"><b>${gmHrs(st.minutes)} played${goal ? `<i> · ${ttbPct >= 100 ? "past" : "of about"} ${num(goal)} h ${st.completed || st.state === "finished" ? (ttb.complete ? "to 100%" : "") : "for the main story"}</i>` : ""}</b>
+          <span class="rdt-upd">${I.edit} Edit</span></div>
+      </button>
+      ${d.totals.sessions ? `<div class="hint gm-tot">${num(d.totals.sessions)} session${d.totals.sessions === 1 ? "" : "s"} recorded since ${fmtDate(d.totals.first.slice(0, 10))}</div>` : ""}` : ""}
+      <div class="rd-sesrow"><button class="btn pri" id="gmlog">${I.plus} Log a session</button>
+        ${st.state === "finished" ? `<label class="gm-100"><input type="checkbox" id="gm100" ${st.completed ? "checked" : ""}> 100% completed</label>` : ""}</div>
+      ${plats.length ? `<div class="gm-platpick"><label>Playing on</label><div class="lead-chips">${[...new Set([...(st.platform && !plats.includes(st.platform) ? [st.platform] : []), ...plats])].slice(0, 10).map(p =>
+        `<button class="lead-chip ${st.platform === p ? "on" : ""}" data-p="${esc(p)}">${esc(p)}</button>`).join("")}</div></div>` : ""}
+      <div class="rd-raterow"><label>My rating</label><span class="stars" id="gmstars">${stars(st.rating)}</span></div>
+      <div class="rdw-dates">
+        <label>Started<input type="date" id="gmstart" value="${(st.started_at || "").slice(0, 10)}" max="${nowStamp().slice(0, 10)}"></label>
+        ${st.state === "finished" ? `<label>Beaten<input type="date" id="gmfin" value="${(st.finished_at || "").slice(0, 10)}" max="${nowStamp().slice(0, 10)}"></label>` : ""}</div>`
+      : `<div class="act-main">
+        <button class="btn pri" data-add="playing">${PLAY_ICO} Playing</button>
+        <button class="btn" data-add="want">${I.bookmark} Want to play</button>
+        ${gmUpcoming(it) ? "" : `<button class="btn" data-add="finished">${I.check} I’ve beaten this</button>`}
+      </div>`}
+      ${d.riot ? `<div class="sub-h" style="margin-top:22px">Your matches</div>${gmRiotHTML(d.riot)}` : ""}
+      ${it.summary ? `<div class="sub-h" style="margin-top:22px">About</div><p class="overview">${esc(it.summary)}</p>` : ""}
+      ${(it.screens || []).length ? `<div class="gm-shots hrail">${it.screens.map((u, i) => `<button class="gm-shot" data-i="${i}"><img loading="lazy" src="${esc(u)}" alt=""></button>`).join("")}</div>` : ""}
+      ${[...(it.modes || []), ...(it.themes || [])].length ? `<div class="rdt-chips" style="margin-top:10px">${[...(it.modes || []), ...(it.themes || [])].slice(0, 8).map(x => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
+      ${d.sessions.length ? `<div class="sub-h" style="margin-top:22px">Play log <i class="rdt-edithint">tap a row to edit</i></div>
+        <div class="rdt-log">${d.sessions.slice(0, d._all ? 99 : 8).map(gmSessionRow).join("")}</div>
+        ${!d._all && d.sessions.length > 8 ? `<button class="btn rdt-chmore" id="gmmore">Show ${d.sessions.length - 8} more</button>` : ""}` : ""}
+      ${(d.household || []).length ? `<div class="sub-h" style="margin-top:22px">Around the house</div><div class="rdt-house">${d.household.map(h => `
+        <span class="rdt-hrow">${avatarHTML(h, "tiny")} <b>${esc(h.display_name || h.username)}</b>
+          <i>${esc(GM_LABEL[h.state] || h.state)}${h.minutes ? ` · ${gmHrs(h.minutes)}` : ""}${h.rating ? ` · ★${num(h.rating)}` : ""}</i></span>`).join("")}</div>` : ""}
+      <div class="act-row" style="margin-top:18px">
+        ${it.url ? `<a class="chip-btn" target="_blank" rel="noopener" href="${esc(it.url)}">IGDB</a>` : ""}
+        <a class="chip-btn" target="_blank" rel="noopener" href="https://howlongtobeat.com/?q=${encodeURIComponent(it.title)}">HowLongToBeat</a>
+        ${d.tracked ? `<button class="chip-btn danger" id="gmremove">${I.x} Remove</button>` : ""}</div>
+      <div id="gm-reviews"></div>
+    </div>`;
+
+  const sync = () => gmPatchShelf(it.id, x => { if (x) Object.assign(x, { state: st.state, rating: st.rating, platform: st.platform,
+    minutes: st.minutes, completed: st.completed, started_at: st.started_at, finished_at: st.finished_at }); return x; });
+  const post = body => { sync(); return api(`/game/${it.id}/state`, { body }).catch(() => {}); };
+  $("#gmshare").onclick = () => share(it.title, `game/${it.id}`);
+  if ($("#gmlog")) $("#gmlog").onclick = () => gmLogSheet(it, rerun);
+  if (d.tracked) {
+    $$("#gmstates .rd-st").forEach(b => b.onclick = () => {
+      st.state = b.dataset.st;
+      if (st.state === "finished") st.finished_at = st.finished_at || nowStamp(); else st.finished_at = null;
+      if (st.state !== "want" && !st.started_at) st.started_at = nowStamp();
+      post({ state: st.state }); d.state = st; renderGame(d);
+      if (st.state === "finished") { toast(`${it.title} — beaten`); sparks(view.querySelector(".rd-st.on")); }
+    });
+    if ($("#gmtime")) $("#gmtime").onclick = () => gmHoursSheet(st, m => { st.minutes = m; post({ minutes: m }); d.state = st; renderGame(d); });
+    if ($("#gm100")) $("#gm100").onchange = () => { st.completed = $("#gm100").checked; post({ completed: st.completed }); d.state = st; renderGame(d); };
+    $$(".gm-platpick .lead-chip").forEach(c => c.onclick = () => {
+      st.platform = st.platform === c.dataset.p ? null : c.dataset.p;
+      $$(".gm-platpick .lead-chip").forEach(x => x.classList.toggle("on", x.dataset.p === st.platform));
+      post({ platform: st.platform });
+    });
+    $("#gmstars").onclick = e => {
+      const t = e.target.closest("[data-v]"); if (!t) return;
+      st.rating = st.rating === +t.dataset.v ? null : +t.dataset.v;
+      $$("#gmstars span").forEach(sp => sp.classList.toggle("b", (st.rating || 0) >= +sp.dataset.v));
+      post({ rating: st.rating });
+    };
+    $("#gmstart").onchange = () => { st.started_at = $("#gmstart").value || null; post({ started_at: st.started_at }); };
+    if ($("#gmfin")) $("#gmfin").onchange = () => { st.finished_at = $("#gmfin").value || null; post({ finished_at: st.finished_at }); };
+    $("#gmremove").onclick = async () => {
+      const r = await api(`/game/${it.id}/state`, { body: { state: "none" } }).catch(() => null);
+      if (!r) return;
+      gmPatchShelf(it.id, () => null);
+      undoToast(`Removed ${it.title}`, async () => {
+        if (r.snapshot) await api(`/game/${it.id}/undo`, { body: r.snapshot }).catch(() => {});
+        delete CACHE["/games"]; location.hash = `#/game/${it.id}`;
+      });
+      if (NAV_DEPTH > 0) history.back(); else location.hash = "#/games";
+    };
+  } else {
+    $$("[data-add]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      const r = await api("/games/add", { body: { id: it.id, state: b.dataset.add } }).catch(() => null);
+      if (!r) { b.disabled = false; return; }
+      delete CACHE["/games"]; delete CACHE["/games/stats"]; delete CACHE["/dashboard"];
+      toast(`${it.title} — ${b.dataset.add === "want" ? "on your wishlist" : b.dataset.add === "finished" ? "beaten" : "playing"}`);
+      rerun();
+    });
+  }
+  $$(".gm-lrow").forEach(row => row.onclick = () => {
+    const s = d.sessions.find(x => x.id === +row.dataset.sid); if (s) gmSessionSheet(s, rerun); });
+  if ($("#gmmore")) $("#gmmore").onclick = () => { d._all = true; renderGame(d); };
+  $$(".gm-shot").forEach(b => b.onclick = () => lightbox(it.screens, +b.dataset.i, it.title));
+  reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped"].includes(st.state) })
+    .then(el => { const c = $("#gm-reviews"); if (c) c.appendChild(el); });
+}
+routes.game = async id => {
+  if (!id) return routes.games();
+  const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
+  const d = await screenData(`/game/${+id}`, un);
+  if (d && seg()[0] === "game") renderGame(d);
+};
+
+/* Home: what you're in the middle of */
+function homeGameCard(it) {
+  const sub = it.last ? gmLastLine(it.last) : it.last_played_at ? `played ${rsAgo(it.last_played_at)}` : esc(it.platform || "");
+  return `<div class="bcard rcard gmcard" data-id="${it.id}">
+    <img class="poster" loading="lazy" src="${POSTER(it.cover)}" alt="">
+    <div class="scrim"></div>
+    <a class="fill" href="#/game/${it.id}" aria-label="${esc(it.title)}"></a>
+    <span class="badge rc-kind">Game</span>
+    <button class="punch rpunch" data-a="log" aria-label="Log a session of ${esc(it.title)}">${I.plus}</button>
+    <div class="info"><div class="t">${esc(it.title)}</div>
+      <div class="ep">${gmHrs(it.minutes)} played${it.platform ? ` · ${esc(it.platform)}` : ""}</div>
+      ${sub ? `<div class="sub">${sub}</div>` : ""}</div></div>`;
+}
+
+/* Search results */
+function gameTile(x) {
+  return `<div class="pcard gtile" data-id="${x.id}">
+    <div class="pshot"><a href="#/game/${x.id}"><img class="poster" loading="lazy" src="${POSTER(x.cover)}" alt=""></a>
+      <span class="badge">${esc((x.type_label || "Game").toUpperCase())}</span>
+      ${x.rating ? `<span class="votebadge">${I.star} ${num(x.rating)}</span>` : ""}
+      <div class="act">${x.state || x._added ? `<div class="have" title="On your shelf">${I.check}</div>`
+        : `<button data-g="want" title="Want to play" aria-label="Add ${esc(x.title)} to Want to play">${I.plus}</button>`}</div></div>
+    <a class="t" href="#/game/${x.id}">${esc(x.title)}</a>
+    <div class="y">${x.release_date && x.release_date > nowStamp().slice(0, 10) ? `<b class="amb">${gmSoon(x)}</b>` : num(x.year)}${(x.platforms || []).length ? ` · ${esc(x.platforms.slice(0, 3).join(" · "))}` : ""}</div></div>`;
+}
+function wireGameTiles(root, games) {
+  $$(".gtile .act button[data-g]", root).forEach(b => b.onclick = async e => {
+    e.preventDefault();
+    const c = b.closest(".gtile"), x = games.find(y => String(y.id) === c.dataset.id); if (!x) return;
+    b.disabled = true; sparks(b);
+    const r = await api("/games/add", { body: { id: x.id, state: "want" } }).catch(() => null);
+    if (!r) { b.disabled = false; return; }
+    x._added = true; delete CACHE["/games"]; delete CACHE["/games/stats"];
+    $(".act", c).innerHTML = `<div class="have" title="On your shelf">${I.check}</div>`;
+    undoToast("On your Want to play list", () => { location.hash = "#/games"; }, "See it");
+  });
+}
+
+/* Settings › Games: link Riot and Steam */
+function gmAccountsHTML(a) {
+  if (!a) return "";
+  const by = Object.fromEntries((a.accounts || []).map(x => [x.provider, x]));
+  const row = (p, title, help, form) => {
+    const x = by[p], avail = a.available[p];
+    return `<div class="gm-link" data-p="${p}">
+      <div class="gm-link-h"><span class="gm-dot" style="--h:${GM_SRC[p][1]}"></span><b>${title}</b>
+        ${x ? `<span class="gm-link-st ${x.error ? "err" : ""}">${x.error ? "Needs attention" : "Linked"}</span>` : ""}</div>
+      ${x ? `<div class="gm-link-b"><span><b>${esc(x.display)}</b> · ${num(x.sessions)} session${x.sessions === 1 ? "" : "s"} · ${
+          x.last_ok_at ? `synced ${rsAgo(x.last_ok_at)}` : "first sync running…"}</span>
+          ${x.error ? `<span class="hint gm-err">${esc(x.error)}</span>` : ""}
+          <span class="gm-link-acts"><button class="btn" data-gsync="${p}">Sync now</button>
+            <button class="btn ghost" data-gunlink="${p}">Unlink</button></span></div>`
+        : avail ? `<div class="hint">${help}</div><div class="rowset gm-link-f">${form}<button class="btn" data-glink="${p}">Link</button></div>`
+        : `<div class="hint">${title} isn't set up for the household yet${ME.is_admin ? " — add its key under Household below" : " — ask whoever runs Marquee"}.</div>`}
+    </div>`;
+  };
+  return `<div class="panel gm-panel" id="gmpanel"><h3><span class="h3-ic">${PAD_ICO}</span> Game accounts</h3>
+    <p class="hint">Optional. Linked play is logged on its own, about every 15 minutes, and anything you play lands on your Playing shelf.</p>
+    ${row("riot", "Riot · League & TFT", "Your Riot ID, as it shows in the client. Matches from the last 30 days come across, then every new one.",
+      `<input id="griot" placeholder="Name#TAG" autocapitalize="none" spellcheck="false">
+       <select id="gregion" aria-label="Region">${a.regions.map(r => `<option value="${r}">${{ americas: "Americas", europe: "Europe", asia: "Asia", sea: "SEA" }[r] || r}</option>`).join("")}</select>`)}
+    ${row("steam", "Steam", "Your profile link (or SteamID). The profile and its Game details need to be Public in Steam's privacy settings.",
+      `<input id="gsteam" placeholder="steamcommunity.com/id/…" autocapitalize="none" spellcheck="false">`)}
+  </div>`;
+}
+function wireGmAccounts(refresh) {
+  $$("[data-glink]", view).forEach(b => b.onclick = async () => {
+    const p = b.dataset.glink;
+    const body = p === "riot" ? { riot_id: $("#griot").value.trim(), region: $("#gregion").value } : { profile: $("#gsteam").value.trim() };
+    if (!(body.riot_id || body.profile)) return;
+    b.disabled = true;
+    const r = await api(`/games/accounts/${p}`, { body }).catch(() => null);
+    b.disabled = false;
+    if (!r) return;
+    toast(`Linked ${r.display} — your play is on its way`);
+    delete CACHE["/games"]; refresh();
+    setTimeout(refresh, 9000);
+  });
+  $$("[data-gsync]", view).forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Syncing…";
+    const r = await api(`/games/accounts/${b.dataset.gsync}/sync`, { body: {} }).catch(() => null);
+    delete CACHE["/games"]; delete CACHE["/games/stats"];
+    if (r) toast(r.error ? r.error : r.added ? `${r.added} new session${r.added === 1 ? "" : "s"}` : "Up to date");
+    refresh();
+  });
+  $$("[data-gunlink]", view).forEach(b => b.onclick = async () => {
+    const p = b.dataset.gunlink;
+    const pick = await ask(`Unlink ${(GM_SRC[p] || [p])[0]}?`, "Unlink, keep my history", "Unlink and remove synced play");
+    if (!pick || pick === "cancel") return;
+    await api(`/games/accounts/${p}/unlink`, { body: { forget: pick === "secondary" } }).catch(() => {});
+    delete CACHE["/games"]; delete CACHE["/games/stats"]; refresh();
+  });
+}
+function gmAdminHTML(g) {
+  if (!g) return "";
+  const devKey = g.riot_key_at && (Date.now() - new Date(g.riot_key_at)) > 20 * 3600e3;
+  return `<div class="toggle-row sm-admin gm-admin"><span>Video games
+      <span class="hint">IGDB (a free Twitch developer app) for the catalogue, plus optional Riot and Steam keys so people can link their accounts.${devKey ? " <b class=\"amb\">The Riot key is over 20 hours old — if it's a development key, it has expired.</b>" : ""}</span></span>
+    <span class="sm-admin-pick cal-admin">
+      <input id="gaigid" placeholder="IGDB client ID" value="${esc(g.igdb_client_id || "")}" autocapitalize="none" spellcheck="false">
+      <input id="gaigsec" type="password" placeholder="${g.igdb_secret ? `client secret (${esc(g.igdb_secret)})` : "IGDB client secret"}" autocomplete="new-password">
+      <input id="gariot" type="password" placeholder="${g.riot_key ? `Riot key (${esc(g.riot_key)})` : "Riot API key (optional)"}" autocomplete="new-password">
+      <input id="gasteam" type="password" placeholder="${g.steam_key ? `Steam key (${esc(g.steam_key)})` : "Steam Web API key (optional)"}" autocomplete="new-password">
+      <button class="btn" id="gasave">Save</button></span></div>`;
+}
+function wireGmAdmin() {
+  if (!$("#gasave")) return;
+  $("#gasave").onclick = async () => {
+    const b = $("#gasave"), body = {};
+    const id = $("#gaigid").value.trim();
+    if (id !== ($("#gaigid").defaultValue || "")) body.igdb_client_id = id;
+    [["#gaigsec", "igdb_client_secret"], ["#gariot", "riot_api_key"], ["#gasteam", "steam_api_key"]].forEach(([q, k]) => {
+      const v = $(q).value.trim(); if (v) body[k] = v; });
+    if (!Object.keys(body).length) { toast("Nothing changed"); return; }
+    b.disabled = true;
+    const r = await api("/admin/games", { body }).catch(() => null);
+    b.disabled = false;
+    if (!r) return;
+    ["#gaigsec", "#gariot", "#gasteam"].forEach(q => { $(q).value = ""; });
+    const t = r.tested || {}, bad = Object.entries(t).filter(([, v]) => v === false).map(([k]) => ({ igdb: "IGDB", riot: "Riot", steam: "Steam" }[k]));
+    toast(bad.length ? `Saved, but ${bad.join(" and ")} didn't accept the key` : "Saved. Everything answered.");
+  };
+}
+
 /* ---------- lists ---------- */
 // one list summary card (reused on /lists and, via renderProfileLists, on profiles)
 function listCard(l) {
@@ -4609,7 +5155,9 @@ function headPills(h) {
     ${headPill((h.movies || 0).toLocaleString(), "movies")}
     ${headPill((h.hours || 0).toLocaleString(), "hours")}
     ${rd.map(([k, l]) => `<div class="hp hp-rd${rd.length === 2 ? " wide" : ""}"><div class="hp-v">${
-      (h[k] || 0).toLocaleString()}</div><div class="hp-l">${l}</div></div>`).join("")}</div>`;
+      (h[k] || 0).toLocaleString()}</div><div class="hp-l">${l}</div></div>`).join("")}
+    ${h.games != null ? `<div class="hp hp-rd wide"><div class="hp-v">${(h.games || 0).toLocaleString()}</div><div class="hp-l">games</div></div>
+      <div class="hp hp-rd wide"><div class="hp-v">${(h.game_hours || 0).toLocaleString()}</div><div class="hp-l">hours played</div></div>` : ""}</div>`;
 }
 
 function favCardHTML(f, me) {
@@ -5288,12 +5836,17 @@ function renderDiscover(d) {
   wireTiles(box, () => routes.search());
 }
 
+function searchPlaceholder() {
+  const f = (ME && ME.features) || {};
+  const more = [...(f.books ? ["books"] : []), ...(f.manga ? ["manga"] : []), ...(f.games ? ["games"] : [])];
+  return more.length ? `Search shows, movies${more.map((m, i) => i === more.length - 1 ? ` & ${m}` : `, ${m}`).join("")}…` : "Search shows & movies…";
+}
 routes.search = () => {
   navHere("Search");
   view.innerHTML = `<h1>Discover</h1>
     <div class="searchbar"><span class="s-ico"><svg viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg></span>
       <input id="q" type="search" enterkeyhint="search" placeholder="${
-        (ME.features || {}).books || (ME.features || {}).manga ? `Search shows, movies & ${READ_LABEL() === "Manga" ? "manga" : "books"}…` : "Search shows & movies…"}" autocomplete="off"></div>
+        searchPlaceholder()}" autocomplete="off"></div>
     <div id="sfilt"></div>
     <div id="res"></div>`;
   const q = $("#q");
@@ -5311,7 +5864,8 @@ routes.search = () => {
   // one search box for everything you track: TV/film from TMDB, and — for people who
   // read — books (Hardcover) and manga (AniList) in the same results
   const f = ME.features || {};
-  const kinds = [["all", "All"], ["screen", "Shows & films"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : [])];
+  const kinds = [["all", "All"], ["screen", "Shows & films"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
+    ...(f.games ? [["games", "Games"]] : [])];
   let SF = "all";
   const runSearch = async () => {
     const term = q.value.trim();
@@ -5321,22 +5875,26 @@ routes.search = () => {
     box.innerHTML = `<div class="pgrid">${Array.from({ length: 12 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
     const want = k => SF === "all" || SF === k;
     const enc = encodeURIComponent(term);
-    const [d, bk, mg] = await Promise.all([
+    const [d, bk, mg, gm] = await Promise.all([
       want("screen") ? api(`/search?q=${enc}`).catch(() => null) : null,
       f.books && want("books") ? api(`/books/search?q=${enc}`, { quiet: true }).catch(() => null) : null,
-      f.manga && want("manga") ? api(`/manga/search?q=${enc}`, { quiet: true }).catch(() => null) : null]);
+      f.manga && want("manga") ? api(`/manga/search?q=${enc}`, { quiet: true }).catch(() => null) : null,
+      f.games && want("games") ? api(`/games/search?q=${enc}`, { quiet: true }).catch(() => null) : null]);
     if (q.value.trim() !== term || !q.isConnected) return;   // a newer search (or none) owns the box
     const screen = (d && d.results) || [], books = ((bk && bk.results) || []).slice(0, SF === "all" ? 6 : 30),
-          manga = ((mg && mg.results) || []).slice(0, SF === "all" ? 6 : 30);
+          manga = ((mg && mg.results) || []).slice(0, SF === "all" ? 6 : 30),
+          games = ((gm && gm.results) || []).slice(0, SF === "all" ? 6 : 30);
     const sec = (title, html, more) => html ? `${SF === "all" && kinds.length > 2 ? `<div class="rail-head"><h2>${title}</h2>${
       more ? `<button class="rail-more" data-f="${more}">More ${I.chevR}</button>` : ""}</div>` : ""}<div class="pgrid reveal">${html}</div>` : "";
     const html = sec("Shows & films", screen.map(posterTile).join(""))
       + sec("Books", books.map(x => readTile(x, "book")).join(""), "books")
-      + sec("Manga", manga.map(x => readTile(x, "manga")).join(""), "manga");
+      + sec("Manga", manga.map(x => readTile(x, "manga")).join(""), "manga")
+      + sec("Games", games.map(gameTile).join(""), "games");
     box.innerHTML = html || `<div class="empty">No matches for “${esc(term)}”.</div>`;
     $$(".rail-more[data-f]", box).forEach(b => b.onclick = () => { SF = b.dataset.f; runSearch(); });
     wireTiles(box, runSearch);
     wireReadTiles(box, books, manga);
+    wireGameTiles(box, games);
   };
   q.oninput = () => {
     clearTimeout(t);
@@ -6669,6 +7227,8 @@ routes.settings = async () => {
     api("/imdb/status").catch(() => null),
     ME.features?.books ? api("/integrations/folio").catch(() => null) : null]);
   if (!live()) return;
+  const gacc = ME.features?.games ? await api("/games/accounts").catch(() => null) : null;
+  if (!live()) return;
   const nprefs = np.prefs;
   let rgoal = ME.features?.books ? await api("/reading/goal").catch(() => null) : null;
   if (!live()) return;
@@ -6702,6 +7262,7 @@ routes.settings = async () => {
     const reg = await api("/admin/registration").catch(() => ({ closed: false }));
     const rcs = await api("/admin/recap").catch(() => ({ release_md: "12-26" }));
     const smc = await api("/admin/shelfmark").catch(() => ({ url: null }));
+    const gadm = await api("/admin/games").catch(() => null);
     const [rcm, rcd] = (rcs.release_md || "12-26").split("-").map(Number);
     usersHtml = `<div class="panel"><h3>Household</h3>
       <div class="userlist">${users.map(u => `
@@ -6733,6 +7294,7 @@ routes.settings = async () => {
           <input id="calpw" type="password" placeholder="${smc.calibre_password_set ? "unchanged" : "password"}" autocomplete="new-password">
           <button class="btn" id="calsave">Save</button></span>
       </div>
+      ${gmAdminHTML(gadm)}
       <div class="toggle-row ry-admin"><span>Year in Review goes live
         <span class="hint">Everyone's recap opens on this day and pops up once the next time they visit. It keeps counting until New Year.</span></span>
         <span class="ry-admin-pick">
@@ -6815,7 +7377,12 @@ routes.settings = async () => {
           <span class="hint">Chapter-by-chapter progress via AniList — covers Japanese, Korean and Chinese series.</span></span>
         <button class="switch-btn ${ME.features?.manga ? "on" : ""}" data-feat="manga" role="switch"
           aria-checked="${!!ME.features?.manga}"><span></span></button></label>
+      <label class="toggle-row"><span>Video games
+          <span class="hint">A shelf for what you're playing, hours and ratings — from IGDB. Link Riot (League, TFT) or Steam and play logs itself.</span></span>
+        <button class="switch-btn ${ME.features?.games ? "on" : ""}" data-feat="games" role="switch"
+          aria-checked="${!!ME.features?.games}"><span></span></button></label>
     </div>
+    ${gmAccountsHTML(gacc)}
     <div class="panel"><h3>Import</h3>
       <label>TV Time export (.zip)<span class="hint">Shows, movies, watch dates and ratings.</span></label>
       <input type="file" id="tvt" accept=".zip">
@@ -6945,7 +7512,11 @@ routes.settings = async () => {
     applyFeatureNav();
     if ($("#grblock")) $("#grblock").hidden = !ME.features.books;
     if ($("#goalrow")) $("#goalrow").hidden = !ME.features.books;
-    delete CACHE["/reading"]; delete CACHE["/reading/stats"];
+    delete CACHE["/reading"]; delete CACHE["/reading/stats"]; delete CACHE["/games"]; delete CACHE["/dashboard"];
+    if (btn.dataset.feat === "games") {
+      toast(on ? "Game tracking is on — it’s in Library, and on Home while you play" : "Turned off");
+      routes.settings(); return;
+    }
     toast(on ? `${btn.dataset.feat === "books" ? "Books" : "Manga"} tracking is on — it’s in Library, and on Home while you read` : "Turned off");
   });
   if ($("#goalbtn")) $("#goalbtn").onclick = async () => {
@@ -6997,6 +7568,8 @@ routes.settings = async () => {
     } catch {}
     b.disabled = false;
   };
+  wireGmAccounts(() => { if (seg()[0] === "settings") routes.settings(); });
+  wireGmAdmin();
   if ($("#regtoggle")) $("#regtoggle").onclick = async () => {
     const b = $("#regtoggle"), nowOn = b.classList.contains("on");   // on = sign-ups open
     await api("/admin/registration", { body: { closed: nowOn } });   // if currently open, close it
