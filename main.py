@@ -9166,12 +9166,12 @@ def _gm_rank(q, r):
     nq, nt = _norm_txt(q), _norm_txt(r["title"])
     s = 0.0
     if nt == nq:
-        s += 1000
+        s += 400
     elif nt.startswith(nq):
         s += 300
     elif nq in nt:
         s += 120
-    s += math.log1p(r["rating_count"]) * 40
+    s += math.log1p(r["rating_count"]) * 60
     if r["game_type"] in (0, 8, 9, 10):
         s += 60
     elif r["game_type"] in (1, 6, 7, 3):

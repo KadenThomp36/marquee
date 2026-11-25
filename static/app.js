@@ -4464,7 +4464,8 @@ function gameTile(x) {
       <div class="act">${x.state || x._added ? `<div class="have" title="On your shelf">${I.check}</div>`
         : `<button data-g="want" title="Want to play" aria-label="Add ${esc(x.title)} to Want to play">${I.plus}</button>`}</div></div>
     <a class="t" href="#/game/${x.id}">${esc(x.title)}</a>
-    <div class="y">${x.release_date && x.release_date > nowStamp().slice(0, 10) ? `<b class="amb">${gmSoon(x)}</b>` : num(x.year)}${(x.platforms || []).length ? ` · ${esc(x.platforms.slice(0, 3).join(" · "))}` : ""}</div></div>`;
+    <div class="y">${[x.release_date && x.release_date > nowStamp().slice(0, 10) ? `<b class="amb">${gmSoon(x)}</b>` : x.year ? String(num(x.year)) : "",
+      ...(x.platforms || []).slice(0, 3).map(esc)].filter(Boolean).join(" · ")}</div></div>`;
 }
 function wireGameTiles(root, games) {
   $$(".gtile .act button[data-g]", root).forEach(b => b.onclick = async e => {
