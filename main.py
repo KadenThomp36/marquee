@@ -42,7 +42,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261124a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261126a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -187,7 +187,7 @@ CREATE INDEX IF NOT EXISTS idx_gsessions_game ON game_sessions(user_id, game_id)
 CREATE UNIQUE INDEX IF NOT EXISTS idx_gsessions_ext ON game_sessions(ext_id);
 CREATE TABLE IF NOT EXISTS game_accounts(
   user_id INTEGER, provider TEXT, account_id TEXT, display TEXT, region TEXT, key_fp TEXT,
-  linked_at TEXT, last_sync_at TEXT, last_ok_at TEXT, last_error TEXT, cursor TEXT,
+  linked_at TEXT, last_sync_at TEXT, last_ok_at TEXT, last_error TEXT, cursor TEXT, history TEXT,
   PRIMARY KEY(user_id, provider));
 CREATE TABLE IF NOT EXISTS steam_playtime(
   user_id INTEGER, appid INTEGER, minutes INTEGER, last_played INTEGER, game_id INTEGER,
@@ -2260,7 +2260,7 @@ def notify_new_review(item_type, item_id, actor):
                 WHERE {item_type}_id=? AND state IN ('reading','finished')""", (item_id,)).fetchall()
         elif item_type == "game":
             rows = con.execute("""SELECT DISTINCT user_id FROM game_states
-                WHERE game_id=? AND state IN ('playing','finished','dropped')""", (item_id,)).fetchall()
+                WHERE game_id=? AND state IN ('playing','finished','dropped','played')""", (item_id,)).fetchall()
         else:
             rows = con.execute("SELECT DISTINCT user_id FROM watches WHERE show_id=?", (item_id,)).fetchall()
         verb = "read" if item_type in ("book", "manga") else "played" if item_type == "game" else "watched"
@@ -9039,7 +9039,9 @@ def service_worker():
 # running total for a game; every session that lands adds its minutes to it, deleting
 # one takes them back off, and editing the total by hand just moves the baseline.
 
-GAME_STATES = ("want", "playing", "paused", "finished", "dropped")
+# "played" holds imported history: games with hours from before linking that nobody has
+# sorted into Beaten or Dropped
+GAME_STATES = ("want", "playing", "paused", "finished", "dropped", "played")
 IGDB_API = "https://api.igdb.com/v4"
 IGDB_IMG = "https://images.igdb.com/igdb/image/upload"
 _igdb_lock = threading.Lock()
@@ -9358,7 +9360,7 @@ def games_shelf(user=Depends(current_user)):
 def _gm_riot_summary(con, uid, gid):
     """Win rate, form and favourite champions from synced League matches; placements for TFT."""
     rows = con.execute("""SELECT minutes, started_at, meta FROM game_sessions
-        WHERE user_id=? AND game_id=? AND source='riot' ORDER BY started_at DESC LIMIT 400""",
+        WHERE user_id=? AND game_id=? AND source='riot' ORDER BY started_at DESC LIMIT 20000""",
         (uid, gid)).fetchall()
     if not rows:
         return None
@@ -9544,7 +9546,7 @@ async def game_log_session(gid: int, request: Request, user=Depends(current_user
         _gm_bump(con, uid, gid, minutes, end.isoformat(timespec="seconds"))
         # playing it means you're playing it — a wishlist or paused game moves to Playing
         con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
-            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped')""",
+            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
             (start.isoformat(timespec="seconds"), uid, gid))
     return {"ok": True}
 
@@ -9829,12 +9831,96 @@ def _riot_tft_session(m, puuid):
                      "win": (me.get("placement") or 9) <= (2 if info.get("tft_game_type") == "pairs" else 4)}}
 
 
-RIOT_BACKFILL_DAYS = 30
+RIOT_RECENT_DAYS = 30        # the first sync's window, and how recent a match must be to mean "playing"
 RIOT_SYNC_MINUTES = 15
+RIOT_PAGE = 100
+_acct_busy = set()
+_acct_busy_lock = threading.Lock()
+
+
+@contextmanager
+def _acct_claim(key):
+    """One sync per account and job at a time: a link, the loop and "Sync now" can all fire at once."""
+    with _acct_busy_lock:
+        got = key not in _acct_busy
+        _acct_busy.add(key)
+    try:
+        yield got
+    finally:
+        if got:
+            with _acct_busy_lock:
+                _acct_busy.discard(key)
+
+
+def _acct_history(a):
+    try:
+        return json.loads(a["history"] or "{}") if a else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _save_history(uid, provider, h):
+    with db() as con:
+        con.execute("UPDATE game_accounts SET history=? WHERE user_id=? AND provider=?", (json.dumps(h), uid, provider))
+
+
+def _riot_ids_path(product, puuid):
+    return (f"/lol/match/v5/matches/by-puuid/{puuid}/ids" if product == "lol"
+            else f"/tft/match/v1/matches/by-puuid/{puuid}/ids")
+
+
+def _riot_match(product, mid, region):
+    return riot_get(f"/lol/match/v5/matches/{mid}" if product == "lol" else f"/tft/match/v1/matches/{mid}", region)
+
+
+def _riot_known(uid, ids):
+    if not ids:
+        return set()
+    with db() as con:
+        return {r["ext_id"] for r in con.execute(f"SELECT ext_id FROM game_sessions WHERE ext_id IN ({_ph(ids)})",
+                                                 [f"riot:{i}:{uid}" for i in ids])}
+
+
+def _riot_store(uid, product, mid, s):
+    """Record one match as a session; True if it was new. A match from the last month means the
+    game is being played. Older ones (the history import) only fill in the record, so a game
+    last touched in 2023 arrives on Played rather than Playing."""
+    recent = s["started_at"] >= (datetime.now() - timedelta(days=RIOT_RECENT_DAYS)).isoformat()
+    now = datetime.now().isoformat()
+    with db() as con:
+        gid = _riot_game_id(con, product)
+        if not gid:
+            raise RiotError("IGDB isn't set up, so matches have no game to land on")
+        con.execute("""INSERT OR IGNORE INTO game_states(user_id,game_id,state,platform,minutes,started_at,added_at,updated_at)
+            VALUES(?,?,?,'PC',0,?,?,?)""", (uid, gid, "playing" if recent else "played", s["started_at"], now, now))
+        ins = con.execute("""INSERT OR IGNORE INTO game_sessions(user_id,game_id,started_at,ended_at,
+            minutes,source,ext_id,meta,created_at) VALUES(?,?,?,?,?,'riot',?,?,?)""",
+            (uid, gid, s["started_at"], s["ended_at"], s["minutes"], f"riot:{mid}:{uid}", json.dumps(s["meta"]), now))
+        if not ins.rowcount:
+            return False
+        _gm_bump(con, uid, gid, s["minutes"], s["ended_at"] or s["started_at"])
+        con.execute("""UPDATE game_states SET started_at=? WHERE user_id=? AND game_id=?
+            AND (started_at IS NULL OR started_at > ?)""", (s["started_at"], uid, gid, s["started_at"]))
+        if recent:
+            con.execute("""UPDATE game_states SET state='playing' WHERE user_id=? AND game_id=?
+                AND state IN ('want','paused','dropped','played')""", (uid, gid))
+    return True
+
+
+def _riot_parse(product, m, puuid):
+    s = (_riot_lol_session if product == "lol" else _riot_tft_session)(m, puuid)
+    return s if s and s["started_at"] else None
 
 
 def riot_sync_account(uid, force=False):
     """Pull new League + TFT matches for one linked account into game_sessions."""
+    with _acct_claim(("riot", uid)) as got:
+        if not got:
+            return {"added": 0, "busy": True}
+        return _riot_sync(uid)
+
+
+def _riot_sync(uid):
     with db() as con:
         a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='riot'", (uid,)).fetchone()
         key = setting(con, "riot_api_key")
@@ -9857,42 +9943,18 @@ def riot_sync_account(uid, force=False):
         except ValueError:
             cur = {}
         for product in ("lol", "tft"):
-            since = int(cur.get(product) or (time.time() - RIOT_BACKFILL_DAYS * 86400))
-            path = (f"/lol/match/v5/matches/by-puuid/{puuid}/ids" if product == "lol"
-                    else f"/tft/match/v1/matches/by-puuid/{puuid}/ids")
-            ids = riot_get(path, region, {"startTime": since, "count": 100}) or []
-            with db() as con:
-                have = {r["ext_id"] for r in con.execute(
-                    f"SELECT ext_id FROM game_sessions WHERE ext_id IN ({_ph(ids)})",
-                    [f"riot:{i}:{uid}" for i in ids])} if ids else set()
+            since = int(cur.get(product) or (time.time() - RIOT_RECENT_DAYS * 86400))
+            ids = riot_get(_riot_ids_path(product, puuid), region, {"startTime": since, "count": 100}) or []
+            have = _riot_known(uid, ids)
             newest = since
             for mid in reversed(ids):           # oldest first, so the cursor only moves forward
                 if f"riot:{mid}:{uid}" in have:
                     continue
-                m = riot_get((f"/lol/match/v5/matches/{mid}" if product == "lol" else f"/tft/match/v1/matches/{mid}"), region)
-                if not m:
+                m = _riot_match(product, mid, region)
+                s = _riot_parse(product, m, puuid) if m else None
+                if not s:
                     continue
-                s = (_riot_lol_session if product == "lol" else _riot_tft_session)(m, puuid)
-                if not s or not s["started_at"]:
-                    continue
-                with db() as con:
-                    gid = _riot_game_id(con, product)
-                    if not gid:
-                        raise RiotError("IGDB isn't set up, so matches have no game to land on")
-                    if not con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone():
-                        _gm_add_state(con, uid, gid, "playing", platform="PC", when=s["started_at"])
-                    cur_ins = con.execute("""INSERT OR IGNORE INTO game_sessions(user_id,game_id,started_at,ended_at,
-                        minutes,source,ext_id,meta,created_at) VALUES(?,?,?,?,?,'riot',?,?,?)""",
-                        (uid, gid, s["started_at"], s["ended_at"], s["minutes"], f"riot:{mid}:{uid}",
-                         json.dumps(s["meta"]), datetime.now().isoformat()))
-                    if cur_ins.rowcount:
-                        _gm_bump(con, uid, gid, s["minutes"], s["ended_at"] or s["started_at"])
-                        con.execute("""UPDATE game_states SET state='playing', started_at=MIN(COALESCE(started_at,?),?)
-                            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped')""",
-                            (s["started_at"], s["started_at"], uid, gid))
-                        con.execute("""UPDATE game_states SET started_at=? WHERE user_id=? AND game_id=?
-                            AND (started_at IS NULL OR started_at > ?)""", (s["started_at"], uid, gid, s["started_at"]))
-                        added += 1
+                added += _riot_store(uid, product, mid, s)
                 newest = max(newest, int(datetime.fromisoformat(s["started_at"]).timestamp()))
             cur[product] = newest
             with db() as con:
@@ -9910,6 +9972,59 @@ def riot_sync_account(uid, force=False):
     return {"added": added, "error": err}
 
 
+def riot_history_account(uid, budget=300):
+    """Walk an account's whole match history backwards, a page at a time, for up to `budget`
+    seconds. Resumable: the offsets live in game_accounts.history, so a restart or an expired
+    key only pauses it. Paging by offset rather than date reaches matches from before Riot's
+    matchlist kept timestamps, and matches played meanwhile only push the list along — a few
+    repeat (and are skipped), none are missed. Returns True if it got anywhere."""
+    with _acct_claim(("riot-history", uid)) as got:
+        if not got:
+            return False
+        with db() as con:
+            a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='riot'", (uid,)).fetchone()
+            key = setting(con, "riot_api_key")
+            on = a and _feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
+        # a changed key means a stale PUUID: the regular sync looks it up again first
+        if not a or not key or not on or a["key_fp"] != _key_fp(key):
+            return False
+        h = _acct_history(a)
+        if h.get("done"):
+            return False
+        region, puuid, t0, moved = a["region"] or "americas", a["account_id"], time.time(), False
+        try:
+            for product in ("lol", "tft"):
+                p = h.setdefault(product, {"start": 0, "done": False, "n": 0})
+                while not p["done"] and time.time() - t0 < budget:
+                    ids = riot_get(_riot_ids_path(product, puuid), region, {"start": p["start"], "count": RIOT_PAGE}) or []
+                    have = _riot_known(uid, ids)
+                    fetched = gone = 0
+                    for mid in ids:
+                        if f"riot:{mid}:{uid}" in have:
+                            continue
+                        fetched += 1
+                        m = _riot_match(product, mid, region)
+                        s = _riot_parse(product, m, puuid) if m else None
+                        if not m:
+                            gone += 1
+                        elif s:
+                            p["n"] += _riot_store(uid, product, mid, s)
+                    p["start"] += len(ids)
+                    # the end of the list, or a stretch so old Riot no longer has the matches
+                    p["done"] = len(ids) < RIOT_PAGE or (fetched >= 10 and gone >= 0.9 * fetched)
+                    h.pop("error", None)
+                    moved = True
+                    _save_history(uid, "riot", h)
+            if all(h.get(x, {}).get("done") for x in ("lol", "tft")):
+                h.update(done=True, finished_at=datetime.now().isoformat())
+                log.info("riot history for user %s: %s League, %s TFT matches", uid, h["lol"]["n"], h["tft"]["n"])
+        except (RiotError, httpx.HTTPError) as e:
+            h["error"] = str(e)
+            log.warning("riot history for user %s: %s", uid, e)
+        _save_history(uid, "riot", h)
+        return moved
+
+
 def riot_sync_all(force=False):
     if _sync_running["riot"]:
         return
@@ -9923,6 +10038,12 @@ def riot_sync_all(force=False):
             riot_sync_account(uid, force)
     finally:
         _sync_running["riot"] = False
+
+
+def riot_link_job(uid):
+    """After linking: the last month straight away, then the rest of the history."""
+    riot_sync_account(uid, True)
+    riot_history_account(uid, budget=12 * 3600)
 
 
 # Steam: one household Web API key; each member links a public profile. Playtime only
@@ -9995,13 +10116,69 @@ def steam_game_id(con, appid, name):
     return gid
 
 
+def steam_prefetch(appids):
+    """Resolve many Steam apps to IGDB games in a handful of queries — an import can be
+    hundreds of games. Hits are remembered in game_external; misses are left for
+    steam_game_id's one-at-a-time title search. False if IGDB didn't answer."""
+    apps = [str(x) for x in appids]
+    if not apps:
+        return True
+    ok_all = True
+    with db() as con:
+        known = {r["ext"] for r in con.execute(
+            f"SELECT ext FROM game_external WHERE source='steam' AND ext IN ({_ph(apps)})", apps)}
+    todo = [x for x in apps if x not in known]
+    for i in range(0, len(todo), 200):
+        chunk = ",".join(f'"{x}"' for x in todo[i:i + 200])
+        d = igdb("external_games", f"fields game,uid; where uid = ({chunk}) & external_game_source = 1; limit 500;")
+        ok_all = ok_all and d is not None
+        hits = {}
+        for x in d or []:
+            if x.get("game") and x.get("uid"):
+                hits.setdefault(x["uid"], x["game"])
+        need = sorted(set(hits.values()))
+        if not need:
+            continue
+        with db() as con:
+            have = {r["id"] for r in con.execute(f"SELECT id FROM games WHERE id IN ({_ph(need)})", need)}
+        missing = [g for g in need if g not in have]
+        for j in range(0, len(missing), 100):
+            rows = igdb("games", f"fields {GM_FIELDS}; where id = ({','.join(map(str, missing[j:j + 100]))}); limit 100;")
+            ok_all = ok_all and rows is not None
+            with db() as con:
+                for g in rows or []:
+                    upsert_game(con, igdb_row(g))
+        with db() as con:
+            ok = {r["id"] for r in con.execute(f"SELECT id FROM games WHERE id IN ({_ph(need)})", need)}
+            for ext, gid in hits.items():
+                if gid in ok:
+                    con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES('steam',?,?)", (ext, gid))
+    return ok_all
+
+
+STEAM_IMPORT_MIN = 30        # minutes: below this an old game was only tried, so it stays off the shelf
+
+
 def steam_sync_account(uid, first=False):
+    with _acct_claim(("steam", uid)) as got:
+        if not got:
+            return {"added": 0, "busy": True}
+        return _steam_sync(uid)
+
+
+def _steam_sync(uid):
+    """Steam keeps no play-by-play, only each game's lifetime minutes and when it was last
+    played. So the first sync imports the history as it stands — every game played for a
+    while lands with its lifetime total (recently played on Playing, the rest on Played) —
+    and from then on each poll's difference becomes, or extends, a session."""
     with db() as con:
         a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='steam'", (uid,)).fetchone()
         u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not a or not _feats(u).get("games"):
         return {"added": 0}
-    err, added = None, 0
+    hist = _acct_history(a)
+    importing, catalogue_ok = not hist.get("done"), True
+    err, added, imported = None, 0, 0
     try:
         owned = steam_owned(a["account_id"])
         if owned is None:
@@ -10009,14 +10186,19 @@ def steam_sync_account(uid, first=False):
         now = datetime.now()
         with db() as con:
             snap = {r["appid"]: r for r in con.execute("SELECT * FROM steam_playtime WHERE user_id=?", (uid,))}
+        plan = []
         for g in owned:
             appid, total = g["appid"], g.get("playtime_forever") or 0
             last = g.get("rtime_last_played") or 0
             prev = snap.get(appid)
             delta = total - (prev["minutes"] if prev else 0)
-            recent = last and last > time.time() - STEAM_RECENT_DAYS * 86400
-            # first poll: just remember where everything stands; shelve what's being played now
-            track = (delta > 0 and prev is not None) or (first and recent and total > 0)
+            recent = bool(last and last > time.time() - STEAM_RECENT_DAYS * 86400)
+            track = (delta > 0 and prev is not None) or \
+                    (importing and total > 0 and (recent or total >= STEAM_IMPORT_MIN))
+            plan.append((g, appid, total, last, prev, delta, recent, track))
+        if importing:
+            catalogue_ok = steam_prefetch([p[1] for p in plan if p[7] and not (p[4] and p[4]["game_id"])])
+        for g, appid, total, last, prev, delta, recent, track in plan:
             gid = prev["game_id"] if prev and prev["game_id"] else None
             if track and not gid:
                 with db() as con:
@@ -10029,13 +10211,16 @@ def steam_sync_account(uid, first=False):
                     (uid, appid, total, last, gid, g.get("name"), now.isoformat()))
                 if not track or not gid:
                     continue
-                st = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
                 ended = datetime.fromtimestamp(last) if last else now
-                if not st:
-                    # new to the shelf: it arrives with its whole Steam history as the total
-                    _gm_add_state(con, uid, gid, "playing", platform="PC", when=ended.isoformat(timespec="seconds"))
-                    con.execute("UPDATE game_states SET minutes=?, last_played_at=? WHERE user_id=? AND game_id=?",
-                                (total - max(0, delta if prev else 0), ended.isoformat(timespec="seconds"), uid, gid))
+                played = ended.isoformat(timespec="seconds") if last or delta > 0 else None
+                # new to the shelf: it arrives with its whole Steam history as the total, less
+                # whatever this poll adds as a session below
+                base = total - (delta if prev and delta > 0 else 0)
+                ins = con.execute("""INSERT OR IGNORE INTO game_states(user_id,game_id,state,platform,minutes,
+                    started_at,last_played_at,added_at,updated_at) VALUES(?,?,?,'PC',?,?,?,?,?)""",
+                    (uid, gid, "playing" if recent or (prev and delta > 0) else "played", base,
+                     played if recent else None, played, now.isoformat(), now.isoformat()))
+                imported += ins.rowcount
                 if prev is None or delta <= 0:
                     continue
                 # one sitting spread over several polls stays one session
@@ -10052,9 +10237,14 @@ def steam_sync_account(uid, first=False):
                          ended.isoformat(timespec="seconds"), delta, f"steam:{appid}:{uid}:{int(now.timestamp())}",
                          json.dumps({"appid": appid}), now.isoformat()))
                 _gm_bump(con, uid, gid, delta, ended.isoformat(timespec="seconds"))
-                con.execute("""UPDATE game_states SET state='playing' WHERE user_id=? AND game_id=?
-                    AND state IN ('want','paused','dropped')""", (uid, gid))
+                con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
+                    WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
+                    ((ended - timedelta(minutes=delta)).isoformat(timespec="seconds"), uid, gid))
                 added += 1
+        if importing:
+            # with IGDB down, games couldn't be matched: keep importing on the next poll
+            _save_history(uid, "steam", {"done": catalogue_ok, "games": (hist.get("games") or 0) + imported,
+                                         "finished_at": now.isoformat() if catalogue_ok else None})
     except (HTTPException, httpx.HTTPError) as e:
         err = getattr(e, "detail", None) or str(e)
         log.warning("steam sync for user %s: %s", uid, err)
@@ -10062,7 +10252,7 @@ def steam_sync_account(uid, first=False):
         con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
             last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider='steam'""",
             (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid))
-    return {"added": added, "error": err}
+    return {"added": added, "imported": imported, "error": err}
 
 
 def steam_sync_all():
@@ -10093,19 +10283,44 @@ def games_sync_loop():
         time.sleep(300)
 
 
+def games_history_loop():
+    """Riot history imports, resumed after a restart or a new key: five minutes per account
+    per round, so one long history never holds up another member's."""
+    time.sleep(150)
+    while True:
+        moved = False
+        try:
+            with db() as con:
+                if setting(con, "riot_api_key"):
+                    uids = [r["user_id"] for r in con.execute(
+                        "SELECT user_id, history FROM game_accounts WHERE provider='riot'")
+                        if not _acct_history(r).get("done")]
+                else:
+                    uids = []
+            for uid in uids:
+                moved = riot_history_account(uid, budget=300) or moved
+        except Exception:  # noqa: BLE001
+            log.exception("games history loop failed")
+        time.sleep(30 if moved else 600)
+
+
 @app.get("/api/games/accounts")
 def games_accounts(user=Depends(current_user)):
     with db() as con:
         rows = con.execute("SELECT * FROM game_accounts WHERE user_id=?", (user["id"],)).fetchall()
         avail = {"riot": bool(setting(con, "riot_api_key")), "steam": bool(setting(con, "steam_api_key")),
                  "igdb": bool(igdb_creds(con))}
-        counts = {r["source"]: r["n"] for r in con.execute(
-            "SELECT source, COUNT(*) n FROM game_sessions WHERE user_id=? GROUP BY source", (user["id"],))}
+        counts = {r["source"]: (r["n"], r["first"]) for r in con.execute("""SELECT source, COUNT(*) n,
+            MIN(started_at) first FROM game_sessions WHERE user_id=? GROUP BY source""", (user["id"],))}
+    def hist(r):
+        h = _acct_history(r)
+        return {"done": bool(h.get("done")), "error": h.get("error"), "games": h.get("games"),
+                "oldest": counts.get(r["provider"], (0, None))[1]}
     return {"available": avail, "regions": RIOT_REGIONS,
             "accounts": [{"provider": r["provider"], "display": r["display"], "region": r["region"],
                           "linked_at": r["linked_at"], "last_sync_at": r["last_sync_at"],
                           "last_ok_at": r["last_ok_at"], "error": r["last_error"],
-                          "sessions": counts.get(r["provider"], 0)} for r in rows]}
+                          "sessions": counts.get(r["provider"], (0, None))[0], "history": hist(r)} for r in rows]}
 
 
 @app.post("/api/games/accounts/{provider}")
@@ -10125,7 +10340,7 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
                 linked_at,cursor) VALUES(?,?,?,?,?,?,?,NULL)""", (uid, "riot", puuid, disp, region, _key_fp(key), now))
-        threading.Thread(target=riot_sync_account, args=(uid, True), daemon=True).start()
+        threading.Thread(target=riot_link_job, args=(uid,), daemon=True).start()
         return {"ok": True, "display": disp}
     if provider == "steam":
         sid, persona, public = await run_in_threadpool(steam_resolve, body.get("profile") or "")
@@ -10249,6 +10464,7 @@ def startup():
                      "ALTER TABLE reading_sessions ADD COLUMN start_fraction REAL",
                      "ALTER TABLE reading_sessions ADD COLUMN end_fraction REAL",
                      "ALTER TABLE reading_sessions ADD COLUMN meta TEXT",
+                     "ALTER TABLE game_accounts ADD COLUMN history TEXT",
                      # SQLite can't ADD a UNIQUE column; a unique index is the same
                      # guarantee, and NULLs (every pre-Folio row) don't collide
                      "CREATE UNIQUE INDEX IF NOT EXISTS idx_rsessions_client ON reading_sessions(client_id)",
@@ -10272,6 +10488,7 @@ def startup():
     threading.Thread(target=shelfmark_loop, daemon=True).start()
     threading.Thread(target=_backfill_series_pos, daemon=True).start()
     threading.Thread(target=games_sync_loop, daemon=True).start()
+    threading.Thread(target=games_history_loop, daemon=True).start()
 
 
 if __name__ == "__main__":

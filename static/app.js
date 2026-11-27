@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261124a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261126a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4033,7 +4033,7 @@ routes.reading = (tab) => {
    IGDB catalogue; play arrives by hand, from Riot match history (League + TFT) or from
    Steam playtime. A game's total lives on its shelf entry; sessions are the history. */
 const PAD_ICO = `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M7.2 7.5h9.6a4.6 4.6 0 0 1 4.5 3.7l.9 4.6a2.6 2.6 0 0 1-4.5 2.2l-2-2.3H8.3l-2 2.3a2.6 2.6 0 0 1-4.5-2.2l.9-4.6a4.6 4.6 0 0 1 4.5-3.7z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M7.5 10.6v3.2M5.9 12.2h3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.6" cy="11.3" r="1" fill="currentColor"/><circle cx="17.6" cy="13.3" r="1" fill="currentColor"/></svg>`;
-const GM_STATES = [["want", "Want to play"], ["playing", "Playing"], ["finished", "Beaten"], ["paused", "Paused"], ["dropped", "Dropped"]];
+const GM_STATES = [["want", "Want to play"], ["playing", "Playing"], ["finished", "Beaten"], ["paused", "Paused"], ["dropped", "Dropped"], ["played", "Played"]];
 const GM_LABEL = Object.fromEntries(GM_STATES);
 const GM_SRC = { riot: ["Riot", "var(--c-pink)"], steam: ["Steam", "var(--c-blue)"], manual: ["Logged", "var(--c-yellow)"] };
 const gmHrs = m => { m = Math.round(m || 0);
@@ -4070,13 +4070,13 @@ function gmBigCard(it) {
     </div></div>`;
 }
 function gmCard(it, section) {
-  const acts = section === "want" || section === "paused"
+  const acts = section === "want" || section === "paused" || section === "played"
     ? `<button title="Start playing" aria-label="Start ${esc(it.title)}" data-a="start">${PLAY_ICO}</button>
        <button title="Remove" aria-label="Remove ${esc(it.title)}" data-a="none">${I.x}</button>`
     : `<button title="Remove" aria-label="Remove ${esc(it.title)}" data-a="none">${I.x}</button>`;
   const status = it.state === "finished" ? ["read", it.completed ? "100%" : "Beaten", I.check]
     : it.state === "playing" ? ["reading", "Playing", null] : it.state === "paused" ? ["unread", "Paused", null]
-    : it.state === "dropped" ? ["unread", "Dropped", null] : null;
+    : it.state === "dropped" ? ["unread", "Dropped", null] : it.state === "played" ? ["unread", "Played", null] : null;
   const line = section === "want" && gmUpcoming(it) ? `<b class="amb">${gmSoon(it)}</b>`
     : section === "finished" && it.finished_at ? `${gmHrs(it.minutes)} · ${esc(fmtDate(it.finished_at.slice(0, 10)))}`
     : it.minutes ? `${gmHrs(it.minutes)}${it.platform ? ` · ${esc(it.platform)}` : ""}`
@@ -4132,7 +4132,7 @@ function gmLogSheet(it, done) {
     if (!r) { b.disabled = false; return; }
     s.close(); toast(`${gmHrs(minutes)} of ${it.title} logged`);
     gmPatchShelf(it.id, x => { if (x) { x.minutes = (x.minutes || 0) + minutes; x.recent_minutes = (x.recent_minutes || 0) + minutes;
-      if (["want", "paused", "dropped"].includes(x.state)) x.state = "playing"; } return x; });
+      if (["want", "paused", "dropped", "played"].includes(x.state)) x.state = "playing"; } return x; });
     done && done(minutes);
   };
 }
@@ -4163,6 +4163,7 @@ function renderGames(d, animate = true) {
     ${sec("Paused", g.paused || [], "paused")}
     ${sec("Beaten", g.finished || [], "finished")}
     ${sec("Dropped", g.dropped || [], "dropped")}
+    ${sec("Played", g.played || [], "played")}
     ${total ? (d.accounts || []).length ? "" : `<a class="lib-pick home-nudge" href="#/settings">${PAD_ICO}<span><b>Play League, TFT or on Steam?</b> Link your account in Settings and play logs itself.</span>${I.chevS}</a>`
       : `<div class="empty gm-empty">${PAD_ICO}<b>No games yet.</b>Find one in <a class="tlink" href="#/search">Search</a>, or link Riot or Steam in <a class="tlink" href="#/settings">Settings</a> and what you play shows up here.</div>`}`;
   wireLibHead("games"); wireGmTabs();
@@ -4431,7 +4432,7 @@ function renderGame(d) {
     const s = d.sessions.find(x => x.id === +row.dataset.sid); if (s) gmSessionSheet(s, rerun); });
   if ($("#gmmore")) $("#gmmore").onclick = () => { d._all = true; renderGame(d); };
   $$(".gm-shot").forEach(b => b.onclick = () => lightbox(it.screens, +b.dataset.i, it.title));
-  reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped"].includes(st.state) })
+  reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped", "played"].includes(st.state) })
     .then(el => { const c = $("#gm-reviews"); if (c) c.appendChild(el); });
 }
 routes.game = async id => {
@@ -4481,6 +4482,16 @@ function wireGameTiles(root, games) {
 }
 
 /* Settings › Games: link Riot and Steam */
+// how far a linked account's history import has got
+function gmHistLine(p, h) {
+  if (!h) return "";
+  const mon = d => new Date(d).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  if (p === "steam") return h.done ? `<span class="hint">Library imported · ${num(h.games || 0)} game${h.games === 1 ? "" : "s"} with lifetime hours</span>`
+    : `<span class="hint">Importing your library…</span>`;
+  if (h.done) return `<span class="hint">Full match history${h.oldest ? ` · back to ${mon(h.oldest)}` : ""}</span>`;
+  return `<span class="hint">${h.error ? "History import paused" : "Importing match history"}${h.oldest ? ` · back to ${mon(h.oldest)} so far` : "…"}${
+    h.error ? " — it picks up again once the Riot key works" : ""}</span>`;
+}
 function gmAccountsHTML(a) {
   if (!a) return "";
   const by = Object.fromEntries((a.accounts || []).map(x => [x.provider, x]));
@@ -4491,6 +4502,7 @@ function gmAccountsHTML(a) {
         ${x ? `<span class="gm-link-st ${x.error ? "err" : ""}">${x.error ? "Needs attention" : "Linked"}</span>` : ""}</div>
       ${x ? `<div class="gm-link-b"><span><b>${esc(x.display)}</b> · ${num(x.sessions)} session${x.sessions === 1 ? "" : "s"} · ${
           x.last_ok_at ? `synced ${rsAgo(x.last_ok_at)}` : "first sync running…"}</span>
+          ${gmHistLine(p, x.history)}
           ${x.error ? `<span class="hint gm-err">${esc(x.error)}</span>` : ""}
           <span class="gm-link-acts"><button class="btn" data-gsync="${p}">Sync now</button>
             <button class="btn ghost" data-gunlink="${p}">Unlink</button></span></div>`
@@ -4499,11 +4511,11 @@ function gmAccountsHTML(a) {
     </div>`;
   };
   return `<div class="panel gm-panel" id="gmpanel"><h3><span class="h3-ic">${PAD_ICO}</span> Game accounts</h3>
-    <p class="hint">Optional. Linked play is logged on its own, about every 15 minutes, and anything you play lands on your Playing shelf.</p>
-    ${row("riot", "Riot · League & TFT", "Your Riot ID, as it shows in the client. Matches from the last 30 days come across, then every new one.",
+    <p class="hint">Optional. Your history comes across when you link, then new play is logged on its own about every 15 minutes. What you're playing now lands on Playing; older games go on Played.</p>
+    ${row("riot", "Riot · League & TFT", "Your Riot ID, as it shows in the client. Every match Riot still keeps comes across — the last month first, then the rest in the background — and every new one after that.",
       `<input id="griot" placeholder="Name#TAG" autocapitalize="none" spellcheck="false">
        <select id="gregion" aria-label="Region">${a.regions.map(r => `<option value="${r}">${{ americas: "Americas", europe: "Europe", asia: "Asia", sea: "SEA" }[r] || r}</option>`).join("")}</select>`)}
-    ${row("steam", "Steam", "Your profile link (or SteamID). The profile and its Game details need to be Public in Steam's privacy settings.",
+    ${row("steam", "Steam", "Your profile link (or SteamID). The profile and its Game details need to be Public in Steam's privacy settings. Every game you've played comes across with its lifetime hours — Steam keeps no session-by-session record, so those hours have no dates; from then on each sitting is logged.",
       `<input id="gsteam" placeholder="steamcommunity.com/id/…" autocapitalize="none" spellcheck="false">`)}
   </div>`;
 }
@@ -4524,7 +4536,8 @@ function wireGmAccounts(refresh) {
     b.disabled = true; b.textContent = "Syncing…";
     const r = await api(`/games/accounts/${b.dataset.gsync}/sync`, { body: {} }).catch(() => null);
     delete CACHE["/games"]; delete CACHE["/games/stats"];
-    if (r) toast(r.error ? r.error : r.added ? `${r.added} new session${r.added === 1 ? "" : "s"}` : "Up to date");
+    if (r) toast(r.error ? r.error : r.busy ? "Already syncing — check back in a minute"
+      : r.imported ? `${r.imported} game${r.imported === 1 ? "" : "s"} imported` : r.added ? `${r.added} new session${r.added === 1 ? "" : "s"}` : "Up to date");
     refresh();
   });
   $$("[data-gunlink]", view).forEach(b => b.onclick = async () => {

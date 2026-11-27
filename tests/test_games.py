@@ -99,5 +99,136 @@ class PlayTime(unittest.TestCase):
         self.assertEqual(last[1]["meta"]["note"], "new")
 
 
+def _fresh_db():
+    with main.db() as con:
+        con.executescript(main.SCHEMA)
+        for stmt in ("ALTER TABLE users ADD COLUMN features TEXT", "ALTER TABLE game_accounts ADD COLUMN history TEXT"):
+            try:
+                con.execute(stmt)
+            except main.sqlite3.OperationalError:
+                pass
+        for t in ("game_states", "game_sessions", "game_accounts", "steam_playtime", "game_external", "users", "settings"):
+            con.execute(f"DELETE FROM {t}")
+        con.execute("""INSERT INTO users(id,username,pass,features) VALUES(7,'t','x','{"games": true}')""")
+        con.execute("INSERT INTO games(id,title,ttb_checked,last_refreshed) VALUES(115,'League','x','9999') ON CONFLICT DO NOTHING")
+        con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES('riot','lol',115)")
+
+
+def _match(mid, days_ago, win=True):
+    m = lol_match(win=win)
+    start = int((main.datetime.now() - main.timedelta(days=days_ago)).timestamp() * 1000)
+    m["metadata"]["matchId"] = mid
+    m["info"].update(gameStartTimestamp=start, gameEndTimestamp=start + 1_860_000)
+    return m
+
+
+class RiotHistory(unittest.TestCase):
+    """Old matches fill in the record without claiming the game is being played."""
+
+    def setUp(self):
+        _fresh_db()
+
+    def state(self):
+        with main.db() as con:
+            return con.execute("SELECT state, minutes, started_at FROM game_states WHERE user_id=7 AND game_id=115").fetchone()
+
+    def store(self, mid, days):
+        return main._riot_store(7, "lol", mid, main._riot_lol_session(_match(mid, days), ME))
+
+    def test_old_match_lands_on_played_then_a_new_one_promotes(self):
+        self.assertTrue(self.store("NA1_old", 400))
+        self.assertEqual(self.state()["state"], "played")
+        self.assertTrue(self.store("NA1_new", 1))
+        self.assertEqual(self.state()["state"], "playing")
+        self.assertEqual(self.state()["minutes"], 62)
+
+    def test_history_never_demotes_or_double_counts(self):
+        self.store("NA1_new", 1)
+        self.store("NA1_old", 400)
+        self.assertFalse(self.store("NA1_old", 400))
+        st = self.state()
+        self.assertEqual((st["state"], st["minutes"]), ("playing", 62))
+        self.assertLess(st["started_at"], (main.datetime.now() - main.timedelta(days=300)).isoformat())
+
+    def test_walks_pages_until_the_list_runs_out(self):
+        all_ids = [f"NA1_{i}" for i in range(250)]          # newest first, as Riot lists them
+        calls = []
+
+        def fake(path, region="americas", params=None, key=None):
+            calls.append((path, params))
+            if path.endswith("/ids"):
+                if "/tft/" in path:
+                    return []
+                st = params["start"]
+                return all_ids[st:st + params["count"]]
+            mid = path.rsplit("/", 1)[1]
+            return _match(mid, 2 + all_ids.index(mid))
+
+        with main.db() as con:
+            con.execute("INSERT INTO settings(key,value) VALUES('riot_api_key','k')")
+            con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,region,key_fp)
+                VALUES(7,'riot',?,'Me#NA1','americas',?)""", (ME, main._key_fp("k")))
+        orig = main.riot_get
+        main.riot_get = fake
+        try:
+            self.assertTrue(main.riot_history_account(7))
+        finally:
+            main.riot_get = orig
+        with main.db() as con:
+            n = con.execute("SELECT COUNT(*) FROM game_sessions WHERE user_id=7").fetchone()[0]
+            h = json.loads(con.execute("SELECT history FROM game_accounts WHERE user_id=7").fetchone()[0])
+        self.assertEqual(n, 250)
+        self.assertTrue(h["done"])
+        self.assertEqual(h["lol"]["start"], 250)
+        self.assertEqual(self.state()["state"], "playing")     # its newest match was two days ago
+        self.assertFalse(main.riot_history_account(7))         # finished: nothing more to do
+
+
+class SteamImport(unittest.TestCase):
+    def setUp(self):
+        _fresh_db()
+        with main.db() as con:
+            for gid in (1, 2, 3):
+                con.execute("INSERT OR REPLACE INTO games(id,title,ttb_checked,last_refreshed) VALUES(?,?, 'x','9999')", (gid, f"G{gid}"))
+            con.execute("INSERT INTO game_accounts(user_id,provider,account_id,display) VALUES(7,'steam','765','me')")
+        now = main.time.time()
+        self.owned = [{"appid": 10, "name": "Old favourite", "playtime_forever": 6000, "rtime_last_played": int(now - 400 * 86400)},
+                      {"appid": 20, "name": "Current", "playtime_forever": 300, "rtime_last_played": int(now - 86400)},
+                      {"appid": 30, "name": "Tried once", "playtime_forever": 12, "rtime_last_played": int(now - 90 * 86400)}]
+        self.saved = (main.steam_owned, main.steam_game_id, main.steam_prefetch)
+        main.steam_owned = lambda sid: self.owned
+        main.steam_game_id = lambda con, appid, name: {10: 1, 20: 2, 30: 3}[appid]
+        main.steam_prefetch = lambda apps: True
+
+    def tearDown(self):
+        main.steam_owned, main.steam_game_id, main.steam_prefetch = self.saved
+
+    def states(self):
+        with main.db() as con:
+            return {r["game_id"]: (r["state"], r["minutes"]) for r in con.execute("SELECT * FROM game_states WHERE user_id=7")}
+
+    def test_first_sync_imports_lifetime_hours(self):
+        r = main.steam_sync_account(7)
+        self.assertEqual(r["imported"], 2)
+        self.assertEqual(self.states(), {1: ("played", 6000), 2: ("playing", 300)})
+        with main.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM game_sessions").fetchone()[0], 0)
+
+    def test_later_play_becomes_a_session_and_wakes_an_old_game(self):
+        main.steam_sync_account(7)
+        self.owned[0] = {**self.owned[0], "playtime_forever": 6090, "rtime_last_played": int(main.time.time())}
+        main.steam_sync_account(7)
+        self.assertEqual(self.states()[1], ("playing", 6090))
+        with main.db() as con:
+            self.assertEqual(con.execute("SELECT minutes FROM game_sessions WHERE game_id=1").fetchone()[0], 90)
+
+    def test_import_waits_for_igdb(self):
+        main.steam_prefetch = lambda apps: False
+        main.steam_sync_account(7)
+        with main.db() as con:
+            h = json.loads(con.execute("SELECT history FROM game_accounts WHERE user_id=7").fetchone()[0])
+        self.assertFalse(h["done"])
+
+
 if __name__ == "__main__":
     unittest.main()
