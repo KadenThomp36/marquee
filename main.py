@@ -32,6 +32,8 @@ from fastapi.staticfiles import StaticFiles
 
 log = logging.getLogger("marquee")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# httpx logs every request URL at INFO, and Plex tokens and the Steam key ride in query strings
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 try:   # web push is optional — degrade to in-app-only if the libs aren't present
     from pywebpush import webpush, WebPushException
