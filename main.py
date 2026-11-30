@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261130b"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261130c"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -9689,11 +9689,22 @@ async def admin_games_set(request: Request, _=Depends(admin_user)):
             try:
                 r = httpx.get("https://americas.api.riotgames.com/riot/account/v1/accounts/by-riot-id/Riot/NA1",
                               timeout=15, headers={"X-Riot-Token": body["riot_api_key"].strip()})
-                return r.status_code in (200, 404)        # 401/403 = a bad or expired key
             except httpx.HTTPError:
                 return False
+            if r.status_code in (200, 404):
+                return True
+            # Riot answers "Unknown apikey" for the first minute or so of a brand-new key
+            return "pending" if r.status_code == 401 else False
+
+        def sync_when_live():
+            for _ in range(8):
+                if t_riot() is True:
+                    break
+                time.sleep(20)
+            riot_sync_all(force=True)
         out["riot"] = await run_in_threadpool(t_riot)
-        threading.Thread(target=riot_sync_all, kwargs={"force": True}, daemon=True).start()
+        threading.Thread(target=riot_sync_all if out["riot"] is True else sync_when_live,
+                         kwargs={"force": True} if out["riot"] is True else {}, daemon=True).start()
     if body.get("steam_api_key"):
         def t_steam():
             try:
@@ -9727,6 +9738,14 @@ class RiotError(Exception):
     pass
 
 
+class RiotForbidden(RiotError):
+    """A 403. An expired key gets these everywhere, but a personal key registered for League
+    only gets them just for TFT, so the sync decides which it is."""
+
+
+RIOT_REFUSED = "the Riot API key was refused — development keys expire after 24 hours"
+
+
 def riot_get(path, region="americas", params=None, key=None):
     """GET a Riot API path, paced for a personal key (100 calls / 2 min) and patient with 429s.
     Returns JSON, or None for a 404."""
@@ -9748,8 +9767,10 @@ def riot_get(path, region="americas", params=None, key=None):
             continue
         if r.status_code == 404:
             return None
-        if r.status_code in (401, 403):
-            raise RiotError("the Riot API key was refused — development keys expire after 24 hours")
+        if r.status_code == 403:
+            raise RiotForbidden(RIOT_REFUSED)
+        if r.status_code == 401:
+            raise RiotError(RIOT_REFUSED)
         if r.status_code == 400 and "decrypt" in r.text.lower():
             raise RiotError("decrypt")
         if r.status_code >= 500:
@@ -9947,9 +9968,14 @@ def _riot_sync(uid):
             cur = json.loads(a["cursor"] or "{}")
         except ValueError:
             cur = {}
+        forbidden = []
         for product in ("lol", "tft"):
             since = int(cur.get(product) or (time.time() - RIOT_RECENT_DAYS * 86400))
-            ids = riot_get(_riot_ids_path(product, puuid), region, {"startTime": since, "count": 100}) or []
+            try:
+                ids = riot_get(_riot_ids_path(product, puuid), region, {"startTime": since, "count": 100}) or []
+            except RiotForbidden:
+                forbidden.append(product)
+                continue
             have = _riot_known(uid, ids)
             newest = since
             for mid in reversed(ids):           # oldest first, so the cursor only moves forward
@@ -9965,6 +9991,13 @@ def _riot_sync(uid):
             with db() as con:
                 con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'",
                             (json.dumps(cur), uid))
+        if len(forbidden) == 2:
+            raise RiotError(RIOT_REFUSED)
+        # refused for one game but not the other: the key just doesn't cover it (a personal key
+        # registered for League only), so sync what it does cover and let the history walk skip it
+        cur["no_access"] = forbidden
+        with db() as con:
+            con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'", (json.dumps(cur), uid))
     except (RiotError, HTTPException, httpx.HTTPError) as e:
         err = getattr(e, "detail", None) or str(e)
         if err == "decrypt":
@@ -9998,8 +10031,14 @@ def riot_history_account(uid, budget=300):
             return False
         region, puuid, t0, moved = a["region"] or "americas", a["account_id"], time.time(), False
         try:
+            no_access = json.loads(a["cursor"] or "{}").get("no_access") or []
+        except ValueError:
+            no_access = []
+        try:
             for product in ("lol", "tft"):
                 p = h.setdefault(product, {"start": 0, "done": False, "n": 0})
+                if product in no_access and not p["done"]:
+                    p.update(done=True, skipped="the Riot key doesn't cover it")
                 while not p["done"] and time.time() - t0 < budget:
                     ids = riot_get(_riot_ids_path(product, puuid), region, {"start": p["start"], "count": RIOT_PAGE}) or []
                     have = _riot_known(uid, ids)

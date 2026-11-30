@@ -151,6 +151,35 @@ class RiotHistory(unittest.TestCase):
         self.assertEqual((st["state"], st["minutes"]), ("playing", 62))
         self.assertLess(st["started_at"], (main.datetime.now() - main.timedelta(days=300)).isoformat())
 
+    def _sync_with(self, fake):
+        with main.db() as con:
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('riot_api_key','k')")
+            con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp)
+                VALUES(7,'riot',?,'Me#NA1','americas',?)""", (ME, main._key_fp("k")))
+        orig = main.riot_get
+        main.riot_get = fake
+        try:
+            return main.riot_sync_account(7)
+        finally:
+            main.riot_get = orig
+
+    def test_a_league_only_key_still_syncs_league(self):
+        def fake(path, region="americas", params=None, key=None):
+            if "/tft/" in path:
+                raise main.RiotForbidden(main.RIOT_REFUSED)
+            return ["NA1_x"] if path.endswith("/ids") else _match("NA1_x", 1)
+        r = self._sync_with(fake)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["added"], 1)
+        with main.db() as con:
+            cur = json.loads(con.execute("SELECT cursor FROM game_accounts WHERE user_id=7").fetchone()[0])
+        self.assertEqual(cur["no_access"], ["tft"])
+
+    def test_refused_everywhere_is_an_error(self):
+        def fake(path, region="americas", params=None, key=None):
+            raise main.RiotForbidden(main.RIOT_REFUSED)
+        self.assertEqual(self._sync_with(fake)["error"], main.RIOT_REFUSED)
+
     def test_walks_pages_until_the_list_runs_out(self):
         all_ids = [f"NA1_{i}" for i in range(250)]          # newest first, as Riot lists them
         calls = []

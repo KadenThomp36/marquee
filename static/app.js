@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261130b";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261130c";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4590,7 +4590,9 @@ function wireGmAdmin() {
     if (!r) return;
     ["#gaigsec", "#gariot", "#gasteam"].forEach(q => { $(q).value = ""; });
     const t = r.tested || {}, bad = Object.entries(t).filter(([, v]) => v === false).map(([k]) => ({ igdb: "IGDB", riot: "Riot", steam: "Steam" }[k]));
-    toast(bad.length ? `Saved, but ${bad.join(" and ")} didn't accept the key` : "Saved. Everything answered.");
+    toast(bad.length ? `Saved, but ${bad.join(" and ")} didn't accept the key`
+      : t.riot === "pending" ? "Saved. Riot takes about a minute to switch a new key on; Marquee syncs as soon as it does."
+      : "Saved. Everything answered.");
   };
 }
 
