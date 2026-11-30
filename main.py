@@ -10476,6 +10476,24 @@ def psn_get(access, path):
     return r.json()
 
 
+def psn_profile(access):
+    """The member's PSN online ID for display. Best effort: linking never fails over a name."""
+    tries = (("https://m.np.playstation.com/api/userProfile/v1/internal/users/me/profiles", "onlineId"),
+             ("https://us-prof.np.community.playstation.net/userProfile/v1/users/me/profile2?fields=onlineId", "profile"))
+    for url, key in tries:
+        try:
+            r = httpx.get(url, timeout=15, headers={**PSN_UA, "Authorization": f"Bearer {access}"})
+            if r.status_code == 200:
+                d = r.json()
+                name = d.get("onlineId") or (d.get(key) or {}).get("onlineId") if isinstance(d, dict) else None
+                if name:
+                    return name
+            log.info("psn profile %s: HTTP %s", url.split("/")[2], r.status_code)
+        except (httpx.HTTPError, ValueError) as e:
+            log.info("psn profile: %r", e)
+    return None
+
+
 def psn_titles(access):
     out, off = [], 0
     while True:
@@ -10680,16 +10698,21 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
     if provider in PLAYTIME_SOURCES:
         try:
             if provider == "psn":
-                tok = await run_in_threadpool(psn_sign_in, (body.get("npsso") or "").strip().strip('"'))
-                prof = await run_in_threadpool(lambda: psn_get(tok["access"], "/userProfile/v1/internal/users/me/profiles"))
-                disp = prof.get("onlineId") or "PlayStation"
+                # the Sony page shows {"npsso":"…"}: take the value whether or not the JSON came along
+                raw = body.get("npsso") or ""
+                m = re.search(r"[A-Za-z0-9]{64}", raw)
+                tok = await run_in_threadpool(psn_sign_in, m.group(0) if m else raw.strip())
+                disp = await run_in_threadpool(psn_profile, tok["access"]) or "PlayStation"
             else:
                 tok = await run_in_threadpool(nintendo_sign_in, uid, (body.get("link") or "").strip())
                 disp = await run_in_threadpool(lambda: nintendo_profile(_ns_access(tok))) or "Nintendo"
         except LinkError as e:
             raise HTTPException(400, str(e))
-        except httpx.HTTPError:
-            raise HTTPException(502, "couldn't reach the sign-in service — try again in a moment")
+        except httpx.HTTPError as e:
+            log.warning("%s link for user %s: %r", provider, uid, e)
+            # a 4xx, so the app shows this rather than its generic "restarting" message
+            raise HTTPException(400, f"the {'PlayStation' if provider == 'psn' else 'Nintendo'} sign-in "
+                                     f"didn't go through ({e.__class__.__name__}) — try again in a moment")
         with db() as con:
             # keeps game_playtime: a relink carries on from the last totals rather than re-importing
             con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,linked_at,token)
