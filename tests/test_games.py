@@ -102,7 +102,8 @@ class PlayTime(unittest.TestCase):
 def _fresh_db():
     with main.db() as con:
         con.executescript(main.SCHEMA)
-        for stmt in ("ALTER TABLE users ADD COLUMN features TEXT", "ALTER TABLE game_accounts ADD COLUMN history TEXT"):
+        for stmt in ("ALTER TABLE users ADD COLUMN features TEXT", "ALTER TABLE game_accounts ADD COLUMN history TEXT",
+                     "ALTER TABLE game_accounts ADD COLUMN token TEXT"):
             try:
                 con.execute(stmt)
             except main.sqlite3.OperationalError:
@@ -228,6 +229,67 @@ class SteamImport(unittest.TestCase):
         with main.db() as con:
             h = json.loads(con.execute("SELECT history FROM game_accounts WHERE user_id=7").fetchone()[0])
         self.assertFalse(h["done"])
+
+
+class ConsolePlaytime(unittest.TestCase):
+    """PlayStation / Nintendo lifetime totals: imported once, then growth becomes sessions."""
+
+    def setUp(self):
+        _fresh_db()
+        with main.db() as con:
+            con.execute("DELETE FROM game_playtime")
+            for gid in (1, 2):
+                con.execute("INSERT OR REPLACE INTO games(id,title,ttb_checked,last_refreshed) VALUES(?,?,'x','9999')", (gid, f"G{gid}"))
+        self.saved = main._gm_match_name
+        main._gm_match_name = lambda con, source, ext, name, platform=None: {"A": 1, "B": 2}.get(ext)
+
+    def tearDown(self):
+        main._gm_match_name = self.saved
+
+    def row(self, ext, total, days_ago, name="Some Game"):
+        last = (main.datetime.now() - main.timedelta(days=days_ago)).isoformat(timespec="seconds")
+        return {"ext": ext, "name": name, "total": total, "first": "2020-01-01T10:00:00", "last": last, "platform": "PS5"}
+
+    def state(self, gid):
+        with main.db() as con:
+            return con.execute("SELECT state, minutes, started_at FROM game_states WHERE user_id=7 AND game_id=?", (gid,)).fetchone()
+
+    def test_import_then_session(self):
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 600, 200), self.row("B", 90, 2)], True), (0, 2))
+        self.assertEqual(tuple(self.state(1))[:2], ("played", 600))
+        self.assertEqual(self.state(1)["started_at"], "2020-01-01T10:00:00")
+        self.assertEqual(self.state(2)["state"], "playing")
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 645, 0), self.row("B", 90, 2)], False), (1, 0))
+        self.assertEqual(tuple(self.state(1))[:2], ("playing", 645))
+        with main.db() as con:
+            self.assertEqual(con.execute("SELECT minutes FROM game_sessions WHERE game_id=1").fetchone()[0], 45)
+
+    def test_same_game_on_two_platforms_sums(self):
+        with main.db() as con:
+            main._gm_add_state(con, 7, 1, "played")
+            con.execute("UPDATE game_states SET minutes=300 WHERE user_id=7 AND game_id=1")
+        main._playtime_sync(7, "nintendo", [self.row("A", 120, 300)], True)
+        self.assertEqual(self.state(1)["minutes"], 420)
+
+    def test_seeded_totals_are_not_imported_again(self):
+        with main.db() as con:
+            con.execute("""INSERT INTO game_playtime(user_id,source,ext,minutes,game_id) VALUES(7,'psn','A',600,1)""")
+            main._gm_add_state(con, 7, 1, "played")
+            con.execute("UPDATE game_states SET minutes=600 WHERE user_id=7 AND game_id=1")
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 630, 0)], True), (1, 0))
+        self.assertEqual(self.state(1)["minutes"], 630)
+
+    def test_apps_and_demos_stay_off_the_shelf(self):
+        main._playtime_sync(7, "nintendo", [self.row("A", 90, 3, "YouTube"),
+                                            self.row("B", 40, 3, "Kirby and the Forgotten Land (Demo Version)")], True)
+        self.assertIsNone(self.state(1)); self.assertIsNone(self.state(2))
+
+    def test_title_cleanup_and_durations(self):
+        self.assertEqual(main._gm_clean_title("It Takes Two  PS4™ & PS5™"), "It Takes Two")
+        self.assertEqual(main._gm_clean_title("Hades II – Nintendo Switch 2 Edition"), "Hades II")
+        self.assertEqual(main._gm_clean_title("Grand Theft Auto V (PlayStation®5)"), "Grand Theft Auto V")
+        self.assertEqual(main._iso_minutes("PT228H56M33S"), 228 * 60 + 56)
+        self.assertEqual(main._iso_minutes("PT45M"), 45)
 
 
 if __name__ == "__main__":

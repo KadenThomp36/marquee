@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261126a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261130a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -190,7 +190,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_gsessions_ext ON game_sessions(ext_id);
 CREATE TABLE IF NOT EXISTS game_accounts(
   user_id INTEGER, provider TEXT, account_id TEXT, display TEXT, region TEXT, key_fp TEXT,
   linked_at TEXT, last_sync_at TEXT, last_ok_at TEXT, last_error TEXT, cursor TEXT, history TEXT,
-  PRIMARY KEY(user_id, provider));
+  token TEXT, PRIMARY KEY(user_id, provider));
+CREATE TABLE IF NOT EXISTS game_playtime(
+  user_id INTEGER, source TEXT, ext TEXT, name TEXT, platform TEXT, minutes INTEGER,
+  last_played TEXT, game_id INTEGER, polled_at TEXT, PRIMARY KEY(user_id, source, ext));
 CREATE TABLE IF NOT EXISTS steam_playtime(
   user_id INTEGER, appid INTEGER, minutes INTEGER, last_played INTEGER, game_id INTEGER,
   name TEXT, polled_at TEXT, PRIMARY KEY(user_id, appid));
@@ -10274,10 +10277,330 @@ def steam_sync_all():
         _sync_running["steam"] = False
 
 
+# PlayStation and Nintendo: like Steam, each reports a lifetime total per game, so every
+# poll's difference becomes a session. Unofficial endpoints (the ones Sony's and Nintendo's
+# own apps use), signed in per member; tokens live in game_accounts.token.
+PLAYTIME_SOURCES = ("psn", "nintendo")
+PLAYTIME_RECENT_DAYS = 14
+IGDB_PLATFORMS = {"PS4": 48, "PS5": 167, "Switch": 130, "Switch 2": 508}
+PLATFORM_YEAR = {"PS4": 2013, "PS5": 2020, "Switch": 2017, "Switch 2": 2025}
+# store titles that aren't games: demos and media apps stay off the shelf
+GM_NOT_A_GAME = re.compile(r"\b(demo|trial|beta)\b|youtube|netflix|sharefactory|hulu|disney\+|spotify|twitch|"
+                           r"prime video|crunchyroll|plex|nintendo switch online|entertainment system|"
+                           r"nintendo classics|media player", re.I)
+
+
+def _gm_clean_title(n):
+    """A store title as a search term: no trademark marks or edition/platform tails."""
+    n = re.sub(r"[™®©]", " ", n or "")
+    n = re.sub(r"\s*(PS4\s*&\s*PS5|\((PlayStation\s*5|PS[45])\)|[–-]\s*Nintendo Switch 2 Edition.*$|Trophy Set|Trophies)\s*",
+               " ", n, flags=re.I)
+    return re.sub(r"\s+", " ", n).strip(" -:–")
+
+
+def _gm_match_name(con, source, ext, name, platform=None):
+    """IGDB id for a store title by name, remembered in game_external. Only a title match is
+    trusted; a miss is cached too, unless IGDB didn't answer."""
+    r = con.execute("SELECT game_id FROM game_external WHERE source=? AND ext=?", (source, str(ext))).fetchone()
+    if r:
+        return r["game_id"]
+    q = _gm_clean_title(name).replace('"', "")
+    if not q:
+        return None
+    skip = ",".join(map(str, GM_SKIP_TYPES))
+    pid = IGDB_PLATFORMS.get(platform or "")
+    gid, answered = None, False
+    for where in ([f" & platforms = ({pid})"] if pid else []) + [""]:
+        d = igdb("games", f'search "{q}"; fields {GM_FIELDS}; where version_parent = null & game_type != ({skip}){where}; limit 20;')
+        if d is None:
+            continue
+        answered = True
+        rows = sorted((igdb_row(g) for g in d), key=lambda x: -_gm_rank(q, x))
+        if not where and platform in PLATFORM_YEAR:
+            # without the platform filter, a game older than the console can't be the one played on it
+            rows = [x for x in rows if not x["year"] or x["year"] >= PLATFORM_YEAR[platform] - 1]
+        nq = _norm_txt(q)
+        hit = next((x for x in rows if _norm_txt(x["title"]) == nq), None)
+        if not hit:
+            # "Snipperclips" → "Snipperclips: Cut It Out, Together!" is safe; a bare "Call of
+            # Duty" prefixes a dozen games, so a partial match only counts when it's the only one
+            part = [x for x in rows if _norm_txt(x["title"]).startswith(nq) or nq.startswith(_norm_txt(x["title"]))]
+            hit = part[0] if len(part) == 1 else None
+        if hit:
+            upsert_game(con, hit)
+            gid = hit["id"]
+            break
+    if answered or gid:
+        con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES(?,?,?)", (source, str(ext), gid))
+    return gid
+
+
+def _playtime_sync(uid, source, rows, importing):
+    """Fold one poll of lifetime totals into the shelf. rows: dicts with ext, name, total
+    (minutes), last and first (local ISO or None) and platform. On the first sync
+    (`importing`), a title never seen before brings its lifetime total, added to the game's
+    shelf entry so the same game on two platforms sums. After that, growth becomes a session.
+    Returns (sessions added, titles imported)."""
+    now = datetime.now()
+    with db() as con:
+        snap = {r["ext"]: r for r in con.execute("SELECT * FROM game_playtime WHERE user_id=? AND source=?", (uid, source))}
+    added = imported = 0
+    for g in rows:
+        ext, total = str(g["ext"]), int(g.get("total") or 0)
+        prev = snap.get(ext)
+        delta = total - (prev["minutes"] or 0) if prev else 0
+        track = ((prev is not None and delta > 0) or (importing and prev is None and total > 0)) \
+            and not GM_NOT_A_GAME.search(g.get("name") or "")
+        gid = prev["game_id"] if prev and prev["game_id"] else None
+        with db() as con:
+            if track and not gid:
+                gid = _gm_match_name(con, source, ext, g.get("name"), g.get("platform"))
+            con.execute("""INSERT INTO game_playtime(user_id,source,ext,name,platform,minutes,last_played,game_id,polled_at)
+                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,source,ext) DO UPDATE SET name=excluded.name,
+                platform=excluded.platform, minutes=excluded.minutes, last_played=excluded.last_played,
+                game_id=COALESCE(excluded.game_id, game_playtime.game_id), polled_at=excluded.polled_at""",
+                (uid, source, ext, g.get("name"), g.get("platform"), total, g.get("last"), gid, now.isoformat()))
+            if not track or not gid:
+                continue
+            last = g.get("last") or now.isoformat(timespec="seconds")
+            recent = last >= (now - timedelta(days=PLAYTIME_RECENT_DAYS)).isoformat()
+            if prev is None:
+                # lifetime arrives as the total: no session, since there's no telling when
+                st = con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
+                if st:
+                    con.execute("""UPDATE game_states SET minutes=COALESCE(minutes,0)+?,
+                        started_at=CASE WHEN ? IS NOT NULL AND (started_at IS NULL OR started_at>?) THEN ? ELSE started_at END,
+                        last_played_at=MAX(COALESCE(last_played_at,''), ?),
+                        state=CASE WHEN ? AND state IN ('want','paused','dropped','played') THEN 'playing' ELSE state END,
+                        platform=COALESCE(platform, ?), updated_at=? WHERE user_id=? AND game_id=?""",
+                        (total, g.get("first"), g.get("first"), g.get("first"), last, recent, g.get("platform"),
+                         now.isoformat(), uid, gid))
+                else:
+                    con.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,started_at,last_played_at,
+                        added_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""", (uid, gid, "playing" if recent else "played",
+                        g.get("platform"), total, g.get("first"), last, now.isoformat(), now.isoformat()))
+                imported += 1
+                continue
+            ended = datetime.fromisoformat(last)
+            # one sitting spread over several polls stays one session
+            lastses = con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=? AND source=?
+                ORDER BY ended_at DESC LIMIT 1""", (uid, gid, source)).fetchone()
+            if lastses and lastses["ended_at"] and \
+                    datetime.fromisoformat(lastses["ended_at"]) >= ended - timedelta(minutes=delta + 45):
+                con.execute("UPDATE game_sessions SET ended_at=?, minutes=minutes+? WHERE id=?",
+                            (max(lastses["ended_at"], last), delta, lastses["id"]))
+            else:
+                con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,ext_id,meta,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?)""", (uid, gid, (ended - timedelta(minutes=delta)).isoformat(timespec="seconds"),
+                    last, delta, source, f"{source}:{ext}:{uid}:{int(now.timestamp())}",
+                    json.dumps({"title": ext, "platform": g.get("platform")}), now.isoformat()))
+            if not con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone():
+                _gm_add_state(con, uid, gid, "playing", platform=g.get("platform"), when=ended.isoformat(timespec="seconds"))
+            _gm_bump(con, uid, gid, delta, last)
+            con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
+                WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
+                ((ended - timedelta(minutes=delta)).isoformat(timespec="seconds"), uid, gid))
+            added += 1
+    return added, imported
+
+
+def _utc_local(s):
+    """Sony/Nintendo UTC timestamps as household-local naive ISO, like everything else."""
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", r"\1", s.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+    return (dt.astimezone().replace(tzinfo=None) if dt.tzinfo else dt).isoformat(timespec="seconds")
+
+
+def _iso_minutes(d):
+    """PlayStation's playDuration ("PT228H56M33S") in whole minutes."""
+    m = re.match(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?", d or "")
+    return (int(m.group(1) or 0) * 1440 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)) if m else 0
+
+
+class LinkError(Exception):
+    pass
+
+
+PSN_AUTH = "https://ca.account.sony.com/api/authz/v3/oauth"
+PSN_CLIENT = "09515159-7237-4370-9b40-3806e67c0891"
+PSN_BASIC = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
+PSN_REDIRECT = "com.scee.psxandroid.scecompcall://redirect"
+PSN_UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) PlayStationApp"}
+
+
+def _psn_token_call(form):
+    r = httpx.post(f"{PSN_AUTH}/token", data=form, timeout=20, headers={**PSN_UA, "Authorization": f"Basic {PSN_BASIC}"})
+    if r.status_code != 200:
+        raise LinkError("PlayStation sign-in has expired — paste a new npsso in Settings › Game accounts")
+    d = r.json()
+    return {"access": d["access_token"], "access_exp": time.time() + int(d.get("expires_in") or 3600) - 60,
+            "refresh": d.get("refresh_token"),
+            "refresh_exp": time.time() + int(d.get("refresh_token_expires_in") or 5_184_000)}
+
+
+def psn_sign_in(npsso):
+    """npsso (from ca.account.sony.com/api/v1/ssocookie) → tokens, the same way the PS App signs in."""
+    r = httpx.get(f"{PSN_AUTH}/authorize", timeout=20, follow_redirects=False, headers={**PSN_UA, "Cookie": f"npsso={npsso}"},
+                  params={"access_type": "offline", "client_id": PSN_CLIENT, "redirect_uri": PSN_REDIRECT,
+                          "response_type": "code", "scope": "psn:mobile.v2.core psn:clientapp"})
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers.get("location") or "").query).get("code", [None])[0]
+    if not code:
+        raise LinkError("Sony didn't accept that npsso — sign in at playstation.com and copy a fresh one")
+    return _psn_token_call({"code": code, "redirect_uri": PSN_REDIRECT, "grant_type": "authorization_code", "token_format": "jwt"})
+
+
+def _psn_access(uid, tok):
+    if tok.get("access") and tok.get("access_exp", 0) > time.time():
+        return tok["access"]
+    if not tok.get("refresh") or tok.get("refresh_exp", 0) < time.time():
+        raise LinkError("PlayStation sign-in has expired — paste a new npsso in Settings › Game accounts")
+    new = _psn_token_call({"refresh_token": tok["refresh"], "grant_type": "refresh_token", "token_format": "jwt",
+                           "scope": "psn:mobile.v2.core psn:clientapp"})
+    if not new.get("refresh"):
+        new.update(refresh=tok["refresh"], refresh_exp=tok["refresh_exp"])
+    tok.update(new)
+    with db() as con:
+        con.execute("UPDATE game_accounts SET token=? WHERE user_id=? AND provider='psn'", (json.dumps(tok), uid))
+    return tok["access"]
+
+
+def psn_get(access, path):
+    r = httpx.get(f"https://m.np.playstation.com/api{path}", timeout=30, headers={**PSN_UA, "Authorization": f"Bearer {access}"})
+    if r.status_code in (401, 403):
+        raise LinkError("PlayStation refused the saved sign-in — paste a new npsso in Settings › Game accounts")
+    r.raise_for_status()
+    return r.json()
+
+
+def psn_titles(access):
+    out, off = [], 0
+    while True:
+        d = psn_get(access, f"/gamelist/v2/users/me/titles?categories=ps4_game,ps5_native_game&limit=200&offset={off}")
+        for t in d.get("titles") or []:
+            out.append({"ext": t["titleId"], "name": t.get("name"), "total": _iso_minutes(t.get("playDuration")),
+                        "first": _utc_local(t.get("firstPlayedDateTime")), "last": _utc_local(t.get("lastPlayedDateTime")),
+                        "platform": "PS5" if t.get("category") == "ps5_native_game" else "PS4"})
+        if not d.get("nextOffset"):
+            return out
+        off = d["nextOffset"]
+
+
+NS_CLIENT = "5c38e31cd085304b"
+NS_REDIRECT = f"npf{NS_CLIENT}://auth"
+NS_ACCOUNTS = "https://accounts.nintendo.com/connect/1.0.0"
+NS_HEADERS = {"User-Agent": "marquee/1.0", "Accept": "application/json"}
+_ns_pending = {}
+
+
+def nintendo_auth_url(uid):
+    """A Nintendo Account sign-in (the Nintendo Store app's, PKCE) whose "Select this person"
+    link the member pastes back. The verifier lives in memory for 20 minutes."""
+    v, st = secrets.token_urlsafe(32), secrets.token_urlsafe(36)
+    _ns_pending[uid] = {"v": v, "s": st, "exp": time.time() + 1200}
+    ch = base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode()
+    return f"{NS_ACCOUNTS}/authorize?" + urllib.parse.urlencode({
+        "state": st, "redirect_uri": NS_REDIRECT, "client_id": NS_CLIENT,
+        "scope": "openid user user.mii user.email user.links[].id", "response_type": "session_token_code",
+        "session_token_code_challenge": ch, "session_token_code_challenge_method": "S256"})
+
+
+def nintendo_sign_in(uid, link):
+    p = _ns_pending.get(uid)
+    if not p or p["exp"] < time.time():
+        raise LinkError("that sign-in has timed out — press Open Nintendo sign-in again")
+    frag = urllib.parse.parse_qs(link.split("#", 1)[1]) if "#" in (link or "") else {}
+    if frag.get("state", [None])[0] != p["s"] or not frag.get("session_token_code"):
+        raise LinkError(f"that isn't the link from the button — it starts with {NS_REDIRECT}#")
+    r = httpx.post(f"{NS_ACCOUNTS}/api/session_token", timeout=20, headers=NS_HEADERS, data={
+        "client_id": NS_CLIENT, "session_token_code": frag["session_token_code"][0], "session_token_code_verifier": p["v"]})
+    if r.status_code != 200:
+        raise LinkError("Nintendo didn't accept that link — links work once, for a few minutes")
+    _ns_pending.pop(uid, None)
+    return {"session": r.json()["session_token"]}
+
+
+def _ns_access(tok):
+    if tok.get("access") and tok.get("access_exp", 0) > time.time():
+        return tok["access"]
+    r = httpx.post(f"{NS_ACCOUNTS}/api/token", timeout=20, headers=NS_HEADERS, json={
+        "client_id": NS_CLIENT, "session_token": tok["session"],
+        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token"})
+    if r.status_code != 200:
+        raise LinkError("Nintendo sign-in has expired — link it again in Settings › Game accounts")
+    d = r.json()
+    tok.update(access=d["access_token"], access_exp=time.time() + int(d.get("expires_in") or 900) - 60)
+    return tok["access"]
+
+
+def nintendo_titles(access):
+    r = httpx.get("https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories", timeout=30,
+                  headers={**NS_HEADERS, "Authorization": f"Bearer {access}", "gentry-locale": "en-US"})
+    if r.status_code in (401, 403):
+        raise LinkError("Nintendo refused the saved sign-in — link it again in Settings › Game accounts")
+    r.raise_for_status()
+    return [{"ext": g["titleId"], "name": g.get("titleName"), "total": g.get("totalPlayedMinutes") or 0,
+             "first": _utc_local(g.get("firstPlayedAt")), "last": _utc_local(g.get("lastPlayedAt")),
+             "platform": "Switch 2" if (g.get("platform") or g.get("deviceType")) == "BEE" else "Switch"}
+            for g in r.json().get("playHistories") or []]
+
+
+def nintendo_profile(access):
+    try:
+        r = httpx.get("https://api.accounts.nintendo.com/2.0.0/users/me", timeout=20,
+                      headers={**NS_HEADERS, "Authorization": f"Bearer {access}"})
+        return r.json().get("nickname") if r.status_code == 200 else None
+    except httpx.HTTPError:
+        return None
+
+
+def playtime_sync_account(uid, source):
+    with _acct_claim((source, uid)) as got:
+        if not got:
+            return {"added": 0, "busy": True}
+        with db() as con:
+            a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider=?", (uid, source)).fetchone()
+            u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        if not a or not _feats(u).get("games"):
+            return {"added": 0}
+        hist = _acct_history(a)
+        err, added, imported = None, 0, 0
+        try:
+            tok = json.loads(a["token"] or "{}")
+            if source == "psn":
+                rows = psn_titles(_psn_access(uid, tok))
+            else:
+                rows = nintendo_titles(_ns_access(tok))
+            added, imported = _playtime_sync(uid, source, rows, importing=not hist.get("done"))
+            if not hist.get("done"):
+                _save_history(uid, source, {"done": True, "games": imported, "finished_at": datetime.now().isoformat()})
+        except (LinkError, httpx.HTTPError, ValueError, KeyError) as e:
+            err = str(e)
+            log.warning("%s sync for user %s: %s", source, uid, err)
+        with db() as con:
+            con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
+                last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider=?""",
+                (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid, source))
+        return {"added": added, "imported": imported, "error": err}
+
+
+def playtime_sync_all():
+    stale = (datetime.now() - timedelta(minutes=STEAM_SYNC_MINUTES - 1)).isoformat()
+    with db() as con:
+        accts = [(r["user_id"], r["provider"]) for r in con.execute(f"""SELECT user_id, provider FROM game_accounts
+            WHERE provider IN ({_ph(PLAYTIME_SOURCES)}) AND (last_sync_at IS NULL OR last_sync_at < ?)""",
+            (*PLAYTIME_SOURCES, stale))]
+    for uid, src in accts:
+        playtime_sync_account(uid, src)
+
+
 def games_sync_loop():
     time.sleep(90)
     while True:
-        for fn in (riot_sync_all, steam_sync_all):
+        for fn in (riot_sync_all, steam_sync_all, playtime_sync_all):
             try:
                 fn()
             except Exception:  # noqa: BLE001
@@ -10311,7 +10634,7 @@ def games_accounts(user=Depends(current_user)):
     with db() as con:
         rows = con.execute("SELECT * FROM game_accounts WHERE user_id=?", (user["id"],)).fetchall()
         avail = {"riot": bool(setting(con, "riot_api_key")), "steam": bool(setting(con, "steam_api_key")),
-                 "igdb": bool(igdb_creds(con))}
+                 "igdb": bool(igdb_creds(con)), "psn": True, "nintendo": True}
         counts = {r["source"]: (r["n"], r["first"]) for r in con.execute("""SELECT source, COUNT(*) n,
             MIN(started_at) first FROM game_sessions WHERE user_id=? GROUP BY source""", (user["id"],))}
     def hist(r):
@@ -10354,7 +10677,33 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
             con.execute("DELETE FROM steam_playtime WHERE user_id=?", (uid,))
         threading.Thread(target=steam_sync_account, args=(uid, True), daemon=True).start()
         return {"ok": True, "display": persona}
+    if provider in PLAYTIME_SOURCES:
+        try:
+            if provider == "psn":
+                tok = await run_in_threadpool(psn_sign_in, (body.get("npsso") or "").strip().strip('"'))
+                prof = await run_in_threadpool(lambda: psn_get(tok["access"], "/userProfile/v1/internal/users/me/profiles"))
+                disp = prof.get("onlineId") or "PlayStation"
+            else:
+                tok = await run_in_threadpool(nintendo_sign_in, uid, (body.get("link") or "").strip())
+                disp = await run_in_threadpool(lambda: nintendo_profile(_ns_access(tok))) or "Nintendo"
+        except LinkError as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPError:
+            raise HTTPException(502, "couldn't reach the sign-in service — try again in a moment")
+        with db() as con:
+            # keeps game_playtime: a relink carries on from the last totals rather than re-importing
+            con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,linked_at,token)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET display=excluded.display,
+                token=excluded.token, last_error=NULL""", (uid, provider, disp, disp, now, json.dumps(tok)))
+        threading.Thread(target=playtime_sync_account, args=(uid, provider), daemon=True).start()
+        return {"ok": True, "display": disp}
     raise HTTPException(404, "unknown provider")
+
+
+@app.get("/api/games/accounts/nintendo/start")
+def games_nintendo_start(user=Depends(current_user)):
+    _gm_require(user)
+    return {"url": nintendo_auth_url(user["id"])}
 
 
 @app.post("/api/games/accounts/{provider}/sync")
@@ -10364,6 +10713,8 @@ async def games_sync_now(provider: str, user=Depends(current_user)):
         return await run_in_threadpool(riot_sync_account, user["id"], True)
     if provider == "steam":
         return await run_in_threadpool(steam_sync_account, user["id"])
+    if provider in PLAYTIME_SOURCES:
+        return await run_in_threadpool(playtime_sync_account, user["id"], provider)
     raise HTTPException(404, "unknown provider")
 
 
@@ -10376,6 +10727,7 @@ async def games_unlink(provider: str, request: Request, user=Depends(current_use
         if provider == "steam":
             con.execute("DELETE FROM steam_playtime WHERE user_id=?", (user["id"],))
         if body.get("forget"):
+            con.execute("DELETE FROM game_playtime WHERE user_id=? AND source=?", (user["id"], provider))
             for r in con.execute("""SELECT game_id, SUM(minutes) m FROM game_sessions WHERE user_id=? AND source=?
                     GROUP BY game_id""", (user["id"], provider)).fetchall():
                 con.execute("UPDATE game_states SET minutes=MAX(0, COALESCE(minutes,0)-?) WHERE user_id=? AND game_id=?",
@@ -10467,6 +10819,7 @@ def startup():
                      "ALTER TABLE reading_sessions ADD COLUMN end_fraction REAL",
                      "ALTER TABLE reading_sessions ADD COLUMN meta TEXT",
                      "ALTER TABLE game_accounts ADD COLUMN history TEXT",
+                     "ALTER TABLE game_accounts ADD COLUMN token TEXT",
                      # SQLite can't ADD a UNIQUE column; a unique index is the same
                      # guarantee, and NULLs (every pre-Folio row) don't collide
                      "CREATE UNIQUE INDEX IF NOT EXISTS idx_rsessions_client ON reading_sessions(client_id)",

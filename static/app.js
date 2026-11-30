@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261126a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261130a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4035,7 +4035,8 @@ routes.reading = (tab) => {
 const PAD_ICO = `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M7.2 7.5h9.6a4.6 4.6 0 0 1 4.5 3.7l.9 4.6a2.6 2.6 0 0 1-4.5 2.2l-2-2.3H8.3l-2 2.3a2.6 2.6 0 0 1-4.5-2.2l.9-4.6a4.6 4.6 0 0 1 4.5-3.7z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M7.5 10.6v3.2M5.9 12.2h3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.6" cy="11.3" r="1" fill="currentColor"/><circle cx="17.6" cy="13.3" r="1" fill="currentColor"/></svg>`;
 const GM_STATES = [["want", "Want to play"], ["playing", "Playing"], ["finished", "Beaten"], ["paused", "Paused"], ["dropped", "Dropped"], ["played", "Played"]];
 const GM_LABEL = Object.fromEntries(GM_STATES);
-const GM_SRC = { riot: ["Riot", "var(--c-pink)"], steam: ["Steam", "var(--c-blue)"], manual: ["Logged", "var(--c-yellow)"] };
+const GM_SRC = { riot: ["Riot", "var(--c-pink)"], steam: ["Steam", "var(--c-blue)"], psn: ["PlayStation", "var(--c-aqua)"],
+  nintendo: ["Nintendo", "var(--c-red)"], manual: ["Logged", "var(--c-yellow)"] };
 const gmHrs = m => { m = Math.round(m || 0);
   return m < 60 ? `${m} min` : m < 600 ? `${(m / 60).toFixed(1).replace(/\.0$/, "")} h` : `${Math.round(m / 60).toLocaleString()} h`; };
 const gmPlats = it => (it.platforms || []).map(p => typeof p === "string" ? p : p.abbr).filter(Boolean);
@@ -4486,7 +4487,7 @@ function wireGameTiles(root, games) {
 function gmHistLine(p, h) {
   if (!h) return "";
   const mon = d => new Date(d).toLocaleDateString(undefined, { month: "short", year: "numeric" });
-  if (p === "steam") return h.done ? `<span class="hint">Library imported · ${num(h.games || 0)} game${h.games === 1 ? "" : "s"} with lifetime hours</span>`
+  if (p !== "riot") return h.done ? `<span class="hint">Library imported · ${num(h.games || 0)} game${h.games === 1 ? "" : "s"} with lifetime hours</span>`
     : `<span class="hint">Importing your library…</span>`;
   if (h.done) return `<span class="hint">Full match history${h.oldest ? ` · back to ${mon(h.oldest)}` : ""}</span>`;
   return `<span class="hint">${h.error ? "History import paused" : "Importing match history"}${h.oldest ? ` · back to ${mon(h.oldest)} so far` : "…"}${
@@ -4517,13 +4518,21 @@ function gmAccountsHTML(a) {
        <select id="gregion" aria-label="Region">${a.regions.map(r => `<option value="${r}">${{ americas: "Americas", europe: "Europe", asia: "Asia", sea: "SEA" }[r] || r}</option>`).join("")}</select>`)}
     ${row("steam", "Steam", "Your profile link (or SteamID). The profile and its Game details need to be Public in Steam's privacy settings. Every game you've played comes across with its lifetime hours — Steam keeps no session-by-session record, so those hours have no dates; from then on each sitting is logged.",
       `<input id="gsteam" placeholder="steamcommunity.com/id/…" autocapitalize="none" spellcheck="false">`)}
+    ${row("psn", "PlayStation", `Sign in at <a class="tlink" href="https://www.playstation.com" target="_blank" rel="noopener">playstation.com</a>, then open <a class="tlink" href="https://ca.account.sony.com/api/v1/ssocookie" target="_blank" rel="noopener">this Sony page</a> and paste the 64-character <b>npsso</b> value. Every PS4 and PS5 game comes across with its lifetime hours, then each sitting is logged. Sony's sign-in lasts about two months; Marquee says when it needs a fresh one.`,
+      `<input id="gpsn" type="password" placeholder="npsso" autocomplete="off" autocapitalize="none" spellcheck="false">`)}
+    ${row("nintendo", "Nintendo Switch", `Press <b>Open Nintendo sign-in</b> and sign in. On the “Select this person” page, don't press the button: right-click it (long-press on a phone), copy the link and paste it here. Every Switch game comes across with its lifetime hours, then each sitting is logged. Stays signed in for about two years.`,
+      `<button class="btn ghost" id="gnsopen" type="button">Open Nintendo sign-in</button>
+       <input id="gns" placeholder="npf5c38e31cd085304b://auth#…" autocomplete="off" autocapitalize="none" spellcheck="false">`)}
+    <p class="hint">PlayStation and Nintendo use the same unofficial sign-in as Sony's and Nintendo's own apps, so they may stop working without warning.</p>
   </div>`;
 }
 function wireGmAccounts(refresh) {
   $$("[data-glink]", view).forEach(b => b.onclick = async () => {
     const p = b.dataset.glink;
-    const body = p === "riot" ? { riot_id: $("#griot").value.trim(), region: $("#gregion").value } : { profile: $("#gsteam").value.trim() };
-    if (!(body.riot_id || body.profile)) return;
+    const body = p === "riot" ? { riot_id: $("#griot").value.trim(), region: $("#gregion").value }
+      : p === "psn" ? { npsso: $("#gpsn").value.trim() } : p === "nintendo" ? { link: $("#gns").value.trim() }
+      : { profile: $("#gsteam").value.trim() };
+    if (!(body.riot_id || body.profile || body.npsso || body.link)) return;
     b.disabled = true;
     const r = await api(`/games/accounts/${p}`, { body }).catch(() => null);
     b.disabled = false;
@@ -4532,6 +4541,12 @@ function wireGmAccounts(refresh) {
     delete CACHE["/games"]; refresh();
     setTimeout(refresh, 9000);
   });
+  if ($("#gnsopen")) $("#gnsopen").onclick = async () => {
+    const w = window.open("about:blank", "_blank");          // opened now, so popup blockers allow it
+    const r = await api("/games/accounts/nintendo/start").catch(() => null);
+    if (!r) { if (w) w.close(); return; }
+    if (w) w.location = r.url; else location.href = r.url;
+  };
   $$("[data-gsync]", view).forEach(b => b.onclick = async () => {
     b.disabled = true; b.textContent = "Syncing…";
     const r = await api(`/games/accounts/${b.dataset.gsync}/sync`, { body: {} }).catch(() => null);
