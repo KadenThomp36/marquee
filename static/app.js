@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261130a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261130b";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4487,7 +4487,7 @@ function wireGameTiles(root, games) {
 function gmHistLine(p, h) {
   if (!h) return "";
   const mon = d => new Date(d).toLocaleDateString(undefined, { month: "short", year: "numeric" });
-  if (p !== "riot") return h.done ? `<span class="hint">Library imported · ${num(h.games || 0)} game${h.games === 1 ? "" : "s"} with lifetime hours</span>`
+  if (p !== "riot") return h.done ? `<span class="hint">Tracking ${num(h.games || 0)} game${h.games === 1 ? "" : "s"} · lifetime hours included</span>`
     : `<span class="hint">Importing your library…</span>`;
   if (h.done) return `<span class="hint">Full match history${h.oldest ? ` · back to ${mon(h.oldest)}` : ""}</span>`;
   return `<span class="hint">${h.error ? "History import paused" : "Importing match history"}${h.oldest ? ` · back to ${mon(h.oldest)} so far` : "…"}${

@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261130a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261130b"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -10655,9 +10655,15 @@ def games_accounts(user=Depends(current_user)):
                  "igdb": bool(igdb_creds(con)), "psn": True, "nintendo": True}
         counts = {r["source"]: (r["n"], r["first"]) for r in con.execute("""SELECT source, COUNT(*) n,
             MIN(started_at) first FROM game_sessions WHERE user_id=? GROUP BY source""", (user["id"],))}
+        # games each lifetime-total source is following (matched to IGDB), whether they came
+        # in on the first sync or were already on the shelf from an earlier import
+        tracked = {r["source"]: r["n"] for r in con.execute("""SELECT source, COUNT(*) n FROM game_playtime
+            WHERE user_id=? AND game_id IS NOT NULL GROUP BY source""", (user["id"],))}
+        tracked["steam"] = con.execute("SELECT COUNT(*) FROM steam_playtime WHERE user_id=? AND game_id IS NOT NULL",
+                                       (user["id"],)).fetchone()[0]
     def hist(r):
         h = _acct_history(r)
-        return {"done": bool(h.get("done")), "error": h.get("error"), "games": h.get("games"),
+        return {"done": bool(h.get("done")), "error": h.get("error"), "games": tracked.get(r["provider"], h.get("games")),
                 "oldest": counts.get(r["provider"], (0, None))[1]}
     return {"available": avail, "regions": RIOT_REGIONS,
             "accounts": [{"provider": r["provider"], "display": r["display"], "region": r["region"],
