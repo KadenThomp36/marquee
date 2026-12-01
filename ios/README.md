@@ -54,11 +54,18 @@ Every other call is the API the web client already uses.
 ## Video game tracking
 
 In You → Settings → Tracking extras, enable **Video games** for your account. Open
-**Library → Games** for your shelves or use **Search → Games** to find a title in IGDB.
-Open a game to change its shelf, log minutes for a day, or read recent sessions.
-League history groups matches into collapsible sessions, splitting after 45 minutes away.\nThe session spans the first start to the last finish, including short queues. Expand it\nfor match time, time between games, champion, queue and published results. Mastery-inferred Mayhem
-entries show an estimated duration. Link provider accounts in the web app's Settings
-to bring their sessions into the same library.
+**Library → Games** for your shelves (the game you're playing leads as a Now playing
+card) or use **Search → Games** to find a title in IGDB. A game's page has its artwork,
+hours, sessions, how far through the main story you are, the house, screenshots, and
+controls to change its shelf, rate it or log minutes for a day.
+
+League gets a summary card over your most-played champion's splash art (win rate, KDA,
+games, the last ten results, queues), your top champions, and your sessions: runs of
+matches with breaks under 45 minutes, each with its champions, record and a timeline
+track. Open one for its matches. ARAM: Mayhem games, which Riot keeps private, are
+inferred from champion mastery and marked as such, with no result. Champion art loads
+from Riot's public Data Dragon CDN. Link provider accounts in the web app's Settings to
+bring their sessions into the same library.
 
 ## Privacy
 

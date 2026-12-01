@@ -1,5 +1,34 @@
 # iOS changelog
 
+## Unreleased — games, redesigned
+
+Works with the current server: every new field is decoded optionally, so an older
+server just shows less.
+
+- **Game page.** A backdrop hero (the game's artwork, or its cover blurred into a wash)
+  with the cover, title, studio and shelf chips, your rating, and a stat strip: hours
+  played, sessions, first played, and how far through the main story you are (or when
+  you last played). Shelf and Log controls match the film and show pages. Then the
+  house, screenshots, and an About section with genres, modes, platforms and
+  time to beat. On the Duo opened out, the game is the left page and its play history
+  the right.
+- **League.** A summary card over the splash art of your most-played champion: a
+  win-rate ring, KDA, games (Mayhem counted apart), the last ten results as W/L pills,
+  and queue chips. Top champions in a rail of loading-screen cards with win rate and
+  games. Sessions are cards with the date and time range, a strip of champion portraits
+  ringed in their result colour, the W–L record, and a timeline track of the matches
+  across the evening (green win, red loss, brass Mayhem, grey remake). Open one for
+  compact match rows: champion art fading into the panel, a result accent, K/D/A with
+  KDA and CS, queue, length and start time. Mayhem rows carry a brass tag and say
+  "Inferred", with an approximate length and no result. TFT gets a placement card.
+- **Shelf.** The most recently played game leads as a Now playing card (League shows
+  the champion from your last match, with how it went), above tidier cover tiles with
+  hours, a main-story progress line and when you last played.
+- Accessibility text sizes stack the match rows and enlarge the ring and champion
+  cards. VoiceOver reads each session and match as one sentence, Mayhem included.
+- `Tools/seed_dev_server.py` seeds a games shelf and a month of League matches
+  shaped like the Riot sync's rows, Mayhem and a remake included.
+
 ## Unreleased — under the rail, request details
 
 Needs web build `20261120i` (`/api/request/detail`, the two delete endpoints, and

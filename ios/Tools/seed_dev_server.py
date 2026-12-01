@@ -7,9 +7,11 @@ token, so most screens render nothing. This writes fixture rows straight into a
 local SQLite file and generates placeholder poster art to go with them, so every
 screen has something real-shaped to lay out: multi-season shows part-watched,
 films on both shelves, reading with sessions, lists, reviews, notifications, and
-an unseen milestone so the completion fanfare fires on first launch.
+an unseen milestone so the completion fanfare fires on first launch, and a games
+shelf with a month of League matches grouped into sittings.
 
-Nothing here touches the network, and nothing here is real.
+Nothing here touches the network, and nothing here is real — except League of
+Legends and its champion names, which the app needs for Data Dragon's public art.
 
 Usage:
     python3 Tools/seed_dev_server.py --db ~/path/to/dev/marquee.db \\
@@ -148,6 +150,137 @@ def art(art_dir, art_base, key, text, kind="poster"):
     return f"{art_base.rstrip('/')}/{filename}"
 
 
+# ---------------------------------------------------------------- games
+
+# Invented titles again — except League, whose champion names have to be real for the
+# public Data Dragon art to resolve. (id, title, year, genres, developer, state,
+# hours, ttb main/extra/complete, platform)
+GAMES = [
+    (900_101, "Lanternfall", 2024, "Adventure,Role-playing (RPG)", "Halcyon Interactive",
+     "playing", 31, (28, 46, 80), "PC"),
+    (900_102, "Brass Meridian", 2023, "Strategy,Simulator", "Northgate Games",
+     "playing", 12, (35, 60, 110), "PlayStation 5"),
+    (900_103, "Saltwater Requiem", 2022, "Adventure,Indie", "Pelican Studio",
+     "finished", 19, (14, 18, 25), "PC"),
+    (900_104, "Nightjar Protocol", 2021, "Shooter,Adventure", "Ardent Works",
+     "finished", 42, (22, 34, 61), "PlayStation 5"),
+    (900_105, "The Paper Orchard", 2025, "Puzzle,Indie", "Pelican Studio",
+     "paused", 6, (9, 12, 15), "Nintendo Switch"),
+    (900_106, "Cinder Tide", 2027, "Role-playing (RPG)", "Halcyon Interactive",
+     "want", 0, (None, None, None), None),
+    (900_107, "Ironbark Tactics", 2020, "Tactical,Strategy", "Northgate Games",
+     "want", 0, (40, 55, 90), None),
+    (900_108, "Signal Hill Racing", 2019, "Racing,Sport", "Ardent Works",
+     "played", 64, (None, None, None), "PC"),
+]
+LEAGUE_ID = 115
+CHAMPIONS = ["Nasus", "Olaf", "Kled", "Darius", "Vayne", "MasterYi", "Teemo", "Fiora",
+             "Garen", "Jinx", "Ahri", "Sett"]
+# weights, so a few champions are clearly the mains
+CHAMPION_WEIGHTS = [9, 7, 5, 6, 3, 4, 2, 4, 2, 2, 1, 2]
+QUEUES = [("Ranked Solo/Duo", 420, 5), ("Normal Draft", 400, 3), ("ARAM", 450, 3)]
+
+
+def seed_games(cur, me, other, art_dir, art_base, rng):
+    """A League history shaped like the Riot sync's rows (`_riot_lol_session`, plus the
+    mastery-inferred ARAM: Mayhem rows), and a handful of shelved games around it."""
+    cur.execute("DELETE FROM game_sessions WHERE user_id IN (?,?)", (me, other))
+    cur.execute("DELETE FROM game_states WHERE user_id IN (?,?)", (me, other))
+    fresh = now_iso(0)
+    cur.execute("UPDATE users SET features=? WHERE id=?", (json.dumps({"games": 1}), other))
+
+    def game_row(gid, title, year, genres, developer, ttb, summary, extra=None):
+        details = {"summary": summary, "themes": ["Fantasy", "Mystery"][: 1 + gid % 2],
+                   "modes": ["Single player"] + (["Multiplayer"] if gid % 3 == 0 else []),
+                   "screens": [art(art_dir, art_base, f"{title}:shot{n}", title, "backdrop")
+                               for n in range(4)]}
+        details.update(extra or {})
+        cur.execute("""INSERT OR REPLACE INTO games(id,title,slug,cover,backdrop,year,release_date,
+            platforms,genres,developer,publisher,franchise,rating,rating_count,game_type,ttb_main,
+            ttb_extra,ttb_complete,ttb_checked,details,last_refreshed)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)""",
+            (gid, title, title.lower().replace(" ", "-"), art(art_dir, art_base, title, title),
+             art(art_dir, art_base, title, title, "backdrop"), year, f"{year}-0{gid % 9 + 1}-14",
+             json.dumps(["PC", "PlayStation 5"]), genres, developer, developer, None,
+             round(rng.uniform(70, 92), 1), rng.randint(40, 900), *ttb, fresh,
+             json.dumps(details), fresh))
+
+    for gid, title, year, genres, dev, state, hours, ttb, platform in GAMES:
+        game_row(gid, title, year, genres, dev, ttb,
+                 f"{title} is an invented game for layout work: a long walk through a "
+                 f"lantern-lit world, with one good twist near the end.")
+        minutes = hours * 60
+        last = now_iso(rng.randint(0, 3) if state == "playing" else rng.randint(20, 300), hour=21)
+        cur.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,rating,completed,
+            started_at,finished_at,last_played_at,added_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (me, gid, state, platform, minutes, rng.choice([None, 7, 8, 9]) if state == "finished" else None,
+             1 if state == "finished" else 0, now_iso(200) if minutes else None,
+             now_iso(30) if state == "finished" else None, last if minutes else None,
+             now_iso(220), last if minutes else now_iso(5)))
+        # a few logged sessions that add up to the total
+        left, day = minutes, 1
+        while left > 0:
+            chunk = min(left, rng.choice([45, 60, 90, 120, 150]))
+            cur.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,
+                ext_id,meta,created_at) VALUES(?,?,?,?,?,'manual',NULL,NULL,?)""",
+                (me, gid, now_iso(day, hour=20), None, chunk, fresh))
+            left -= chunk
+            day += rng.randint(1, 4)
+        if gid in (900_101, 900_104):
+            cur.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,rating,
+                added_at,updated_at) VALUES(?,?,?,?,?,?,?,?)""",
+                (other, gid, "finished" if gid == 900_104 else "playing", "PC", 60 * rng.randint(5, 40),
+                 8 if gid == 900_104 else None, now_iso(90), now_iso(4)))
+
+    game_row(LEAGUE_ID, "League of Legends", 2009, "MOBA,Strategy,Role-playing (RPG)", "Riot Games",
+             (None, None, None),
+             "A team-based strategy game where two teams of five champions face off to destroy "
+             "the other's base.", {"modes": ["Multiplayer", "Co-operative"], "themes": ["Fantasy", "Warfare"]})
+    cur.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES('riot','lol',?)", (LEAGUE_ID,))
+
+    # ~10 sittings over the last month, newest tonight; 3–9 matches each, short queues
+    # between them. Sitting 2 has a remake, and Mayhem games are sprinkled through.
+    total, match_no = 0, 0
+    sitting_days = [0, 1, 3, 4, 6, 9, 11, 14, 18, 23, 27]
+    for index, day in enumerate(sitting_days):
+        clock = datetime.now().replace(second=0, microsecond=0) - timedelta(days=day)
+        clock = clock.replace(hour=rng.choice([18, 19, 20, 21]), minute=rng.choice([2, 14, 31, 47]))
+        if day == 0:
+            clock = min(clock, datetime.now() - timedelta(hours=3, minutes=10))
+        for game in range(rng.randint(3, 9) if index else 5):
+            champ = rng.choices(CHAMPIONS, CHAMPION_WEIGHTS)[0]
+            match_no += 1
+            mayhem = rng.random() < 0.16
+            remake = index == 1 and game == 1
+            if mayhem:
+                length = 18
+                meta = {"product": "lol", "match": f"mastery-{match_no}", "champion": champ,
+                        "queue": "ARAM: Mayhem", "hidden": True}
+            else:
+                queue, qid, _ = rng.choices(QUEUES, [q[2] for q in QUEUES])[0]
+                length = 4 if remake else (rng.randint(16, 24) if qid == 450 else rng.randint(22, 39))
+                win = (not remake) and rng.random() < 0.54
+                k, d, a = rng.randint(1, 15), rng.randint(0, 11), rng.randint(2, 22 if qid == 450 else 14)
+                if remake:
+                    k, d, a = 0, 0, 0
+                meta = {"product": "lol", "match": f"NA1_{5_100_000_000 + match_no}", "champion": champ,
+                        "win": win, "k": k, "d": d, "a": a, "cs": rng.randint(20, 260) if not remake else 2,
+                        "role": rng.choice(["TOP", "JUNGLE", "BOTTOM", None]), "queue": queue,
+                        "queue_id": qid, "remake": remake, "level": rng.randint(12, 18) if not remake else 2}
+            start, end = clock, clock + timedelta(minutes=length)
+            cur.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,
+                ext_id,meta,created_at) VALUES(?,?,?,?,?,'riot',?,?,?)""",
+                (me, LEAGUE_ID, start.isoformat(), end.isoformat(), length,
+                 f"riot:{meta['match']}:{me}", json.dumps(meta), fresh))
+            total += length
+            clock = end + timedelta(minutes=rng.randint(2, 11))
+    cur.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,started_at,
+        last_played_at,added_at,updated_at) VALUES(?,?,'playing','PC',?,?,?,?,?)""",
+        (me, LEAGUE_ID, total, now_iso(sitting_days[-1]), now_iso(0), now_iso(40), now_iso(0)))
+    cur.execute("""INSERT INTO game_states(user_id,game_id,state,platform,minutes,added_at,updated_at)
+        VALUES(?,?,'playing','PC',?,?,?)""", (other, LEAGUE_ID, 60 * 212, now_iso(300), now_iso(1)))
+
+
 # ---------------------------------------------------------------- seeding
 
 def seed(db_path, art_dir, art_base, rng):
@@ -161,7 +294,7 @@ def seed(db_path, art_dir, art_base, rng):
                          "then run this against the same database.")
     me = users[0]
     cur.execute("UPDATE users SET features=? WHERE id=?",
-                (json.dumps({"books": 1, "manga": 1}), me))
+                (json.dumps({"books": 1, "manga": 1, "games": 1}), me))
 
     # a second household member, so "Around the house" and shared lists have content
     other = next((u for u in users if u != me), None)
@@ -425,11 +558,14 @@ def seed(db_path, art_dir, art_base, rng):
         VALUES(?, 'show', ?, 0, ?, NULL)""", (me, show_ids[5], now_iso(0)))
     cur.execute("""UPDATE settings SET value=? WHERE key='milestones_seeded'""", (now_iso(0),))
 
+    seed_games(cur, me, other, art_dir, art_base, rng)
+
     con.commit()
     counts = {t: cur.execute(f"SELECT COUNT(*) c FROM {t}").fetchone()["c"]
               for t in ("shows", "episodes", "watches", "movies", "movie_states",
                         "books", "manga", "reading_sessions", "lists", "list_items",
-                        "reviews", "notifications", "milestones")}
+                        "reviews", "notifications", "milestones",
+                        "games", "game_states", "game_sessions")}
     con.close()
     return counts
 
