@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261130c"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261130d"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -9375,10 +9375,13 @@ def _gm_riot_summary(con, uid, gid):
             ms.append({**json.loads(r["meta"] or "{}"), "minutes": r["minutes"]})
         except ValueError:
             pass
-    lol = [m for m in ms if m.get("product") == "lol" and not m.get("remake")]
+    # hidden games (ARAM: Mayhem, seen only through mastery) have no result or KDA, so they
+    # count as games and show as a queue, but stay out of the win rate, form and champion lines
+    hidden = [m for m in ms if m.get("product") == "lol" and m.get("hidden")]
+    lol = [m for m in ms if m.get("product") == "lol" and not m.get("remake") and not m.get("hidden")]
     tft = [m for m in ms if m.get("product") == "tft"]
     out = {"matches": len(ms)}
-    if lol:
+    if lol or hidden:
         wins = sum(1 for m in lol if m.get("win"))
         champs = {}
         for m in lol:
@@ -9390,10 +9393,10 @@ def _gm_riot_summary(con, uid, gid):
         for c in top:
             c["kda"] = round((c["k"] + c["a"]) / max(1, c["d"]), 2)
         queues = {}
-        for m in lol:
+        for m in lol + hidden:
             q = m.get("queue") or "Other"
             queues[q] = queues.get(q, 0) + 1
-        out["lol"] = {"games": len(lol), "wins": wins, "form": [bool(m.get("win")) for m in lol[:10]],
+        out["lol"] = {"games": len(lol), "hidden": len(hidden), "wins": wins, "form": [bool(m.get("win")) for m in lol[:10]],
                       "champions": top, "queues": sorted(queues.items(), key=lambda x: -x[1])[:4],
                       "kda": round(sum((m.get("k") or 0) + (m.get("a") or 0) for m in lol)
                                    / max(1, sum(m.get("d") or 0 for m in lol)), 2)}
@@ -9938,6 +9941,102 @@ def _riot_parse(product, m, puuid):
     return s if s and s["started_at"] else None
 
 
+# ARAM: Mayhem (and whatever modes Riot keeps private next) never appears in match-v5: those
+# games 403 and are missing from the match list on purpose, so stats sites can't solve them.
+# Champion mastery still sees them, because every game stamps its champion's lastPlayTime
+# with the moment it ended. A stamp with no listed match ending within a few minutes of it
+# is a hidden game. Its length and result aren't published, so it's logged at a typical
+# length with no result. Mastery keeps only each champion's last game, so the first look
+# can recover one game per champion. After that, polling every 15 minutes catches each one.
+RIOT_HIDDEN_MINUTES = 18          # a typical Mayhem game
+RIOT_HIDDEN_QUEUE = "ARAM: Mayhem"
+RIOT_HIDDEN_SETTLE = 30 * 60      # give the match list this long to show a game before calling it hidden
+RIOT_MATCH_SLACK = 5 * 60
+RIOT_PLATFORMS = {"americas": "na1", "europe": "euw1", "asia": "kr", "sea": "oc1"}
+_ddragon = {"at": 0, "champs": {}}
+
+
+def riot_champions():
+    """championId -> Data Dragon id (the name match-v5 reports, e.g. MasterYi), refreshed daily."""
+    if time.time() - _ddragon["at"] > 86400 or not _ddragon["champs"]:
+        try:
+            ver = httpx.get("https://ddragon.leagueoflegends.com/api/versions.json", timeout=15).json()[0]
+            d = httpx.get(f"https://ddragon.leagueoflegends.com/cdn/{ver}/data/en_US/champion.json", timeout=20).json()
+            _ddragon.update(at=time.time(), champs={int(v["key"]): v["id"] for v in d["data"].values()})
+        except (httpx.HTTPError, ValueError, KeyError, IndexError):
+            pass
+    return _ddragon["champs"]
+
+
+def _riot_platform(uid, region):
+    """The platform host (na1, euw1…) mastery lives on, read off a synced match id like NA1_123."""
+    with db() as con:
+        for r in con.execute("""SELECT ext_id FROM game_sessions WHERE user_id=? AND source='riot'
+                ORDER BY started_at DESC LIMIT 20""", (uid,)):
+            mid = (r["ext_id"] or "").split(":")[1] if (r["ext_id"] or "").count(":") >= 2 else ""
+            if "_" in mid:
+                return mid.split("_")[0].lower()
+    return RIOT_PLATFORMS.get(region, "na1")
+
+
+def _riot_hidden_games(uid, puuid, region, cur):
+    """Log games mastery saw that the match list didn't. Returns how many were added."""
+    try:
+        ms = riot_get(f"/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}",
+                      _riot_platform(uid, region)) or []
+    except RiotForbidden:
+        return 0
+    ms = [m for m in ms if isinstance(m, dict)] if isinstance(ms, list) else []
+    if not ms:
+        return 0
+    champs = riot_champions()
+    if not champs:
+        return 0                          # can't name them yet; the snapshot waits for next time
+    seen = cur.get("mastery")
+    first = seen is None
+    seen = dict(seen or {})
+    now = time.time()
+    with db() as con:
+        r = con.execute("SELECT MIN(started_at) m FROM game_sessions WHERE user_id=? AND source='riot'", (uid,)).fetchone()
+    # the first look only reaches back as far as the match list does: anything older is
+    # outside Riot's history, and covered by whatever estimate already stands in for it
+    floor = datetime.fromisoformat(r["m"]).timestamp() if r and r["m"] else now - RIOT_RECENT_DAYS * 86400
+    added = 0
+    for m in sorted(ms, key=lambda m: m.get("lastPlayTime") or 0):
+        cid, lpt = str(m.get("championId")), (m.get("lastPlayTime") or 0) / 1000
+        if not lpt or seen.get(cid, 0) >= lpt:
+            continue
+        if now - lpt < RIOT_HIDDEN_SETTLE:
+            continue                      # too fresh: not snapshotted, so it's looked at again
+        seen[cid] = lpt
+        name = champs.get(int(cid))
+        if not name or (first and lpt < floor):
+            continue
+        end = datetime.fromtimestamp(lpt)
+        lo = (end - timedelta(seconds=RIOT_MATCH_SLACK)).isoformat(timespec="seconds")
+        hi = (end + timedelta(seconds=RIOT_MATCH_SLACK)).isoformat(timespec="seconds")
+        with db() as con:
+            listed = con.execute("""SELECT 1 FROM game_sessions WHERE user_id=? AND source='riot'
+                AND ended_at BETWEEN ? AND ? AND json_extract(meta,'$.hidden') IS NULL LIMIT 1""", (uid, lo, hi)).fetchone()
+            prev = con.execute("""SELECT MAX(ended_at) e FROM game_sessions WHERE user_id=? AND source='riot' AND ended_at < ?""",
+                               (uid, end.isoformat(timespec="seconds"))).fetchone()
+        if listed:
+            continue
+        start = end - timedelta(minutes=RIOT_HIDDEN_MINUTES)
+        if prev and prev["e"] and prev["e"] > start.isoformat():
+            start = max(datetime.fromisoformat(prev["e"]), end - timedelta(minutes=RIOT_HIDDEN_MINUTES))
+        minutes = max(5, round((end - start).total_seconds() / 60))
+        start = end - timedelta(minutes=minutes)
+        mid = f"mastery-{cid}-{int(lpt)}"
+        s = {"started_at": start.isoformat(timespec="seconds"), "ended_at": end.isoformat(timespec="seconds"),
+             "minutes": minutes,
+             "meta": {"product": "lol", "match": mid, "champion": name, "queue": RIOT_HIDDEN_QUEUE,
+                      "hidden": True}}
+        added += _riot_store(uid, "lol", mid, s)
+    cur["mastery"] = seen
+    return added
+
+
 def riot_sync_account(uid, force=False):
     """Pull new League + TFT matches for one linked account into game_sessions."""
     with _acct_claim(("riot", uid)) as got:
@@ -9996,6 +10095,8 @@ def _riot_sync(uid):
         # refused for one game but not the other: the key just doesn't cover it (a personal key
         # registered for League only), so sync what it does cover and let the history walk skip it
         cur["no_access"] = forbidden
+        if "lol" not in forbidden:
+            added += _riot_hidden_games(uid, puuid, region, cur)
         with db() as con:
             con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'", (json.dumps(cur), uid))
     except (RiotError, HTTPException, httpx.HTTPError) as e:

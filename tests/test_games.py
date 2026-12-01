@@ -214,6 +214,62 @@ class RiotHistory(unittest.TestCase):
         self.assertFalse(main.riot_history_account(7))         # finished: nothing more to do
 
 
+class RiotHiddenGames(unittest.TestCase):
+    """ARAM: Mayhem isn't in the match list; champion mastery's last-played stamps fill the gap."""
+
+    def setUp(self):
+        _fresh_db()
+        with main.db() as con:
+            con.execute("INSERT INTO settings(key,value) VALUES('riot_api_key','k')")
+            con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,region,key_fp)
+                VALUES(7,'riot',?,'Me#NA1','americas',?)""", (ME, main._key_fp("k")))
+        self.visible = _match("NA1_x", 5)
+        ms = lambda days: int((main.time.time() - days * 86400) * 1000)
+        self.mastery = [{"championId": 1, "lastPlayTime": self.visible["info"]["gameEndTimestamp"]},  # the listed game
+                        {"championId": 2, "lastPlayTime": ms(2)},       # a Mayhem game
+                        {"championId": 3, "lastPlayTime": ms(0.003)},   # just ended: the list may not have it yet
+                        {"championId": 4, "lastPlayTime": ms(900)}]     # older than the match list reaches
+        self.regions = []
+        self.saved = (main.riot_get, main.riot_champions)
+        main.riot_champions = lambda: {1: "Annie", 2: "Olaf", 3: "Garen", 4: "Jinx"}
+
+        def fake(path, region="americas", params=None, key=None):
+            if "champion-mastery" in path:
+                self.regions.append(region)
+                return self.mastery
+            if "/tft/" in path:
+                raise main.RiotForbidden(main.RIOT_REFUSED)
+            return ["NA1_x"] if path.endswith("/ids") else self.visible
+        main.riot_get = fake
+
+    def tearDown(self):
+        main.riot_get, main.riot_champions = self.saved
+
+    def sessions(self):
+        with main.db() as con:
+            return [json.loads(r[0]) for r in con.execute("SELECT meta FROM game_sessions WHERE user_id=7 ORDER BY started_at")]
+
+    def test_unlisted_games_are_logged_once(self):
+        r = main.riot_sync_account(7)
+        self.assertIsNone(r["error"])
+        metas = self.sessions()
+        self.assertEqual([(m["champion"], bool(m.get("hidden"))) for m in metas], [("Ahri", False), ("Olaf", True)])
+        self.assertEqual(self.regions, ["na1"])
+        # the fresh Garen game is looked at again later; a repeat sync adds nothing new
+        self.assertEqual(main.riot_sync_account(7)["added"], 0)
+        self.mastery[2]["lastPlayTime"] -= 3600 * 1000
+        self.mastery[3]["lastPlayTime"] = int((main.time.time() - 3600) * 1000)   # Jinx again, an hour ago
+        main.riot_sync_account(7)
+        self.assertEqual(sorted(m["champion"] for m in self.sessions() if m.get("hidden")), ["Garen", "Jinx", "Olaf"])
+
+    def test_summary_keeps_hidden_games_out_of_the_win_rate(self):
+        main.riot_sync_account(7)
+        with main.db() as con:
+            L = main._gm_riot_summary(con, 7, 115)["lol"]
+        self.assertEqual((L["games"], L["hidden"], L["wins"]), (1, 1, 1))
+        self.assertIn(("ARAM: Mayhem", 1), L["queues"])
+
+
 class SteamImport(unittest.TestCase):
     def setUp(self):
         _fresh_db()

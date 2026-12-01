@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261130c";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261130d";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4048,6 +4048,7 @@ const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th"
 function gmLastLine(s) {
   if (!s) return "";
   const m = s.meta || {};
+  if (m.product === "lol" && m.hidden) return `${esc(m.champion || "")} · ${esc(m.queue || "Private mode")}`;
   if (m.product === "lol") return `<b class="${m.remake ? "" : m.win ? "gm-w" : "gm-l"}">${m.remake ? "Remake" : m.win ? "Win" : "Loss"}</b> · ${esc(m.champion || "")} ${num(m.k)}/${num(m.d)}/${num(m.a)}`;
   if (m.product === "tft") return `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}`;
   return `Played ${rsAgo(s.ended_at || s.started_at)} · ${gmHrs(s.minutes)}`;
@@ -4258,14 +4259,15 @@ function gmRiotHTML(r) {
   const L = r.lol, T = r.tft;
   return `${L ? `<div class="gm-riot">
       <div class="gm-riot-top">
-        <div class="gm-wr"><b>${Math.round(100 * L.wins / Math.max(1, L.games))}<i>%</i></b><span>win rate</span></div>
-        <div class="gm-wr"><b>${L.kda}</b><span>KDA</span></div>
-        <div class="gm-wr"><b>${num(L.games)}</b><span>games synced</span></div></div>
+        ${L.games ? `<div class="gm-wr"><b>${Math.round(100 * L.wins / Math.max(1, L.games))}<i>%</i></b><span>win rate</span></div>
+        <div class="gm-wr"><b>${L.kda}</b><span>KDA</span></div>` : ""}
+        <div class="gm-wr"><b>${num(L.games + (L.hidden || 0))}</b><span>games synced</span></div></div>
       <div class="gm-form" aria-label="Last ${L.form.length} games">${L.form.map(w => `<i class="${w ? "w" : "l"}">${w ? "W" : "L"}</i>`).join("")}</div>
       <div class="gm-champs">${L.champions.map(c => `<div class="gm-champ">
         <img loading="lazy" alt="" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${encodeURIComponent(c.name)}_0.jpg" onerror="this.style.visibility='hidden'">
         <b>${esc(c.name)}</b><span>${c.games} game${c.games === 1 ? "" : "s"} · ${Math.round(100 * c.wins / c.games)}% · ${c.kda} KDA</span></div>`).join("")}</div>
       ${L.queues.length > 1 ? `<div class="rdt-chips">${L.queues.map(([q, n]) => `<span class="chip">${esc(q)} · ${n}</span>`).join("")}</div>` : ""}
+      ${L.hidden ? `<p class="hint">Riot keeps ARAM: Mayhem private, so those games are logged from champion mastery: the champion and the time are real, the length is typical and there's no result.</p>` : ""}
     </div>` : ""}
     ${T ? `<div class="gm-riot">
       <div class="gm-riot-top">
@@ -4277,7 +4279,8 @@ function gmRiotHTML(r) {
 function gmSessionRow(s) {
   const m = s.meta || {};
   const [lbl, hue] = GM_SRC[s.source] || GM_SRC.manual;
-  const what = m.product === "lol"
+  const what = m.product === "lol" && m.hidden ? `${esc(m.champion || "")} · ${esc(m.queue || "Private mode")} · length estimated`
+    : m.product === "lol"
     ? `<b class="${m.remake ? "" : m.win ? "gm-w" : "gm-l"}">${m.remake ? "Remake" : m.win ? "W" : "L"}</b> ${esc(m.champion || "")} · ${num(m.k)}/${num(m.d)}/${num(m.a)} · ${esc(m.queue || "")}`
     : m.product === "tft" ? `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}${m.set ? ` · Set ${num(m.set)}` : ""}`
     : m.note ? esc(m.note) : "";
