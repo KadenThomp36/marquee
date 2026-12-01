@@ -2930,8 +2930,36 @@ button.brq-title:hover{color:var(--amber-2)}
 /* results: a win reads green, a loss muted red — the only place colour carries meaning here */
 .gm-w{color:var(--c-green)}
 .gm-l{color:var(--c-red)}
-.gm-lrow span:nth-of-type(1){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rdt-lrow.gm-lrow span:nth-of-type(1){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gm-lrow .bk-src{flex:none}
+.gm-match{--result:var(--ink-2);position:relative;isolation:isolate;overflow:hidden;display:grid;
+  grid-template-columns:minmax(95px,1fr) 72px 100px 100px;align-items:center;gap:8px;text-align:start;
+  min-height:46px;padding:4px 12px 4px 72px;border-radius:7px;border-inline-start:3px solid var(--result);
+  background:linear-gradient(110deg,color-mix(in srgb,var(--result) 9%,var(--panel-2)),var(--panel) 68%);
+  font-variant-numeric:tabular-nums;line-height:1.2}
+.gm-match[data-result="Victory"]{--result:color-mix(in srgb,var(--c-green) 65%,var(--ink))}
+.gm-match[data-result="Defeat"]{--result:color-mix(in srgb,var(--c-red) 70%,var(--ink))}
+.gm-match[data-result="Inferred"]{--result:var(--amber-2)}
+.gm-match:hover{background-color:var(--panel-2);box-shadow:inset 0 0 0 1px var(--line-2)}
+.gm-match:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+.gm-match-art{position:absolute;z-index:-1;inset:0 auto 0 0;width:92px;height:100%;object-fit:cover;
+  object-position:center 30%;mask-image:linear-gradient(to right,black 45%,transparent)}
+.gm-match-name{overflow-wrap:anywhere}
+.gm-match-name strong{font-size:14px}
+.gm-match small{display:block;font-size:11px;color:var(--ink-2);margin-top:2px}
+.gm-match-result{font-size:12px;font-weight:700;color:var(--result)}
+.gm-match-score,.gm-match-when{font-size:13px;font-weight:650}
+.gm-match-when{grid-column:4;text-align:end}
+.gm-match small{font-weight:500}
+@media(max-width:560px){
+  .gm-match{grid-template-columns:minmax(0,1fr) auto auto;gap:0 9px;padding:5px 8px 5px 45px}
+  .gm-match-art{width:59px}
+  .gm-match-name{grid-column:1;grid-row:1 / 3}
+  .gm-match-result{grid-column:2;grid-row:1}
+  .gm-match-score{grid-column:2;grid-row:2;font-size:11px}
+  .gm-match-score small{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .gm-match-when{grid-column:3;grid-row:1 / 3}
+}
 .gm-riot{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px}
 .gm-riot-top{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
 .gm-wr{display:flex;flex-direction:column;gap:2px}

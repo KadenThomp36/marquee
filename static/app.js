@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261130d";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261201a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4276,13 +4276,26 @@ function gmRiotHTML(r) {
         <div class="gm-wr"><b>${num(T.wins)}</b><span>firsts</span></div></div>
       <div class="gm-form tft">${T.form.map(p => `<i class="${p <= 4 ? "w" : "l"}">${p}</i>`).join("")}</div></div>` : ""}`;
 }
+function gmLeagueRow(s) {
+  const m = s.meta;
+  const result = m.hidden ? "Inferred" : m.remake ? "Remake" : m.win == null ? "Unreported" : m.win ? "Victory" : "Defeat";
+  // Match-v5 sometimes sends FiddleSticks while Data Dragon uses Fiddlesticks.
+  const champ = m.champion === "FiddleSticks" ? "Fiddlesticks" : m.champion;
+  const art = champ && /^[a-z0-9]+$/i.test(champ)
+    ? `<img alt="" loading="lazy" decoding="async" class="gm-match-art" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${champ}_0.jpg" onerror="this.hidden=true">` : "";
+  const kda = !m.hidden && [m.k, m.d, m.a].every(Number.isFinite)
+    ? `<span class="gm-match-score">${m.k} / ${m.d} / ${m.a}<small>K / D / A</small></span>` : "";
+  return `<button class="gm-lrow gm-match" data-result="${result}" data-sid="${s.id}">
+    ${art}<span class="gm-match-name"><strong>${esc(champ || "Unknown champion")}</strong><small>${esc(m.queue || "League")}</small></span>
+    <span class="gm-match-result">${result}</span>${kda}
+    <span class="gm-match-when">${m.hidden ? "Est. " : ""}${s.minutes} min<small>${fmtDate(s.started_at.slice(0, 10))}</small></span>
+  </button>`;
+}
 function gmSessionRow(s) {
   const m = s.meta || {};
+  if (m.product === "lol") return gmLeagueRow(s);
   const [lbl, hue] = GM_SRC[s.source] || GM_SRC.manual;
-  const what = m.product === "lol" && m.hidden ? `${esc(m.champion || "")} · ${esc(m.queue || "Private mode")} · length estimated`
-    : m.product === "lol"
-    ? `<b class="${m.remake ? "" : m.win ? "gm-w" : "gm-l"}">${m.remake ? "Remake" : m.win ? "W" : "L"}</b> ${esc(m.champion || "")} · ${num(m.k)}/${num(m.d)}/${num(m.a)} · ${esc(m.queue || "")}`
-    : m.product === "tft" ? `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}${m.set ? ` · Set ${num(m.set)}` : ""}`
+  const what = m.product === "tft" ? `<b class="${m.win ? "gm-w" : "gm-l"}">${ordinal(m.placement || 0)}</b> · ${esc(m.queue || "TFT")}${m.set ? ` · Set ${num(m.set)}` : ""}`
     : m.note ? esc(m.note) : "";
   return `<button class="rdt-lrow gm-lrow" data-sid="${s.id}"><b>${fmtDate(s.started_at.slice(0, 10))}</b>
     <span>${gmHrs(s.minutes)}${what ? ` · ${what}` : ""}</span>
@@ -4324,6 +4337,10 @@ function renderGame(d) {
   const goal = st.completed || st.state === "finished" ? ttb.complete || ttb.extra || ttb.main : ttb.main || ttb.extra;
   const ttbPct = goal && hrs ? Math.min(100, Math.round(100 * hrs / goal)) : 0;
   const genres = (it.genres || "").split(",").map(s => s.trim()).filter(Boolean);
+  const league = !!d.riot?.lol;
+  const log = d.sessions.length ? `<div class="sub-h" style="margin-top:22px">${league ? "Match history" : "Play log"} <i class="rdt-edithint">tap a session for details</i></div>
+        <div class="rdt-log">${d.sessions.slice(0, d._all ? 99 : 8).map(gmSessionRow).join("")}</div>
+        ${!d._all && d.sessions.length > 8 ? `<button class="btn rdt-chmore" id="gmmore">Show ${d.sessions.length - 8} more</button>` : ""}` : "";
   view.innerHTML = `
     <div class="rdt-hero gm-hero">${it.backdrop || it.cover ? `<img class="rdt-bg${it.backdrop ? " gm-bg" : ""}" src="${esc(it.backdrop || it.cover)}" alt="">` : ""}
       <div class="rdt-head">
@@ -4368,12 +4385,11 @@ function renderGame(d) {
         ${gmUpcoming(it) ? "" : `<button class="btn" data-add="finished">${I.check} I’ve beaten this</button>`}
       </div>`}
       ${d.riot ? `<div class="sub-h" style="margin-top:22px">Your matches</div>${gmRiotHTML(d.riot)}` : ""}
+      ${league ? log : ""}
       ${it.summary ? `<div class="sub-h" style="margin-top:22px">About</div><p class="overview">${esc(it.summary)}</p>` : ""}
       ${(it.screens || []).length ? `<div class="gm-shots hrail">${it.screens.map((u, i) => `<button class="gm-shot" data-i="${i}"><img loading="lazy" src="${esc(u)}" alt=""></button>`).join("")}</div>` : ""}
       ${[...(it.modes || []), ...(it.themes || [])].length ? `<div class="rdt-chips" style="margin-top:10px">${[...(it.modes || []), ...(it.themes || [])].slice(0, 8).map(x => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
-      ${d.sessions.length ? `<div class="sub-h" style="margin-top:22px">Play log <i class="rdt-edithint">tap a row to edit</i></div>
-        <div class="rdt-log">${d.sessions.slice(0, d._all ? 99 : 8).map(gmSessionRow).join("")}</div>
-        ${!d._all && d.sessions.length > 8 ? `<button class="btn rdt-chmore" id="gmmore">Show ${d.sessions.length - 8} more</button>` : ""}` : ""}
+      ${league ? "" : log}
       ${(d.household || []).length ? `<div class="sub-h" style="margin-top:22px">Around the house</div><div class="rdt-house">${d.household.map(h => `
         <span class="rdt-hrow">${avatarHTML(h, "tiny")} <b>${esc(h.display_name || h.username)}</b>
           <i>${esc(GM_LABEL[h.state] || h.state)}${h.minutes ? ` · ${gmHrs(h.minutes)}` : ""}${h.rating ? ` · ★${num(h.rating)}` : ""}</i></span>`).join("")}</div>` : ""}
