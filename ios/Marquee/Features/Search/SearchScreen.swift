@@ -17,6 +17,8 @@ struct SearchScreen: View {
     /// Books and manga, for someone with reading switched on.
     @State private var bookResults: [BookSearchResult] = []
     @State private var mangaResults: [MangaSearchResult] = []
+    @State private var gameResults: [TrackedGame] = []
+    @State private var gameError: String?
     @State private var scope: Scope = .all
 
     enum Scope: String, CaseIterable, Identifiable {
@@ -24,6 +26,7 @@ struct SearchScreen: View {
         case screen = "Shows & films"
         case books = "Books"
         case manga = "Manga"
+        case games = "Games"
         var id: String { rawValue }
     }
 
@@ -34,6 +37,7 @@ struct SearchScreen: View {
         var out: [Scope] = [.all, .screen]
         if features?.tracksBooks == true { out.append(.books) }
         if features?.tracksManga == true { out.append(.manga) }
+        if features?.tracksGames == true { out.append(.games) }
         return out.count > 2 ? out : []
     }
 
@@ -67,6 +71,10 @@ struct SearchScreen: View {
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: Text(searchPrompt))
+        .onChange(of: features) { _, _ in
+            if !scopes.contains(scope) { scope = .all }
+            scheduleSearch(query)
+        }
         .onChange(of: query) { _, new in scheduleSearch(new) }
         .task {
             if !initialQuery.isEmpty { query = initialQuery }
@@ -76,7 +84,8 @@ struct SearchScreen: View {
     }
 
     private var searchPrompt: String {
-        features?.tracksReading == true ? "Shows, films & books" : "Shows & films"
+        if features?.tracksGames == true { return "Search your catalogs" }
+        return features?.tracksReading == true ? "Shows, films & books" : "Shows & films"
     }
 
     private var showsScreen: Bool { scope == .all || scope == .screen }
@@ -87,20 +96,31 @@ struct SearchScreen: View {
         features?.tracksManga == true && (scope == .all || scope == .manga)
     }
 
+    private var showsGames: Bool {
+        features?.tracksGames == true && (scope == .all || scope == .games)
+    }
+
     private var nothingFound: Bool {
         (!showsScreen || results.isEmpty)
             && (!showsBooks || bookResults.isEmpty)
             && (!showsManga || mangaResults.isEmpty)
+            && (!showsGames || gameResults.isEmpty)
     }
 
     @ViewBuilder
     private var resultsGrid: some View {
         if !scopes.isEmpty {
-            Picker("Search in", selection: $scope) {
-                ForEach(scopes) { Text($0.rawValue).tag($0) }
+            if scopes.count > 4 {
+                scopePicker.pickerStyle(.menu).padding(.horizontal, MQ.gutter)
+            } else {
+                scopePicker.pickerStyle(.segmented).padding(.horizontal, MQ.gutter)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, MQ.gutter)
+        }
+
+        if showsGames, let gameError {
+            Text(gameError).font(.mqSub).foregroundStyle(Color.mqInkSoft)
+                .padding(.horizontal, MQ.gutter)
+            Button("Retry game search") { scheduleSearch(query) }.padding(.horizontal, MQ.gutter)
         }
 
         if searching, nothingFound {
@@ -111,7 +131,7 @@ struct SearchScreen: View {
             }
             .padding(.horizontal, MQ.gutter)
         } else if nothingFound {
-            EmptyLine("No matches for “\(query)”.")
+            if !showsGames || gameError == nil { EmptyLine("No matches for “\(query)”.") }
         } else {
             // With everything in one list, each kind gets a heading; a single
             // scope doesn't need one.
@@ -154,6 +174,16 @@ struct SearchScreen: View {
                 }
             }
 
+            if showsGames, !gameResults.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    if headed { SectionHeader("Games", count: "\(gameResults.count)") }
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        ForEach(gameResults) { game in GameTile(game: game) }
+                    }
+                }
+                .padding(.horizontal, MQ.gutter)
+            }
+
             if showsManga, !mangaResults.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
@@ -175,6 +205,12 @@ struct SearchScreen: View {
                     .padding(.horizontal, MQ.gutter)
                 }
             }
+        }
+    }
+
+    private var scopePicker: some View {
+        Picker("Search in", selection: $scope) {
+            ForEach(scopes) { Text($0.rawValue).tag($0) }
         }
     }
 
@@ -217,6 +253,8 @@ struct SearchScreen: View {
     private func scheduleSearch(_ text: String) {
         searchTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespaces)
+        gameError = nil
+        gameResults = []
         guard trimmed.count >= 2 else {
             results = []
             bookResults = []
@@ -228,6 +266,7 @@ struct SearchScreen: View {
         // Hardcover and AniList want a little more to go on than TMDB does.
         let wantsBooks = features?.tracksBooks == true && trimmed.count >= 3
         let wantsManga = features?.tracksManga == true && trimmed.count >= 3
+        let wantsGames = features?.tracksGames == true
         searchTask = Task {
             // Type-ahead, but not a request per keystroke.
             try? await Task.sleep(for: .milliseconds(320))
@@ -235,13 +274,25 @@ struct SearchScreen: View {
             async let screen = Self.fetchScreen(client, trimmed)
             async let books = Self.fetchBooks(client, trimmed, enabled: wantsBooks)
             async let manga = Self.fetchManga(client, trimmed, enabled: wantsManga)
-            let (foundScreen, foundBooks, foundManga) = await (screen, books, manga)
+            async let games = Self.fetchGames(client, trimmed, enabled: wantsGames)
+            let (foundScreen, foundBooks, foundManga, foundGames) = await (screen, books, manga, games)
             guard !Task.isCancelled else { return }
+            gameResults = foundGames.items
+            gameError = foundGames.error
             results = foundScreen
             bookResults = foundBooks
             mangaResults = foundManga
             searching = false
         }
+    }
+
+    private nonisolated static func fetchGames(_ client: MarqueeClient, _ query: String,
+                                               enabled: Bool) async -> (items: [TrackedGame], error: String?) {
+        guard enabled else { return ([], nil) }
+        do {
+            let response: GameSearchResponse = try await client.get("games/search", query: ["q": query])
+            return (response.results, nil)
+        } catch { return ([], error.localizedDescription) }
     }
 
     private nonisolated static func fetchScreen(_ client: MarqueeClient,

@@ -57,13 +57,27 @@ public struct FlexDouble: Codable, Sendable, Hashable {
 public struct UserFeatures: Codable, Sendable, Hashable {
     public var books: Int?
     public var manga: Int?
+    public var games: Int?
+    public var tracksGames: Bool { (games ?? 0) != 0 }
     public var tracksBooks: Bool { (books ?? 0) != 0 }
     public var tracksManga: Bool { (manga ?? 0) != 0 }
     /// Reading is opt-in per user; the whole destination stays hidden until it's on.
     public var tracksReading: Bool { tracksBooks || tracksManga }
-    public init(books: Int? = nil, manga: Int? = nil) {
+    public init(books: Int? = nil, manga: Int? = nil, games: Int? = nil) {
         self.books = books
         self.manga = manga
+        self.games = games
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func flag(_ key: CodingKeys) throws -> Int? {
+            if let boolean = try? values.decode(Bool.self, forKey: key) { return boolean ? 1 : 0 }
+            return try values.decodeIfPresent(Int.self, forKey: key)
+        }
+        books = try flag(.books)
+        manga = try flag(.manga)
+        games = try flag(.games)
     }
 }
 

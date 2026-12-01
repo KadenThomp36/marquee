@@ -91,9 +91,11 @@ public struct UpdateProfileRequest: Codable, Sendable, Equatable {
 public struct FeaturesRequest: Codable, Sendable, Equatable {
     public var books: Int?
     public var manga: Int?
-    public init(books: Int? = nil, manga: Int? = nil) {
+    public var games: Int?
+    public init(books: Int? = nil, manga: Int? = nil, games: Int? = nil) {
         self.books = books
         self.manga = manga
+        self.games = games
     }
 }
 

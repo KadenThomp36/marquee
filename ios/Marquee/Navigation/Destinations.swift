@@ -13,6 +13,8 @@ extension View {
                 EpisodeScreen(showID: showID, season: season, number: number)
             case .movie(let id):
                 MovieScreen(movieID: id)
+            case .game(let id):
+                GameDetailScreen(gameID: id).id(id)
             case .person(let id):
                 PersonScreen(personID: id)
             case .list(let id):

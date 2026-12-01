@@ -16,7 +16,7 @@ from the Devices panel in your existing web UI.
   `@available(iOS 26.0)` but its symbol is absent from the 26.0 runtime, so an app built
   against the 26.x SDK is killed by dyld before its first frame. 26.2 is the oldest
   version this has been verified on.
-- Xcode 26.5, and [xcodegen](https://github.com/yonaskolb/XcodeGen).
+- Xcode 27.1 or newer (the Duo APIs require the iOS 27.1 SDK), and [xcodegen](https://github.com/yonaskolb/XcodeGen).
 - A Marquee server running build `20260727a` or newer — that build adds the token and
   pairing endpoints below. Older servers are detected and told to update rather than
   failing with something cryptic.
@@ -50,6 +50,15 @@ Additive and backwards compatible — the web client keeps working exactly as be
 | `DELETE /api/sessions/{sid}` | revoke one device, or `others` for all but this one |
 
 Every other call is the API the web client already uses.
+
+## Video game tracking
+
+In You → Settings → Tracking extras, enable **Video games** for your account. Open
+**Library → Games** for your shelves or use **Search → Games** to find a title in IGDB.
+Open a game to change its shelf, log minutes for a day, or read recent sessions.
+League sessions show champion, queue and published results. Mastery-inferred Mayhem
+entries show an estimated duration. Link provider accounts in the web app's Settings
+to bring their sessions into the same library.
 
 ## Privacy
 

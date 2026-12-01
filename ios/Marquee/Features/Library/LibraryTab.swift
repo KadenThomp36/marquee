@@ -16,13 +16,15 @@ struct LibraryTab: View {
         case shows = "Shows"
         case films = "Films"
         case reading = "Reading"
+        case games = "Games"
         var id: String { rawValue }
     }
 
     private var available: [Section] {
-        session.me?.features?.tracksReading == true
-            ? Section.allCases
-            : [.shows, .films]
+        var sections: [Section] = [.shows, .films]
+        if session.me?.features?.tracksReading == true { sections.append(.reading) }
+        if session.me?.features?.tracksGames == true { sections.append(.games) }
+        return sections
     }
 
     private var trimmedQuery: String {
@@ -48,6 +50,7 @@ struct LibraryTab: View {
                     case .films: FilmsShelf(query: trimmedQuery)
                     case .shows: ShowsShelf(query: trimmedQuery)
                     case .reading: ReadingShelfScreen(query: trimmedQuery)
+                    case .games: GamesShelfScreen(query: trimmedQuery)
                     }
                 }
             }
@@ -59,7 +62,7 @@ struct LibraryTab: View {
             .marqueeDestinations()
         }
         .routed(into: $path)
-        .onChange(of: available.count) { _, _ in
+        .onChange(of: available) { _, _ in
             if !available.contains(section) { section = .shows }
         }
     }

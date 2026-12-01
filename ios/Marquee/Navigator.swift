@@ -16,6 +16,7 @@ public final class Navigator {
         case show(Int)
         case episode(showID: Int, season: Int, number: Int)
         case movie(Int)
+        case game(Int)
         case person(Int)
         case list(Int)
         case book(Int)
@@ -70,7 +71,7 @@ public final class Navigator {
     private func tab(for route: Route) -> Destination {
         switch route {
         case .show, .episode: .next
-        case .movie, .book, .bookPreview, .bookStats, .bookBrowse, .manga: .library
+        case .movie, .game, .book, .bookPreview, .bookStats, .bookBrowse, .manga: .library
         case .bookRequests: .you
         #if DEBUG
         case .debugRequestStates: .you
@@ -97,6 +98,8 @@ public final class Navigator {
             return .episode(showID: id, season: season, number: number)
         case "show":
             return Int(parts.count > 1 ? parts[1] : "").map(Route.show)
+        case "game":
+            return Int(parts.count > 1 ? parts[1] : "").map(Route.game)
         case "movie":
             return Int(parts.count > 1 ? parts[1] : "").map(Route.movie)
         case "person":

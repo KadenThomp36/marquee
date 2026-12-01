@@ -9,6 +9,8 @@ struct SettingsScreen: View {
     @State private var plex: PlexStatus?
     @State private var overseerr: OverseerrAccount?
     @State private var imdb: IMDbStatus?
+    @State private var featureError: String?
+    @State private var savingFeature = false
     @State private var prefs: [NotificationPref] = []
     @State private var devices: [DeviceSession] = []
     @State private var hiddenDevices = 0
@@ -35,7 +37,7 @@ struct SettingsScreen: View {
                     if session.me?.features?.tracksBooks == true { FolioPanel() }
                     if let imdb { imdbPanel(imdb) }
                     notificationsPanel
-                    trackingPanel
+                    trackingPanel.disabled(savingFeature)
                     // Only on a phone that folds.
                     if hinge.posture != .none { foldPanel }
                     aboutPanel
@@ -343,6 +345,16 @@ struct SettingsScreen: View {
                                  "Chapter-by-chapter progress via AniList and MangaDex.")
                 }
                 .tint(Color.mqBrassFill)
+                Divider().overlay(Color.mqHairline).padding(.vertical, 8)
+                Toggle(isOn: Binding(
+                    get: { session.me?.features?.tracksGames == true },
+                    set: { value in Task { await setFeature(games: value) } })) {
+                    featureLabel("Video games", "Game shelves, play sessions and match history.")
+                }
+                .tint(Color.mqBrassFill)
+                if let featureError {
+                    Text(featureError).font(.mqCaption).foregroundStyle(Color.mqChartRed)
+                }
             }
         }
     }
@@ -465,12 +477,21 @@ struct SettingsScreen: View {
                                    as: Empty.self)
     }
 
-    private func setFeature(books: Bool? = nil, manga: Bool? = nil) async {
-        guard let client = session.client else { return }
+    private func setFeature(books: Bool? = nil, manga: Bool? = nil, games: Bool? = nil) async {
+        guard !savingFeature, let client = session.client else { return }
+        savingFeature = true
+        defer { savingFeature = false }
+        featureError = nil
         let request = FeaturesRequest(books: books.map { $0 ? 1 : 0 },
-                                      manga: manga.map { $0 ? 1 : 0 })
-        _ = try? await client.post("profile/features", body: request, as: FeaturesResponse.self)
-        await session.refreshMe()
+                                      manga: manga.map { $0 ? 1 : 0 },
+                                      games: games.map { $0 ? 1 : 0 })
+        do {
+            let saved: FeaturesResponse = try await client.post("profile/features", body: request)
+            if games == true, !saved.features.tracksGames {
+                featureError = "Update your Marquee server to enable game tracking."
+            }
+            await session.refreshMe()
+        } catch { featureError = error.localizedDescription }
     }
 
     private func startPlexLink() async {
