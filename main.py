@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261201a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261201b"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -9407,6 +9407,60 @@ def _gm_riot_summary(con, uid, gid):
     return out
 
 
+LEAGUE_BREAK_MINUTES = 45
+LEAGUE_SESSIONS_PAGE = 6
+
+
+def _league_history(con, uid, gid, before=None):
+    """Infer sittings from the complete timeline, then page whole sittings newest first."""
+    groups = []
+    latest_end = None
+    for row in con.execute("""SELECT id, started_at, ended_at, minutes, meta FROM game_sessions
+            WHERE user_id=? AND game_id=? AND source='riot' AND json_extract(meta,'$.product')='lol'
+            ORDER BY started_at, id""", (uid, gid)):
+        if not row["started_at"]:
+            continue
+        start = datetime.fromisoformat(row["started_at"])
+        length = timedelta(minutes=row["minutes"] or 0)
+        end = datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else start + length
+        if end <= start:
+            end = start + length
+        if latest_end is None or start - latest_end >= timedelta(minutes=LEAGUE_BREAK_MINUTES):
+            groups.append({"started_at": row["started_at"], "matches": [], "estimated": False,
+                           "active_seconds": 0})
+            latest_end = start
+        group = groups[-1]
+        # Mastery gives an estimated start. Overlapping match intervals count only once.
+        group["active_seconds"] += max(0, (end - max(start, latest_end)).total_seconds())
+        latest_end = max(end, latest_end)
+        group["ended_at"] = latest_end.isoformat(timespec="seconds")
+        meta = json.loads(row["meta"])
+        group["estimated"] |= bool(meta.get("hidden"))
+        group["matches"].append({"id": row["id"], "started_at": row["started_at"],
+                                 "ended_at": end.isoformat(timespec="seconds"), "minutes": row["minutes"] or 0,
+                                 "source": "riot", "meta": meta})
+
+    total = 0
+    for group in groups:
+        first = datetime.fromisoformat(group["started_at"])
+        last = datetime.fromisoformat(group["ended_at"])
+        group["minutes"] = round((last - first).total_seconds() / 60)
+        group["active_minutes"] = round(group.pop("active_seconds") / 60)
+        group["matches"].reverse()
+        total += group["minutes"]
+    eligible = [g for g in reversed(groups) if before is None or g["ended_at"] < before]
+    page = eligible[:LEAGUE_SESSIONS_PAGE]
+    return {"groups": page, "next": page[-1]["started_at"] if len(eligible) > len(page) else None,
+            "count": len(groups), "minutes": total, "estimated": any(g["estimated"] for g in groups),
+            "break_minutes": LEAGUE_BREAK_MINUTES}
+
+
+@app.get("/api/game/{gid}/league-sessions")
+def league_sessions(gid: int, before: str, user=Depends(current_user)):
+    with db() as con:
+        return _league_history(con, user["id"], gid, date_or_none(before, "before"))
+
+
 @app.get("/api/game/{gid}")
 def game_detail(gid: int, user=Depends(current_user)):
     uid = user["id"]
@@ -9459,9 +9513,10 @@ def game_detail(gid: int, user=Depends(current_user)):
                      JOIN users u ON u.id=s.user_id WHERE s.game_id=? AND s.user_id<>?""", (gid, uid))
                  if _feats(h).get("games")]
         riot = _gm_riot_summary(con, uid, gid)
+        league = _league_history(con, uid, gid) if riot else None
     return {"item": item, "tracked": bool(st), "state": state, "sessions": sessions,
             "totals": {"sessions": agg["n"], "minutes": agg["m"], "first": agg["first"]},
-            "household": house, "riot": riot}
+            "household": house, "riot": riot, "league_sessions": league if league and league["count"] else None}
 
 
 def _gm_bump(con, uid, gid, minutes, played_at):

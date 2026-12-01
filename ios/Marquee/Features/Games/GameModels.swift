@@ -42,6 +42,38 @@ struct GameDetails: Codable, Sendable, Equatable {
     let item: TrackedGame
     let state: State?
     let sessions: [GamePlaySession]
+    var leagueSessions: LeagueHistory?
+
+    enum CodingKeys: String, CodingKey {
+        case item, state, sessions
+        case leagueSessions = "league_sessions"
+    }
+}
+
+struct LeagueHistory: Codable, Sendable, Equatable {
+    var groups: [LeagueSitting]
+    var next: String?
+    let count, minutes, breakMinutes: Int
+    let estimated: Bool
+    enum CodingKeys: String, CodingKey {
+        case groups, next, count, minutes, estimated
+        case breakMinutes = "break_minutes"
+    }
+}
+
+struct LeagueSitting: Codable, Sendable, Equatable, Identifiable {
+    let startedAt, endedAt: String
+    let minutes, activeMinutes: Int
+    let estimated: Bool
+    let matches: [GamePlaySession]
+    var id: String { startedAt }
+
+    enum CodingKeys: String, CodingKey {
+        case minutes, estimated, matches
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+        case activeMinutes = "active_minutes"
+    }
 }
 
 struct GamePlaySession: Codable, Sendable, Equatable, Identifiable {

@@ -123,6 +123,60 @@ def _match(mid, days_ago, win=True):
     return m
 
 
+class LeagueSittings(unittest.TestCase):
+    def setUp(self):
+        _fresh_db()
+
+    def add(self, start, minutes, *, hidden=False, product="lol", user=7, missing_end=False):
+        end = main.datetime.fromisoformat(start) + main.timedelta(minutes=minutes)
+        with main.db() as con:
+            con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,meta)
+                VALUES(?,115,?,?,?,'riot',?)""", (user, start, None if missing_end else end.isoformat(),
+                minutes, json.dumps({"product": product, "hidden": hidden})))
+
+    def history(self, before=None):
+        with main.db() as con:
+            return main._league_history(con, 7, 115, before)
+
+    def test_short_queues_and_two_hour_break(self):
+        self.add("2026-11-20T16:00:00", 90)
+        self.add("2026-11-20T17:40:00", 80)
+        self.add("2026-11-20T21:00:00", 55)
+        self.add("2026-11-20T22:10:00", 50)
+        result = self.history()
+        self.assertEqual((result["count"], result["minutes"]), (2, 300))
+        self.assertEqual([(g["minutes"], g["active_minutes"]) for g in result["groups"]],
+                         [(120, 105), (180, 170)])
+
+    def test_midnight_threshold_and_overlapping_estimate(self):
+        self.add("2026-11-20T23:30:00", 40)
+        self.add("2026-11-21T00:05:00", 18, hidden=True, missing_end=True)
+        self.add("2026-11-21T01:07:00", 10)
+        self.add("2026-11-21T02:02:00", 20)
+        self.add("2026-11-21T01:35:00", 25, product="tft")
+        self.add("2026-11-21T01:36:00", 25, user=99)
+        recent, earlier = self.history()["groups"]
+        self.assertEqual(len(recent["matches"]), 1)
+        self.assertFalse(recent["estimated"])
+        self.assertTrue(earlier["estimated"])
+        self.assertEqual((earlier["minutes"], earlier["active_minutes"]), (107, 63))
+        self.assertEqual(len(earlier["matches"]), 3)
+
+    def test_pages_keep_whole_sessions_beyond_raw_match_limit(self):
+        start = main.datetime(2026, 11, 1, 8)
+        for day in range(8):
+            self.add((start + main.timedelta(days=day)).isoformat(), 30)
+        for i in range(42):
+            self.add((start + main.timedelta(days=8, minutes=8*i)).isoformat(), 5)
+        first = self.history()
+        self.assertEqual(len(first["groups"][0]["matches"]), 42)
+        older = self.history(first["next"])
+        groups = first["groups"] + older["groups"]
+        self.assertEqual(len({g["started_at"] for g in groups}), 9)
+        self.assertEqual(sum(len(g["matches"]) for g in groups), 50)
+        self.assertIsNone(older["next"])
+
+
 class RiotHistory(unittest.TestCase):
     """Old matches fill in the record without claiming the game is being played."""
 

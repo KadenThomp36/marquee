@@ -56,7 +56,7 @@ Every other call is the API the web client already uses.
 In You → Settings → Tracking extras, enable **Video games** for your account. Open
 **Library → Games** for your shelves or use **Search → Games** to find a title in IGDB.
 Open a game to change its shelf, log minutes for a day, or read recent sessions.
-League sessions show champion, queue and published results. Mastery-inferred Mayhem
+League history groups matches into collapsible sessions, splitting after 45 minutes away.\nThe session spans the first start to the last finish, including short queues. Expand it\nfor match time, time between games, champion, queue and published results. Mastery-inferred Mayhem
 entries show an estimated duration. Link provider accounts in the web app's Settings
 to bring their sessions into the same library.
 

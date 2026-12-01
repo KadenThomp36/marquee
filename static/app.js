@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261201a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261201b";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4276,19 +4276,46 @@ function gmRiotHTML(r) {
         <div class="gm-wr"><b>${num(T.wins)}</b><span>firsts</span></div></div>
       <div class="gm-form tft">${T.form.map(p => `<i class="${p <= 4 ? "w" : "l"}">${p}</i>`).join("")}</div></div>` : ""}`;
 }
+function gmChampArt(name) {
+  const champ = name === "FiddleSticks" ? "Fiddlesticks" : name;
+  return champ && /^[a-z0-9]+$/i.test(champ)
+    ? `<img alt="" loading="lazy" decoding="async" class="gm-match-art" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${champ}_0.jpg" onerror="this.hidden=true">` : "";
+}
+const gmDuration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}`;
+const gmClock = stamp => new Date(stamp).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function gmLeagueGroup(group) {
+  const games = group.matches;
+  const first = Date.parse(group.started_at + "Z"), span = Date.parse(group.ended_at + "Z") - first;
+  const timeline = games.length > 1 && span > 0 ? `<span class="gm-sitting-track" aria-hidden="true">${games.map(s => {
+    const start = Date.parse(s.started_at + "Z"), end = Date.parse(s.ended_at + "Z");
+    return `<i style="left:${100 * (start - first) / span}%;width:${100 * (end - start) / span}%"></i>`;
+  }).join("")}</span>` : "";
+  const day = fmtDate(group.started_at.slice(0, 10));
+  const endDay = group.ended_at.slice(0, 10) !== group.started_at.slice(0, 10) ? fmtDate(group.ended_at.slice(0, 10)) + " " : "";
+  return `<details class="gm-sitting"><summary>${gmChampArt(games[0].meta.champion)}
+    <span><strong>${day}</strong><small>${gmClock(group.started_at)} – ${endDay}${gmClock(group.ended_at)}</small>${timeline}</span>
+    <span class="gm-sitting-length"><strong>${group.estimated ? "Est. " : ""}${gmDuration(group.minutes)}</strong>
+      <small>${games.length} match${games.length === 1 ? "" : "es"}</small></span>${I.chevS}</summary>
+    <div class="gm-sitting-body"><p>${group.estimated ? "Est. " : ""}${gmDuration(group.active_minutes)} in matches · ${gmDuration(group.minutes - group.active_minutes)} between games</p>
+      <div class="rdt-log">${games.map(gmLeagueRow).join("")}</div></div></details>`;
+}
+function gmLeagueHistory(history) {
+  return `<section class="gm-history"><div class="sub-h">League sessions</div>
+    <p class="gm-sitting-total"><b>${history.estimated ? "Est. " : ""}${gmDuration(history.minutes)}</b> across ${num(history.count)} session${history.count === 1 ? "" : "s"} · A ${history.break_minutes}-minute break starts a new session.</p>
+    <div id="gm-groups">${history.groups.map(gmLeagueGroup).join("")}</div>
+    ${history.next ? `<button class="btn rdt-chmore" id="gm-older">Older sessions</button>` : ""}</section>`;
+}
 function gmLeagueRow(s) {
   const m = s.meta;
   const result = m.hidden ? "Inferred" : m.remake ? "Remake" : m.win == null ? "Unreported" : m.win ? "Victory" : "Defeat";
-  // Match-v5 sometimes sends FiddleSticks while Data Dragon uses Fiddlesticks.
-  const champ = m.champion === "FiddleSticks" ? "Fiddlesticks" : m.champion;
-  const art = champ && /^[a-z0-9]+$/i.test(champ)
-    ? `<img alt="" loading="lazy" decoding="async" class="gm-match-art" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${champ}_0.jpg" onerror="this.hidden=true">` : "";
+  const champ = m.champion;
+  const art = gmChampArt(champ);
   const kda = !m.hidden && [m.k, m.d, m.a].every(Number.isFinite)
     ? `<span class="gm-match-score">${m.k} / ${m.d} / ${m.a}<small>K / D / A</small></span>` : "";
   return `<button class="gm-lrow gm-match" data-result="${result}" data-sid="${s.id}">
     ${art}<span class="gm-match-name"><strong>${esc(champ || "Unknown champion")}</strong><small>${esc(m.queue || "League")}</small></span>
     <span class="gm-match-result">${result}</span>${kda}
-    <span class="gm-match-when">${m.hidden ? "Est. " : ""}${s.minutes} min<small>${fmtDate(s.started_at.slice(0, 10))}</small></span>
+    <span class="gm-match-when">${m.hidden ? "Est. " : ""}${s.minutes} min<small title="${fmtDate(s.started_at.slice(0, 10))}">${gmClock(s.started_at)}</small></span>
   </button>`;
 }
 function gmSessionRow(s) {
@@ -4337,10 +4364,11 @@ function renderGame(d) {
   const goal = st.completed || st.state === "finished" ? ttb.complete || ttb.extra || ttb.main : ttb.main || ttb.extra;
   const ttbPct = goal && hrs ? Math.min(100, Math.round(100 * hrs / goal)) : 0;
   const genres = (it.genres || "").split(",").map(s => s.trim()).filter(Boolean);
-  const league = !!d.riot?.lol;
-  const log = d.sessions.length ? `<div class="sub-h" style="margin-top:22px">${league ? "Match history" : "Play log"} <i class="rdt-edithint">tap a session for details</i></div>
-        <div class="rdt-log">${d.sessions.slice(0, d._all ? 99 : 8).map(gmSessionRow).join("")}</div>
-        ${!d._all && d.sessions.length > 8 ? `<button class="btn rdt-chmore" id="gmmore">Show ${d.sessions.length - 8} more</button>` : ""}` : "";
+  const league = d.league_sessions;
+  const sessions = league ? d.sessions.filter(s => s.meta?.product !== "lol") : d.sessions;
+  const log = sessions.length ? `<div class="sub-h" style="margin-top:22px">Play log <i class="rdt-edithint">tap a session for details</i></div>
+        <div class="rdt-log">${sessions.slice(0, d._all ? undefined : 8).map(gmSessionRow).join("")}</div>
+        ${!d._all && sessions.length > 8 ? `<button class="btn rdt-chmore" id="gmmore">Show ${sessions.length - 8} more</button>` : ""}` : "";
   view.innerHTML = `
     <div class="rdt-hero gm-hero">${it.backdrop || it.cover ? `<img class="rdt-bg${it.backdrop ? " gm-bg" : ""}" src="${esc(it.backdrop || it.cover)}" alt="">` : ""}
       <div class="rdt-head">
@@ -4370,7 +4398,7 @@ function renderGame(d) {
         <div class="rdt-blabel"><b>${gmHrs(st.minutes)} played${goal ? `<i> · ${ttbPct >= 100 ? "past" : "of about"} ${num(goal)} h ${st.completed || st.state === "finished" ? (ttb.complete ? "to 100%" : "") : "for the main story"}</i>` : ""}</b>
           <span class="rdt-upd">${I.edit} Edit</span></div>
       </button>
-      ${d.totals.sessions ? `<div class="hint gm-tot">${num(d.totals.sessions)} session${d.totals.sessions === 1 ? "" : "s"} recorded since ${fmtDate(d.totals.first.slice(0, 10))}</div>` : ""}` : ""}
+      ${d.totals.sessions ? `<div class="hint gm-tot">${num(d.totals.sessions)} ${league ? "play record" : "session"}${d.totals.sessions === 1 ? "" : "s"} recorded since ${fmtDate(d.totals.first.slice(0, 10))}</div>` : ""}` : ""}
       <div class="rd-sesrow"><button class="btn pri" id="gmlog">${I.plus} Log a session</button>
         ${st.state === "finished" ? `<label class="gm-100"><input type="checkbox" id="gm100" ${st.completed ? "checked" : ""}> 100% completed</label>` : ""}</div>
       ${plats.length ? `<div class="gm-platpick"><label>Playing on</label><div class="lead-chips">${[...new Set([...(st.platform && !plats.includes(st.platform) ? [st.platform] : []), ...plats])].slice(0, 10).map(p =>
@@ -4385,11 +4413,11 @@ function renderGame(d) {
         ${gmUpcoming(it) ? "" : `<button class="btn" data-add="finished">${I.check} I’ve beaten this</button>`}
       </div>`}
       ${d.riot ? `<div class="sub-h" style="margin-top:22px">Your matches</div>${gmRiotHTML(d.riot)}` : ""}
-      ${league ? log : ""}
+      ${league ? gmLeagueHistory(league) : ""}
       ${it.summary ? `<div class="sub-h" style="margin-top:22px">About</div><p class="overview">${esc(it.summary)}</p>` : ""}
       ${(it.screens || []).length ? `<div class="gm-shots hrail">${it.screens.map((u, i) => `<button class="gm-shot" data-i="${i}"><img loading="lazy" src="${esc(u)}" alt=""></button>`).join("")}</div>` : ""}
       ${[...(it.modes || []), ...(it.themes || [])].length ? `<div class="rdt-chips" style="margin-top:10px">${[...(it.modes || []), ...(it.themes || [])].slice(0, 8).map(x => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
-      ${league ? "" : log}
+      ${log}
       ${(d.household || []).length ? `<div class="sub-h" style="margin-top:22px">Around the house</div><div class="rdt-house">${d.household.map(h => `
         <span class="rdt-hrow">${avatarHTML(h, "tiny")} <b>${esc(h.display_name || h.username)}</b>
           <i>${esc(GM_LABEL[h.state] || h.state)}${h.minutes ? ` · ${gmHrs(h.minutes)}` : ""}${h.rating ? ` · ★${num(h.rating)}` : ""}</i></span>`).join("")}</div>` : ""}
@@ -4448,8 +4476,27 @@ function renderGame(d) {
       rerun();
     });
   }
-  $$(".gm-lrow").forEach(row => row.onclick = () => {
-    const s = d.sessions.find(x => x.id === +row.dataset.sid); if (s) gmSessionSheet(s, rerun); });
+  const sessionById = new Map(d.sessions.map(s => [s.id, s]));
+  const remember = groups => groups.forEach(g => g.matches.forEach(s => sessionById.set(s.id, s)));
+  if (league) remember(league.groups);
+  view.onclick = e => {
+    const row = e.target.closest(".gm-lrow");
+    if (row && sessionById.has(+row.dataset.sid)) gmSessionSheet(sessionById.get(+row.dataset.sid), rerun);
+  };
+  const older = $("#gm-older");
+  if (older) older.onclick = async () => {
+    older.disabled = true;
+    try {
+      const page = await api(`/game/${it.id}/league-sessions?before=${encodeURIComponent(league.next)}`);
+      if (!older.isConnected) return;
+      remember(page.groups);
+      $("#gm-groups").insertAdjacentHTML("beforeend", page.groups.map(gmLeagueGroup).join(""));
+      league.groups.push(...page.groups);
+      league.next = page.next;
+      if (!page.next) older.remove();
+    } catch { toast("Couldn’t load older sessions. Try again."); }
+    finally { older.disabled = false; }
+  };
   if ($("#gmmore")) $("#gmmore").onclick = () => { d._all = true; renderGame(d); };
   $$(".gm-shot").forEach(b => b.onclick = () => lightbox(it.screens, +b.dataset.i, it.title));
   reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped", "played"].includes(st.state) })
