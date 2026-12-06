@@ -7,6 +7,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import dev.kadenthompson.marquee.design.MarqueeTheme
 import dev.kadenthompson.marquee.nav.Navigator
 import dev.kadenthompson.marquee.session.LocalSession
@@ -34,6 +36,9 @@ class MainActivity : ComponentActivity() {
         // Debug builds: run the background refresh (widgets + inbox check) now, for testing.
         if (BuildConfig.DEBUG && uri.toString() == "marquee://debug/refresh") {
             dev.kadenthompson.marquee.notify.RefreshWorker.now(this, widgetsOnly = false); return
+        }
+        if (uri.toString() == dev.kadenthompson.marquee.update.AppUpdater.UPDATE_LINK) {
+            lifecycleScope.launch { dev.kadenthompson.marquee.update.AppUpdater.update(this@MainActivity, interactive = true) }; return
         }
         Navigator.route(uri)?.let(Navigator::open)
     }

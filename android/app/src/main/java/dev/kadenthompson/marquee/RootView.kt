@@ -50,5 +50,6 @@ fun RootView() {
             }
         }
         CelebrationHost()
+        if (session.phase == Session.Phase.READY) dev.kadenthompson.marquee.update.UpdatePrompt()
     }
 }

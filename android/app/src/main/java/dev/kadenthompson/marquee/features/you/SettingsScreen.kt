@@ -258,6 +258,7 @@ fun SettingsScreen() {
                     Segmented(listOf("Dark", "System", "Light"), opts.indexOf(session.prefs.appearance).coerceAtLeast(0)) { session.prefs.chooseAppearance(opts[it]) }
                 }
             }
+            item { dev.kadenthompson.marquee.update.AppUpdatesGroup() }
             item {
                 Text("Marquee ${BuildConfig.VERSION_NAME} talks to your server and to the image CDNs your server points at — nothing else. No analytics, no crash reporting.", style = T.caption, color = C.inkMuted)
             }

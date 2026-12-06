@@ -57,13 +57,17 @@ object Notifier {
 
     /** `link` is a web hash route ("show/1396"); tapping opens it in the app. */
     fun show(context: Context, id: Int, title: String, body: String?, link: String?) {
-        if (!permitted(context)) return
         val uri = link?.trim('#', '/', ' ')?.takeIf { it.isNotEmpty() }?.let { Uri.parse("marquee://$it") }
-        val open = Intent(context, MainActivity::class.java).apply {
+        showIntent(context, id, title, body, Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = uri ?: Uri.parse("marquee://inbox")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        })
+    }
+
+    /** A notification that opens [open] (an explicit intent into the app) when tapped. */
+    fun showIntent(context: Context, id: Int, title: String, body: String?, open: Intent) {
+        if (!permitted(context)) return
+        open.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         val pi = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_marquee)

@@ -1,5 +1,18 @@
 # Android changelog
 
+## 0.3.0 — downloadable, and updates itself (2026-12-05)
+
+- **Download from the web app.** Settings on the web (anywhere but an iPhone or iPad)
+  ends with **Download the Android app**, served by your own server to signed-in people.
+- **Self-updating.** Every six hours on Wi-Fi, while the app isn't on screen, Marquee asks
+  its server for a newer build, downloads it, checks its SHA-256 and installs it. The
+  first update asks you to allow installs from Marquee and confirm. After that, Android
+  12 and later install updates without asking. When a tap is needed you get one
+  notification per version, and the app offers the update when you open it.
+- Settings › App updates shows your version, with **Check for updates** / **Update now**.
+- Release builds are now signed with the household release key, not the debug key. A
+  phone holding an older debug-signed release must uninstall it once.
+
 ## 0.2.0 — widgets, notifications, shortcuts (Unreleased)
 
 - **Home-screen widgets.**

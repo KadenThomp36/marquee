@@ -53,6 +53,30 @@ marquee.key.alias=marquee
 marquee.key.password=…
 ```
 
+### Publishing a release (download + self-update)
+
+Phones get the app from the web app's Settings › **Download the Android app** and then
+update themselves from the server they're paired with. To ship a new build, bump
+`versionCode` and `versionName` in `app/build.gradle.kts`, then on the Proxmox host run:
+
+```sh
+android/publish.sh "One line about what's new"
+```
+
+It builds on dev CT 129 (JDK 21, `/opt/android-sdk`, release keystore in
+`/root/.marquee-signing/`), refuses an APK not signed with the pinned release
+certificate or not newer than the live one, and drops `marquee.apk` + `latest.json` into
+`/opt/marquee/data/android/` on the server. The server serves them at
+`/api/android/latest` and `/api/android/marquee.apk` to signed-in users. Installed apps
+check every six hours on Wi-Fi (`update/AppUpdater.kt`). After the first update they
+install silently on Android 12+, because Marquee is then the installer of record.
+
+**Never lose or replace the release key.** Android only accepts an update signed with
+the same key, so a new key means every phone must uninstall and reinstall. The keystore
+and its password are backed up in the homelab secrets (`marquee.android_keystore_b64`,
+`marquee.android_keystore_password`). A build signed with the debug key can't update a
+published install, and the other way round.
+
 ## Pairing
 
 1. Type the server address. A bare host is tried over `https://` first, then `http://`.

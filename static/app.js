@@ -5,12 +5,13 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261201b";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261205a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
   check: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="m4.5 12.8 5 5L19.5 6.6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   plus: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+  download: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   x: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg>`,
   chev: `<svg class="chev" viewBox="0 0 24 24" fill="none"><path d="m9 5.5 7 6.5-7 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   chevS: `<svg viewBox="0 0 24 24" fill="none"><path d="m9 5.5 7 6.5-7 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
@@ -7489,8 +7490,24 @@ routes.settings = async () => {
         <input type="file" id="grcsv" accept=".csv,text/csv">
         <div class="hint" id="grs"></div>
       </div>
-    </div>${usersHtml}</div>
+    </div>${usersHtml}
+    <div class="panel android-panel" id="androidpanel" hidden></div></div>
     <div class="build-tag">Marquee · build ${BUILD}</div>`;
+
+  // Android app: only once a build is published, and not on an iPhone or iPad, where an
+  // APK is useless. The app keeps itself up to date after this first install.
+  if (!/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+    api("/android/latest").then(a => {
+      const box = $("#androidpanel"); if (!box || !a || !a.url) return;
+      const mb = a.size ? ` · ${(a.size / 1048576).toFixed(1)} MB` : "";
+      box.innerHTML = `<h3>Android app</h3>
+        <p class="hint">The native Marquee app for Android 10 and later, with home-screen widgets and notifications.
+          Open the download on your phone and allow the install when it asks. After that, the app updates itself.</p>
+        <a class="btn pri" href="${esc(a.url)}" download="Marquee-${esc(a.version_name || "latest")}.apk">${I.download} Download the Android app</a>
+        <p class="hint" style="margin-top:8px">Version ${esc(a.version_name || "?")}${mb}. Then pair it with a code from Devices above.</p>`;
+      box.hidden = false;
+    }).catch(() => {});
+  }
 
   const relTime = iso => {
     if (!iso) return "";

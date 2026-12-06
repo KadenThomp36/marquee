@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261201b"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261205a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -9027,6 +9027,45 @@ def index():
 @app.get("/api/build")
 def build_id():
     return {"build": BUILD}
+
+
+# ---------------------------------------------------------------- android app
+# The sideloaded Android app is served from here, so Settings can offer it and the
+# app can update itself. android/publish.sh drops the signed APK and its metadata into
+# DATA/android/ (outside git, so a deploy never touches it). Both routes need a
+# session: the household gets it, a stranger on the public URL does not. They sit
+# under /api/ so the service worker never caches the download.
+ANDROID_DIR = os.path.join(DATA, "android")
+
+
+def android_release():
+    try:
+        with open(os.path.join(ANDROID_DIR, "latest.json")) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not os.path.isfile(os.path.join(ANDROID_DIR, "marquee.apk")):
+        return None
+    return meta
+
+
+@app.get("/api/android/latest")
+def android_latest(user=Depends(current_user)):
+    meta = android_release()
+    if not meta:
+        raise HTTPException(404, "no Android build published")
+    return {**meta, "url": "/api/android/marquee.apk"}
+
+
+@app.get("/api/android/marquee.apk")
+def android_apk(user=Depends(current_user)):
+    meta = android_release()
+    if not meta:
+        raise HTTPException(404, "no Android build published")
+    return FileResponse(os.path.join(ANDROID_DIR, "marquee.apk"),
+                        media_type="application/vnd.android.package-archive",
+                        filename=f"Marquee-{meta.get('version_name', 'latest')}.apk",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/sw.js")
