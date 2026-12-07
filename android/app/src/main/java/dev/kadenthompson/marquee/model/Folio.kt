@@ -84,8 +84,12 @@ data class BookStats(
     data class Book(
         val id: Int = 0, val title: String? = null, val author: String? = null, val cover: String? = null,
         val pages: FlexInt = null, val chapters: FlexInt = null,
+        /** Newer servers: the page the story ends on, when it's short of [pages]. */
+        val storyEnd: FlexInt = null, val storyEndBy: String? = null,
     ) {
         val displayTitle get() = title ?: "Untitled"
+        /** Where the story ends, as a fraction of the printed book (1 = the last page). */
+        val endFraction: Double get() = storyEnd?.let { e -> pages?.takeIf { it > 0 }?.let { minOf(1.0, e.toDouble() / it) } } ?: 1.0
     }
 
     @Serializable

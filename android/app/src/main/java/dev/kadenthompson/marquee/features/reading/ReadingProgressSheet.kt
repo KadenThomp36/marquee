@@ -60,6 +60,7 @@ import dev.kadenthompson.marquee.model.ActiveSession
 import dev.kadenthompson.marquee.model.ProgressMode
 import dev.kadenthompson.marquee.model.ReadingItem
 import dev.kadenthompson.marquee.model.ReadingKind
+import dev.kadenthompson.marquee.model.bookEnd
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.session.LocalSession
 import kotlinx.coroutines.delay
@@ -79,16 +80,22 @@ data class ProgressTarget(
     val rawMode: String?,
     val live: ActiveSession?,
     val chapterTitles: Map<Int, String> = emptyMap(),
+    /** Where a book's story ends, when short of [pages]: the finish line (see [bookEnd]). */
+    val storyEnd: Int? = null,
 ) {
     constructor(item: ReadingItem, kind: ReadingKind, live: ActiveSession? = null) :
-        this(kind, item.id, item.displayTitle, item.progress ?: 0, item.pages, item.chapters, item.mode, live)
+        this(kind, item.id, item.displayTitle, item.progress ?: 0, item.pages, item.chapters, item.mode, live, storyEnd = item.storyEnd)
 
     constructor(session: ActiveSession, progress: Int?) : this(
         session.readingKind, session.itemId, session.title ?: "Reading", progress ?: session.startPos ?: 0,
         session.pages, if (session.readingKind == ReadingKind.BOOK) session.bookChapters else session.chapters, session.mode, session,
+        storyEnd = session.storyEnd,
     )
 
-    val canonicalTotal: Int? get() = (if (kind == ReadingKind.BOOK) pages else chapters)?.takeIf { it > 0 }
+    /** The finish line in stored units: a book's story end, a manga's chapter count. Chapter maths keeps [pages]. */
+    val canonicalTotal: Int? get() = (if (kind == ReadingKind.BOOK) bookEnd(storyEnd, pages) else chapters)?.takeIf { it > 0 }
+    /** The story ends before the last printed page. */
+    val endKnown get() = kind == ReadingKind.BOOK && canonicalTotal != null && pages != null && canonicalTotal!! < pages
 
     val mode: String
         get() {
@@ -156,6 +163,14 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     val upper = target.displayTotal
     val isLive = target.live != null
     val reachedEnd = upper != null && target.canonicalTotal != null && position >= upper
+    // "Finished it" on a page you moved to, short of the end (but past halfway): finished right
+    // there, and the rest is back matter, saved as the book's story end. Close to the last page
+    // of a book that doesn't know its story end, it's the obvious tap, so it's lit.
+    val initialDisplay = remember { target.display(target.progress) }
+    val herePos = target.stored(position)
+    val canEndHere = target.kind == ReadingKind.BOOK && !reachedEnd && position != initialDisplay &&
+        target.canonicalTotal?.let { herePos > 0 && herePos < it && herePos >= it * 0.5 } == true
+    val nearEnd = canEndHere && !target.endKnown && target.canonicalTotal?.let { herePos >= it * 0.85 } == true
     fun clamp(v: Int) = v.coerceIn(0, upper ?: Int.MAX_VALUE)
     fun storedPos() = if (position == target.display(target.progress)) target.progress else target.stored(position)
     val path = "${target.kind.path}/${target.itemId}"
@@ -188,15 +203,16 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
         } finally { busy = false }
     }
 
-    fun finish() = scope.launch {
+    /** Finish at the story end, or — [here] — on the page you're on, which then becomes the story end. */
+    fun finish(here: Boolean = false) = scope.launch {
         val c = session.client ?: return@launch
-        val total = target.canonicalTotal ?: return@launch
+        val total = if (here) storedPos() else target.canonicalTotal ?: return@launch
         busy = true; failure = null
         try {
             if (isLive) try { c.send("$path/session/end", body("pos" to total)) } catch (e: Exception) {
                 failure = "Couldn't save the session — it's still running. Try again in a moment."; return@launch
             }
-            try { c.send("$path/state", body("state" to "finished", "progress" to total)) } catch (e: Exception) {
+            try { c.send("$path/state", body("state" to "finished", "progress" to total, "end_page" to total.takeIf { here })) } catch (e: Exception) {
                 failure = "Couldn't save — check your connection and try again."; return@launch
             }
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -277,6 +293,10 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         PrimaryButton(if (isLive) "Save session" else "Save", { save() }, busy = busy)
                         if (reachedEnd) ChipButton("Finished it", Icons.Filled.Verified, on = true, enabled = !busy) { finish() }
+                        if (canEndHere) {
+                            ChipButton("Finished it on p. $herePos", Icons.Filled.Verified, on = nearEnd, enabled = !busy) { finish(here = true) }
+                            Text("The rest is back matter — saved as where the story ends", style = T.caption, color = C.inkMuted)
+                        }
                         if (isLive) QuietButton("Discard session", { confirmDiscard = true })
                     }
                 }
@@ -295,7 +315,7 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
 private fun caption(t: ProgressTarget, pos: Int, upper: Int?) = when (t.mode) {
     ProgressMode.PCT -> t.canonicalTotal?.let { "p. ${t.stored(pos)} of $it" } ?: ""
     ProgressMode.CHAPTERS -> if (upper == null) t.unitName(pos) else if (t.kind == ReadingKind.BOOK) "of $upper chapters · p. ${t.stored(pos)}" else "of $upper chapters"
-    else -> upper?.let { "of $it pages" } ?: "pages"
+    else -> upper?.let { if (t.endKnown) "· story ends on p. $it" else "of $it pages" } ?: "pages"
 }
 
 @Composable

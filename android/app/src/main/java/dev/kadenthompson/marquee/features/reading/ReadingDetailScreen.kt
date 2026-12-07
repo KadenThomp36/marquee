@@ -36,7 +36,10 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.CancelPresentation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -98,6 +101,8 @@ import dev.kadenthompson.marquee.model.ReadingSession
 import dev.kadenthompson.marquee.model.ReadingState
 import dev.kadenthompson.marquee.model.RecentFolio
 import dev.kadenthompson.marquee.model.SeriesPosition
+import dev.kadenthompson.marquee.model.storyEndSource
+import dev.kadenthompson.marquee.model.StoryEndResponse
 import dev.kadenthompson.marquee.nav.BookBrowseRoute
 import dev.kadenthompson.marquee.nav.BookStatsRoute
 import dev.kadenthompson.marquee.nav.LocalNav
@@ -133,11 +138,15 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
     var confirmRemove by remember { mutableStateOf(false) }
     var datePick by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var editEnd by remember { mutableStateOf(false) }
 
     val d = data.value
     val item = d?.item
     val st = d?.state
-    val total = if (kind == ReadingKind.BOOK) item?.pages else item?.chapters
+    // The finish line: where a book's story ends (short of its printed pages when there's back
+    // matter); `printed` is the length as printed, for the chip and for editing sittings.
+    val total = if (kind == ReadingKind.BOOK) item?.end else item?.chapters
+    val printed = if (kind == ReadingKind.BOOK) item?.pages else item?.chapters
     val mode = st?.mode ?: if (kind == ReadingKind.MANGA) ProgressMode.CHAPTERS else ProgressMode.PAGES
     val id = item?.id
 
@@ -163,7 +172,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
         val it = item ?: return; val i = it.id ?: return
         val titles = if (kind == ReadingKind.BOOK && !it.toc.isNullOrEmpty()) it.toc.mapIndexed { n, t -> n + 1 to t }.toMap()
         else it.chlist?.associate { c -> c.number to c.displayTitle } ?: emptyMap()
-        target = ProgressTarget(kind, i, it.displayTitle, st?.progress ?: 0, it.pages, it.chapters, st?.mode, live, titles)
+        target = ProgressTarget(kind, i, it.displayTitle, st?.progress ?: 0, it.pages, it.chapters, st?.mode, live, titles, storyEnd = it.storyEnd)
     }
     fun step(delta: Int) {
         val cur = st?.progress ?: 0
@@ -214,7 +223,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                                     SeriesPosition.label(item.seriesPos)?.let { Text(it, style = T.body(12f, 800), color = C.brassBright) }
                                 }
                                 ChipRow {
-                                    total?.let { MetaChip("$it ${kind.unit}") }
+                                    printed?.let { MetaChip("$it ${kind.unit}") }
                                     item.volumes?.let { MetaChip("$it vols") }
                                     (item.communityRating ?: item.score)?.let { MetaChip(LibraryFormat.one(it), Icons.Filled.Star, tinted = true) }
                                     item.genreList.take(3).forEach { MetaChip(it) }
@@ -265,8 +274,23 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                                     total == null -> kind.unit
                                     mode == ProgressMode.PCT -> "${st?.progress ?: 0}/$total ${kind.unit}"
                                     mode == ProgressMode.CHAPTERS && kind == ReadingKind.BOOK -> "of ${item.chapters ?: 0} chapters · ${(frac * 100).toInt()}%"
+                                    kind == ReadingKind.BOOK && item.storyEnd != null -> "${(frac * 100).toInt()}% · story ends on p. $total"
                                     else -> "of $total ${kind.unit} · ${(frac * 100).toInt()}%"
                                 }, style = T.caption, color = C.inkMuted)
+                                // where the story ends — one quiet line; Folio finds it in the epub,
+                                // this is for paper books or when Folio got it wrong
+                                if (kind == ReadingKind.BOOK && (item.pages ?: 0) > 0) Row(
+                                    Modifier.clickable { editEnd = true }.padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (item.storyEnd != null) {
+                                        Text("Story ends on p. ${item.storyEnd}", style = T.body(13f, 600), color = C.inkSoft)
+                                        Text("of ${item.pages} · ${storyEndSource(item.storyEndBy)}", style = T.caption, color = C.inkMuted)
+                                    } else {
+                                        Text("Where does the story end?", style = T.body(13f, 600), color = C.inkSoft)
+                                        Text("skip the notes and index", style = T.caption, color = C.inkMuted)
+                                    }
+                                    Icon(Icons.Filled.Edit, "Edit where the story ends", tint = C.inkMuted, modifier = Modifier.size(14.dp))
+                                }
                             }
                             // session
                             val l = live
@@ -348,7 +372,9 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
     }
 
     target?.let { t -> ReadingProgressSheet(t, onDismiss = { target = null }) { reload() } }
-    editing?.let { e -> SessionEditorSheet(e, total, onDismiss = { editing = null }) { reload() } }
+    editing?.let { e -> SessionEditorSheet(e, printed, onDismiss = { editing = null }) { reload() } }
+    if (editEnd && id != null && item?.pages != null) StoryEndDialog(id, item.pages, item.storyEnd, item.storyEndBy == "you",
+        onDismiss = { editEnd = false }) { editEnd = false; reload() }
     if (matches && id != null) RematchSheet(id, onDismiss = { matches = false }) { reload() }
     if (confirmFinish) AlertDialog(onDismissRequest = { confirmFinish = false }, containerColor = C.panelRaised,
         title = { Text("Mark ${item?.displayTitle ?: "this"} finished?", style = T.headline, color = C.ink) },
@@ -367,6 +393,40 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
             TextButton({ datePick = null; ps.selectedDateMillis?.let { save(body(key to Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString())) } }) { Text("Save", color = C.brass) }
         }, dismissButton = { TextButton({ datePick = null }) { Text("Cancel", color = C.inkSoft) } }) { DatePicker(ps) }
     }
+}
+
+/**
+ * Where a book's story ends, before the acknowledgments / notes / index: progress, forecasts and
+ * pages read count to it. `POST /api/book/{id}/end`; a finish already on the old end moves with it.
+ */
+@Composable
+private fun StoryEndDialog(id: Int, pages: Int, current: Int?, mine: Boolean, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val session = LocalSession.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(current?.toString() ?: "") }
+    var failure by remember { mutableStateOf<String?>(null) }
+    fun send(page: Any) = scope.launch {
+        try { session.client?.post<StoryEndResponse>("book/$id/end", body("end_page" to page)); session.noteReading(); onSaved() }
+        catch (e: Exception) { failure = e.friendly }
+    }
+    val n = text.toIntOrNull()
+    AlertDialog(onDismissRequest = onDismiss, containerColor = C.panelRaised,
+        title = { Text("Where the story ends", style = T.headline, color = C.ink) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("The last page of the story itself, before the acknowledgments, notes, index or a preview of the next book. " +
+                    "Progress, finish forecasts and pages read count to here, not to page $pages.", style = T.body, color = C.inkSoft)
+                OutlinedTextField(text, { text = it.filter(Char::isDigit).take(5) }, singleLine = true, colors = mqFieldColors(),
+                    label = { Text("Last page of the story") }, placeholder = { Text("e.g. ${(pages * 0.94).roundToInt()}") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                failure?.let { Text(it, style = T.caption, color = C.velvet) }
+            }
+        },
+        confirmButton = { TextButton({ if (n != null && n in 1..pages) send(n) else failure = "Pick a page between 1 and $pages" }) { Text("Save", color = C.brass) } },
+        dismissButton = {
+            if (mine) TextButton({ send(JsonNullValue) }) { Text("Forget it", color = C.inkSoft) }
+            else TextButton(onDismiss) { Text("Cancel", color = C.inkSoft) }
+        })
 }
 
 fun statDuration(minutes: Int): String = if (minutes < 60) "$minutes min" else "${minutes / 60} h${if (minutes % 60 > 0) " ${minutes % 60} min" else ""}"

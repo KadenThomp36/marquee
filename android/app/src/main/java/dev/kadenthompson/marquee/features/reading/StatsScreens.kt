@@ -177,10 +177,15 @@ private fun MarqueeSign(s: BookStats) {
 @Composable
 private fun BookRibbon(s: BookStats) {
     val colors = C
-    val here = s.state?.fraction ?: s.book.pages?.let { p -> s.state?.progress?.let { it.toDouble() / maxOf(1, p) } }
+    // The ribbon is the whole printed book. state.fraction runs to where the story ends, so the
+    // marker sits at fraction × that end, and the back matter after it is shaded.
+    val endF = s.book.endFraction
+    val story = s.state?.fraction ?: s.book.pages?.let { p -> s.state?.progress?.let { it.toDouble() / maxOf(1, p) / endF } }
+    val here = story?.let { minOf(1.0, it) * endF }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Canvas(Modifier.fillMaxWidth().height(34.dp)) {
             drawRoundRect(colors.panelRaised, cornerRadius = CornerRadius(8f))
+            if (endF < 1) drawRect(colors.ground.copy(alpha = 0.55f), Offset((endF * size.width).toFloat(), 4f), Size(((1 - endF) * size.width).toFloat(), size.height - 8f))
             s.sessions.reversed().forEach { sit ->
                 val span = sit.span(s.book.pages) ?: return@forEach
                 drawRect(sourceColor(colors, sit.source).copy(alpha = 0.85f), Offset((span.first * size.width).toFloat(), 4f), Size(((span.second - span.first) * size.width).toFloat().coerceAtLeast(2f), size.height - 8f))
@@ -188,7 +193,7 @@ private fun BookRibbon(s: BookStats) {
             listOf(0.25f, 0.5f, 0.75f).forEach { drawLine(colors.ground.copy(alpha = 0.6f), Offset(it * size.width, 0f), Offset(it * size.width, size.height), 1f) }
             here?.let { h -> val x = (h * size.width).toFloat(); drawLine(colors.ink, Offset(x, -2f), Offset(x, size.height + 2f), 3f) }
         }
-        Row { Text("start", style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); if (here != null) Text("you’re here · ${(here * 100).roundToInt()}%", style = T.caption, color = C.ink); Spacer(Modifier.weight(1f)); Text("end", style = T.caption, color = C.inkMuted) }
+        Row { Text("start", style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); if (story != null) Text("you’re here · ${(minOf(1.0, story) * 100).roundToInt()}%", style = T.caption, color = C.ink); Spacer(Modifier.weight(1f)); Text(if (endF < 1) "story ends p. ${s.book.storyEnd} · back matter" else "end", style = T.caption, color = C.inkMuted) }
     }
 }
 

@@ -122,6 +122,9 @@ data class ReadingItem(
     val origin: String? = null,
     val genres: String? = null,
     val seriesPos: FlexDouble = null,
+    /** Newer servers: the page the story ends on, when it's short of [pages] (see [bookEnd]). */
+    val storyEnd: FlexInt = null,
+    val storyEndBy: String? = null,
 ) {
     val displayTitle get() = title ?: "Untitled"
     val readingState get() = ReadingState.of(state)
@@ -141,7 +144,8 @@ data class ReadingItem(
             return null
         }
 
-    fun total(kind: ReadingKind): Int? = if (kind == ReadingKind.BOOK) pages else chapters
+    /** The finish line: a book's story end (not its last printed page), a manga's chapter count. */
+    fun total(kind: ReadingKind): Int? = if (kind == ReadingKind.BOOK) bookEnd(storyEnd, pages) else chapters
 
     fun fraction(kind: ReadingKind): Float {
         val t = total(kind) ?: return 0f
@@ -210,10 +214,28 @@ data class ReadingDetailItem(
     val chlist: List<@Serializable(MangaChapterSerializer::class) MangaChapter>? = null,
     val hcId: FlexInt = null,
     val slug: String? = null,
+    val storyEnd: FlexInt = null,
+    val storyEndBy: String? = null,
 ) {
     val displayTitle get() = title ?: "Untitled"
     val genreList get() = (genres ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    /** Where a book's story ends (its finish line); [pages] stays the printed length. */
+    val end get() = bookEnd(storyEnd, pages)
 }
+
+/**
+ * Where a book's story ends: short of the printed page count when Folio found the back matter in
+ * the epub or you said where it ends (`story_end`), else the last page. Every "how far through"
+ * number runs to it; chapter maths and "432 pages" still use the printed count.
+ */
+fun bookEnd(storyEnd: Int?, pages: Int?): Int? = storyEnd?.takeIf { it > 0 } ?: pages
+
+/** Who said where the story ends, for the detail row. */
+fun storyEndSource(by: String?) = if (by == "folio") "found by Folio" else "set by you"
+
+/** The answer to `POST /api/book/{id}/end`. */
+@Serializable
+data class StoryEndResponse(val ok: Boolean? = null, val storyEnd: FlexInt = null, val storyEndBy: String? = null)
 
 data class MangaChapter(val number: Int, val title: String) {
     val displayTitle get() = title.ifEmpty { "Chapter $number" }
@@ -290,9 +312,10 @@ data class ActiveSession(
     val chapters: FlexInt = null,
     val bookChapters: FlexInt = null,
     val mode: String? = null,
+    val storyEnd: FlexInt = null,
 ) {
     val readingKind get() = ReadingKind.of(kind)
-    val total get() = if (readingKind == ReadingKind.BOOK) pages else chapters
+    val total get() = if (readingKind == ReadingKind.BOOK) bookEnd(storyEnd, pages) else chapters
 }
 
 @Serializable

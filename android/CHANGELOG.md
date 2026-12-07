@@ -1,5 +1,18 @@
 # Android changelog
 
+## Unreleased — where the story ends
+
+Needs a server on build `20261207a` or newer; older servers just keep the last page as the end.
+
+- **Books measure to where the story ends.** Progress bars, percent, the Finished line and
+  the finish forecast run to the story's last page, not the acknowledgments and index after
+  it. Folio finds it in the epub; the book page shows "Story ends on p. 393 of 432 · found by
+  Folio" (or "Where does the story end?") and lets you set or forget it.
+- **Finished it, right here.** In the progress sheet, move to the page you finished on (past
+  halfway) and tap **Finished it on p. N**: the book finishes there and the rest is saved as
+  back matter. It's lit when you're close to the end of a book with no known story end.
+- The reading-stats ribbon shades the back matter and puts "you're here" in the right place.
+
 ## 0.3.0 — downloadable, and updates itself (2026-12-05)
 
 - **Download from the web app.** Settings on the web (anywhere but an iPhone or iPad)
