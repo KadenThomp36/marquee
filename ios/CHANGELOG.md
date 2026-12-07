@@ -1,6 +1,6 @@
 # iOS changelog
 
-## Unreleased — where the story ends
+## 1.0 (3) — where the story ends (2026-12-07)
 
 Needs web build `20261207a` (`story_end` / `story_end_by` on books, `end_page` on the
 state endpoint, `POST /api/book/{id}/end`). An older server sends none of it, and
