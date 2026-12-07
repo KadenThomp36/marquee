@@ -44,7 +44,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261205a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261207a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -1295,9 +1295,10 @@ def headline_counts(con, uid, feats=None):
     for kind, unit in (("book", "pages"), ("manga", "chapters")):
         if not (feats or {}).get(READ_FEATURE[kind]):
             continue
+        total = book_end_sql("i") if kind == "book" else f"i.{unit}"
         r = con.execute(f"""SELECT COALESCE(SUM(s.state='finished'),0) fin,
                 COALESCE(SUM(CASE WHEN s.state='finished'
-                                  THEN MAX(COALESCE(s.progress,0), COALESCE(i.{unit},0))
+                                  THEN MAX(COALESCE(s.progress,0), COALESCE({total},0))
                                   WHEN s.state='reading' THEN COALESCE(s.progress,0) END),0) units
             FROM {kind}_states s JOIN {READ_TABLES[kind]} i ON i.id=s.{kind}_id
             WHERE s.user_id=?""", (uid,)).fetchone()
@@ -1670,8 +1671,9 @@ def list_read_row(con, it, uid=None):
     `unit` let the card say "Reading" / "Finished" in reading terms."""
     kind = it["item_type"]
     unit = "pages" if kind == "book" else "chapters"
-    s = con.execute(f"SELECT id,title,cover,year,{unit} AS total FROM {READ_TABLES[kind]} WHERE id=?",
-                    (it["item_id"],)).fetchone()
+    total_sql = book_end_sql("i") if kind == "book" else "i.chapters"
+    s = con.execute(f"""SELECT i.id, i.title, i.cover, i.year, {total_sql} AS total
+                        FROM {READ_TABLES[kind]} i WHERE i.id=?""", (it["item_id"],)).fetchone()
     if not s:
         return None
     row = {"type": kind, "id": s["id"], "title": s["title"], "poster": s["cover"],
@@ -3167,7 +3169,7 @@ def record_reading_milestones(con, uid, kind, item_id, again=False):
 def _reading_milestone_payload(con, m):
     uid, yr = m["user_id"], date.today().year
     if m["kind"] == "goal":
-        fins = con.execute("""SELECT b.cover, b.pages FROM book_states s
+        fins = con.execute(f"""SELECT b.cover, {book_end_sql("b")} AS pages FROM book_states s
             JOIN books b ON b.id=s.book_id WHERE s.user_id=? AND s.state='finished'
             AND substr(s.finished_at,1,4)=? ORDER BY s.finished_at DESC""",
             (uid, str(m["show_id"]))).fetchall()
@@ -3201,7 +3203,7 @@ def _reading_milestone_payload(con, m):
         AND substr(finished_at,1,4)=? AND finished_at<=?""", (uid, fa[:4], fa)).fetchone()["c"]
     return {"id": m["id"], "kind": m["kind"], "year": int(fa[:4]) if fa[:4].isdigit() else yr,
             "nth_this_year": max(1, nth), "days": days, "minutes": round(mins),
-            "units": (r["pages"] if book else r["chapters"]) or r["progress"] or 0,
+            "units": (book_end(r) if book else r["chapters"]) or r["progress"] or 0,
             "unit": "pages" if book else "chapters",
             "volumes": None if book else r["volumes"], "rating": r["user_rating"],
             "item": {"id": r["id"], "title": r["title"], "cover": r["cover"],
@@ -3849,7 +3851,8 @@ def _state_row(r, kind):
                     "chapters": r["chapters"] if "chapters" in r.keys() else None,
                     "series": (r["series"] if "series" in r.keys() else None) or "",
                     "series_pos": r["series_pos"] if "series_pos" in r.keys() else None,
-                    "genres": (r["genres"] if "genres" in r.keys() else None) or ""})
+                    "genres": (r["genres"] if "genres" in r.keys() else None) or "",
+                    **story_end_fields(r)})
     else:
         try:
             g = json.loads(r["details"] or "{}").get("genres") or []
@@ -3898,6 +3901,60 @@ def reading(user=Depends(current_user)):
         add_reading_pace(con, uid, manga, "manga")
     group = lambda rows: {st: [r for r in rows if r["state"] == st] for st in READING_STATES}
     return {"books": group(books), "manga": group(manga)}
+
+
+# ---------------------------------------------------------------- where the story ends
+# A printed page count runs to the last page of the book, but the story usually ends
+# well before it: acknowledgments, notes, an index, a preview of the author's next one.
+# Two things say where it really ends. Folio reads the epub and reports the fraction
+# where the back matter starts (books.content_end); the reader can also give the page
+# themselves (books.end_page), which wins. With neither, the page count is the end.
+# Every "how far through / how long to go / pages read" number uses this end; the
+# printed page count stays what the book says it is, and still converts Folio's
+# fractions (they're fractions of the whole file).
+CONTENT_END_MIN = 0.5          # a story that "ends" before halfway is a detection miss
+
+
+def book_end_sql(a):
+    """SQL for the page a book's story ends on, for the books table aliased `a`."""
+    return (f"COALESCE({a}.end_page, CAST(ROUND({a}.content_end * {a}.pages) AS INTEGER), "
+            f"{a}.pages)")
+
+
+def book_end(row):
+    """The page a book's story ends on (row: a books row, or anything with its columns).
+    None when the book has no page count and no end of its own."""
+    keys = row.keys()
+    pages = row["pages"] if "pages" in keys else None
+    ep = row["end_page"] if "end_page" in keys else None
+    ce = row["content_end"] if "content_end" in keys else None
+    if ep:
+        return ep
+    if ce and pages:
+        return max(1, round(ce * pages))
+    return pages
+
+
+def story_end_fields(row):
+    """What the clients get: `story_end` when the story ends before the last printed
+    page (else None), and who said so ('you' typed it, 'folio' read it off the epub)."""
+    keys = row.keys()
+    pages = row["pages"] if "pages" in keys else None
+    end = book_end(row)
+    if not end or not pages or end >= pages:
+        return {"story_end": None, "story_end_by": None}
+    by = "you" if ("end_page" in keys and row["end_page"]) else "folio"
+    return {"story_end": end, "story_end_by": by}
+
+
+def _end_page_or_400(v, pages):
+    """A reader-given story end: a page inside the book, or None to forget it."""
+    if v in (None, "", 0):
+        return None
+    p = int_or_400(v, "end_page")
+    if p < 1 or (pages and p > pages):
+        raise HTTPException(400, "end_page must be a page in the book")
+    return None if pages and p == pages else p
 
 
 PACE_DAYS = 21
@@ -3976,7 +4033,7 @@ def add_reading_pace(con, uid, items, kind):
             continue
         span = max(1, (today - min(window)).days + 1)
         per_day = units / span
-        total = it.get("pages") if kind == "book" else it.get("chapters")
+        total = (it.get("story_end") or it.get("pages")) if kind == "book" else it.get("chapters")
         it["pace"] = round(per_day, 1)
         if total and per_day > 0 and (it["progress"] or 0) < total:
             it["finish_days"] = max(1, round((total - (it["progress"] or 0)) / per_day))
@@ -4326,7 +4383,10 @@ async def books_add(request: Request, user=Depends(current_user)):
     now = datetime.now().isoformat()
     with db() as con:
         bid = upsert_book(con, item)
-        prog = (item.get("pages") or body.get("pages") or 0) if state == "finished" else 0
+        prog = 0
+        if state == "finished":
+            prog = book_end(con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()) \
+                or item.get("pages") or body.get("pages") or 0
         # "I've read this" is a finish: it gets dates (else it never counts in a year)
         # and progress, including when the book was already on the shelf
         con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,updated_at,
@@ -4447,6 +4507,12 @@ def _update_reading_state(kind, item_id, body, uid, source=None):
             finished = now if (state == "finished" and cur["state"] != "finished") \
                 else (None if state != "finished" else cur["finished_at"])
         mode = body.get("mode", cur["mode"] if "mode" in cur.keys() else None)
+        if kind == "book" and "end_page" in body:
+            # "finished it, right here": the scrubber's finish on a page short of the
+            # last one says the rest is back matter
+            b = con.execute("SELECT pages FROM books WHERE id=?", (item_id,)).fetchone()
+            con.execute("UPDATE books SET end_page=? WHERE id=?",
+                        (_end_page_or_400(body["end_page"], b["pages"] if b else None), item_id))
         con.execute(f"""UPDATE {tbl} SET state=?, progress=?, rating=?, started_at=?,
             finished_at=?, updated_at=?, mode=? WHERE user_id=? AND {col}=?""",
             (state, progress, rating, started, finished, now, mode, uid, item_id))
@@ -4469,6 +4535,27 @@ def _update_reading_state(kind, item_id, body, uid, source=None):
 async def book_state(book_id: int, request: Request, user=Depends(current_user)):
     return {"ok": True, "celebrate": _update_reading_state("book", book_id, await request.json(), user["id"],
                                                            client_source(request))}
+
+
+@app.post("/api/book/{book_id}/end")
+async def book_set_end(book_id: int, request: Request, user=Depends(current_user)):
+    """Say where the story ends: `{"end_page": 393}`, or null to go back to Folio's
+    reading (or the last page). A finish already logged on the old last page moves to
+    the new end, so pages read stop counting the index."""
+    body = await request.json()
+    with db() as con:
+        b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+        if not b:
+            raise HTTPException(404, "unknown book")
+        old_end = book_end(b)
+        con.execute("UPDATE books SET end_page=? WHERE id=?",
+                    (_end_page_or_400(body.get("end_page"), b["pages"]), book_id))
+        b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+        new_end = book_end(b)
+        if new_end and old_end and new_end != old_end:
+            con.execute("""UPDATE book_states SET progress=? WHERE user_id=? AND book_id=?
+                AND state='finished' AND progress=?""", (new_end, user["id"], book_id, old_end))
+    return {"ok": True, **story_end_fields(b)}
 
 
 @app.post("/api/manga/{manga_id}/state")
@@ -4834,6 +4921,7 @@ def book_detail(book_id: int, user=Depends(current_user)):
     item = {k: b[k] for k in b.keys() if k != "details"}
     item["community_rating"] = b["rating"]        # b.rating is the aggregate score
     item["hc_id"] = b["hardcover_id"]
+    item.update(story_end_fields(b))
     item["chapters"] = item.get("chapters") or (len(toc) or None)
     item.update({"desc": det.get("desc") or "", "subjects": det.get("subjects") or [],
                  "toc": toc})
@@ -4914,10 +5002,15 @@ async def book_rematch(book_id: int, request: Request, user=Depends(current_user
             (it["hc_id"], title, it["author"] or b["author"],
              it["series"] or None, _num_or_none(it.get("series_pos")), it["rating"], it["slug"], it["cover"], it["pages"],
              it["year"], it["genres"] or None, it["desc"] or "", book_id))
+        if it["pages"] and it["pages"] != b["pages"]:
+            # a story end typed as a page belonged to the old edition's numbering (Folio's
+            # fraction is of the file itself, so that one still holds)
+            con.execute("UPDATE books SET end_page=NULL WHERE id=?", (book_id,))
         if it["pages"]:      # a 1,178-page omnibus → a 320-page novel: keep progress sane
+            end = book_end(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
             con.execute("""UPDATE book_states
                 SET progress = CASE WHEN state='finished' THEN ? ELSE MIN(progress,?) END
-                WHERE book_id=?""", (it["pages"], it["pages"], book_id))
+                WHERE book_id=?""", (end, it["pages"], book_id))
     return {"ok": True, "item": it}
 
 
@@ -5043,6 +5136,7 @@ def reading_active(user=Depends(current_user)):
     with db() as con:
         rows = con.execute("""SELECT rs.*, COALESCE(b.title, m.title) AS title,
             COALESCE(b.cover, m.cover) AS cover, b.pages, m.chapters,
+            b.end_page, b.content_end,
             b.chapters AS book_chapters, COALESCE(bs.mode, ms2.mode) AS mode
             FROM reading_sessions rs
             LEFT JOIN books b ON rs.kind='book' AND b.id=rs.item_id
@@ -5052,7 +5146,15 @@ def reading_active(user=Depends(current_user)):
             WHERE rs.user_id=? AND rs.ended_at IS NULL ORDER BY rs.started_at""",
             (user["id"],)).fetchall()
         recent = recent_folio(con, user["id"])
-    return {"sessions": [dict(r) for r in rows], "recent_folio": recent}
+    out = []
+    for r in rows:
+        d = dict(r)
+        for k in ("end_page", "content_end"):
+            d.pop(k, None)
+        if r["kind"] == "book":
+            d.update(story_end_fields(r))
+        out.append(d)
+    return {"sessions": out, "recent_folio": recent}
 
 
 @app.get("/api/reading/stats")
@@ -5090,7 +5192,7 @@ def compute_reading_stats(uid, kinds=("book", "manga")):
             ses = con.execute("""SELECT item_id, started_at, ended_at, start_pos, end_pos,
                 active_seconds FROM reading_sessions WHERE user_id=? AND kind=?
                 AND ended_at IS NOT NULL ORDER BY item_id, started_at""", (uid, kind)).fetchall()
-            st = con.execute(f"""SELECT s.*, i.title, i.{total_col} AS total
+            st = con.execute(f"""SELECT s.*, i.title, {total_col} AS total
                 FROM {states_tbl} s JOIN {items_tbl} i ON i.id=s.{id_col}
                 WHERE s.user_id=?""", (uid,)).fetchall()
         daily, clock, wd = {}, [0.0] * 24, [0.0] * 7
@@ -5223,9 +5325,9 @@ def compute_reading_stats(uid, kinds=("book", "manga")):
 
     with db() as con:
         goal = reading_goal(con, uid) if "book" in kinds else None
-    return {"books": crunch("book", "book_states", "books", "book_id", "pages")
+    return {"books": crunch("book", "book_states", "books", "book_id", book_end_sql("i"))
             if "book" in kinds else None,
-            "manga": crunch("manga", "manga_states", "manga", "manga_id", "chapters")
+            "manga": crunch("manga", "manga_states", "manga", "manga_id", "i.chapters")
             if "manga" in kinds else None,
             "goal": goal}
 
@@ -5735,6 +5837,7 @@ def _folio_parse(raw):
             "start_f": _frac(st.get("fraction")), "end_f": _frac(en.get("fraction")),
             "pages_turned": _nonneg_int(raw.get("pages_turned")),
             "finished": raw.get("finished") is True, "meta": meta,
+            "content_end": _frac(raw.get("content_end")),
             "book_id": bid if isinstance(bid, int) and not isinstance(bid, bool) else None,
             "book": _folio_identity(raw.get("book"))}
 
@@ -5742,12 +5845,25 @@ def _folio_parse(raw):
 def _folio_apply(con, uid, device_id, client_id, bid, s):
     """Insert one session and move the shelf on. Returns milestone ids it earned.
     Runs inside the caller's transaction."""
-    b = con.execute("SELECT pages FROM books WHERE id=?", (bid,)).fetchone()
+    ce = s.get("content_end")
+    if ce is not None and CONTENT_END_MIN <= ce < 1:
+        # Folio read where the back matter starts off the epub: that's where the story
+        # ends, for every number measured "through the book". The newest report wins
+        # (a better detector, a re-downloaded file). A finish already logged on the old
+        # end moves with it, so a re-read doesn't keep counting the index.
+        old = con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()
+        con.execute("UPDATE books SET content_end=? WHERE id=?", (ce, bid))
+        if old and not old["end_page"] and old["pages"]:
+            con.execute("""UPDATE book_states SET progress=? WHERE user_id=? AND book_id=?
+                AND state='finished' AND progress=?""",
+                (max(1, round(ce * old["pages"])), uid, bid, book_end(old)))
+    b = con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()
     pages = b["pages"] if b else None
+    end = book_end(b) if b else None
     pos = lambda f: round(f * pages) if pages and f is not None else None
     start_pos, end_pos = pos(s["start_f"]), pos(s["end_f"])
-    if s["finished"] and pages:
-        end_pos = pages
+    if s["finished"] and end:
+        end_pos = max(end_pos or 0, end)
     con.execute("""INSERT INTO reading_sessions(user_id,kind,item_id,started_at,ended_at,
         start_pos,end_pos,client_id,device_id,source,active_seconds,pages_turned,
         start_fraction,end_fraction,meta) VALUES(?,'book',?,?,?,?,?,?,?,'folio',?,?,?,?,?)""",
@@ -5769,7 +5885,7 @@ def _folio_apply(con, uid, device_id, client_id, bid, s):
     finishing = s["finished"] and cur["state"] != "finished"
     if finishing:
         state, finished_at = "finished", s["ended"]
-        progress = max(progress, pages or 0)
+        progress = max(progress, end or 0)
     elif state == "want" or (state in ("paused", "dnf") and newer):
         state = "reading"                     # reading it again is picking it back up
     con.execute("""UPDATE book_states SET state=?, progress=?, finished_at=?,
@@ -6238,9 +6354,13 @@ def book_stats(book_id: int, user=Depends(current_user)):
             ORDER BY rs.started_at""", (uid, book_id)).fetchall()
         recent = recent_folio(con, uid, book_id)
         paced = add_reading_pace(con, uid, [{"id": book_id, "state": st["state"] if st else None,
-                                              "pages": b["pages"], "progress": st["progress"] if st else 0}],
+                                              "pages": b["pages"], "story_end": book_end(b),
+                                              "progress": st["progress"] if st else 0}],
                                  "book")[0]
     pages = b["pages"]
+    end = book_end(b)                       # how far "through the book" is measured to
+    end_frac = (end / pages if end and pages else
+                (b["content_end"] if b["content_end"] else 1.0))
     sessions, days, clock = [], {}, [0.0] * 24
     chapters, sources = {}, {}
     tot_s = timed_s = timed_units = 0.0
@@ -6307,7 +6427,8 @@ def book_stats(book_id: int, user=Depends(current_user)):
     sessions.reverse()                      # newest first, like the reading log
     progress = (st["progress"] or 0) if st else 0
     last_frac = next((s["end_fraction"] for s in sessions if s["end_fraction"] is not None), None)
-    fraction = (min(1.0, progress / pages) if pages else last_frac) if st else None
+    fraction = (min(1.0, progress / end) if end else
+                (min(1.0, last_frac / end_frac) if last_frac is not None else None)) if st else None
     if st and st["state"] == "finished":
         fraction = 1.0
     pph = round(timed_units / (timed_s / 3600), 1) if pages and timed_s >= 900 and timed_units else None
@@ -6326,15 +6447,15 @@ def book_stats(book_id: int, user=Depends(current_user)):
                 span = max(1, (datetime.now() - datetime.fromisoformat(
                     min(s["started_at"] for s in recent_rows))).days + 1)
                 per_day = gained / span
-                forecast = {"days": max(1, round((1 - fraction) / per_day)),
+                forecast = {"days": max(1, round((1 - fraction) * end_frac / per_day)),
                             "per_day": round(per_day * 100, 1), "unit": "pct"}
         if forecast:
             forecast["date"] = (date.today() + timedelta(days=forecast["days"])).isoformat()
             left_h = None
-            if pph and pages:
-                left_h = max(0, pages - progress) / pph
+            if pph and end:
+                left_h = max(0, end - progress) / pph
             elif pct_ph and fraction is not None:
-                left_h = (1 - fraction) * 100 / pct_ph
+                left_h = (1 - fraction) * end_frac * 100 / pct_ph
             forecast["hours_left"] = round(left_h, 1) if left_h is not None else None
     timed_list = [s for s in sessions if not s["checkpoint"]]
     try:
@@ -6357,7 +6478,7 @@ def book_stats(book_id: int, user=Depends(current_user)):
     return {
         "book": {"id": b["id"], "title": b["title"], "author": b["author"], "cover": b["cover"],
                  "pages": pages, "chapters": b["chapters"] if "chapters" in b.keys() else None,
-                 "toc_count": len(toc)},
+                 "toc_count": len(toc), **story_end_fields(b)},
         "tracked": bool(st),
         "state": {"state": st["state"], "progress": progress, "mode": st["mode"],
                   "started_at": st["started_at"], "finished_at": st["finished_at"],
@@ -6871,7 +6992,7 @@ def recap_reading(con, uid, year):
         book = kind == "book"
         tbl, col, items = (("book_states", "book_id", "books") if book
                            else ("manga_states", "manga_id", "manga"))
-        extra = "i.author, i.pages AS total" if book else "NULL AS author, i.chapters AS total"
+        extra = f"i.author, {book_end_sql('i')} AS total" if book else "NULL AS author, i.chapters AS total"
         fins = [dict(r, kind=kind) for r in con.execute(f"""SELECT s.rating AS user_rating,
               s.started_at, s.finished_at, i.id, i.title, i.cover, {extra}
             FROM {tbl} s JOIN {items} i ON i.id=s.{col}
@@ -7294,7 +7415,7 @@ def reading_history(con, user, cursor=""):
         return {"items": [], "cursor": None}
     q = f"""SELECT rs.id, rs.kind, rs.item_id, rs.started_at, rs.ended_at, rs.start_pos, rs.end_pos,
               COALESCE(b.title, m.title) AS title, COALESCE(b.cover, m.cover) AS cover,
-              b.author, COALESCE(b.pages, m.chapters) AS total
+              b.author, COALESCE({book_end_sql("b")}, m.chapters) AS total
             FROM reading_sessions rs
             LEFT JOIN books b ON rs.kind='book' AND b.id=rs.item_id
             LEFT JOIN manga m ON rs.kind='manga' AND m.id=rs.item_id
@@ -11050,6 +11171,9 @@ def startup():
                      "ALTER TABLE books ADD COLUMN hardcover_id INTEGER",
                      "ALTER TABLE books ADD COLUMN rating REAL",
                      "ALTER TABLE books ADD COLUMN slug TEXT",
+                     # where the story ends, before the back matter (see book_end)
+                     "ALTER TABLE books ADD COLUMN content_end REAL",
+                     "ALTER TABLE books ADD COLUMN end_page INTEGER",
                      "CREATE UNIQUE INDEX IF NOT EXISTS idx_books_hc ON books(hardcover_id)",
                      "ALTER TABLE book_states ADD COLUMN mode TEXT",
                      "ALTER TABLE manga_states ADD COLUMN mode TEXT",

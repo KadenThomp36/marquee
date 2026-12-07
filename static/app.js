@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261205a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261207a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -1027,7 +1027,7 @@ function wlCard(s) {
    chapter-mode books step +1 chapter; page books open the scrubber (one tap must
    never "finish" a 400-page book). */
 function homeReadCard(it) {
-  const kind = it.kind, total = kind === "book" ? it.pages : it.chapters;
+  const kind = it.kind, total = kind === "book" ? bkEnd(it) : it.chapters;
   const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
   const plusable = kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages);
   const live = (RD_ACTIVE || []).find(s => s.item_id === it.id && s.kind === kind);
@@ -1057,7 +1057,7 @@ async function homeReadAction(card, a) {
   const kind = card.dataset.kind, id = +card.dataset.id;
   const it = ((CACHE["/dashboard"] || {}).reading || []).find(x => x.id === id && x.kind === kind);
   if (!it) return;
-  const total = kind === "book" ? it.pages : it.chapters;
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
   const repaint = () => { const n = document.createElement("div"); n.innerHTML = homeReadCard(it);
     card.replaceWith(n.firstElementChild); rdTickTimers(); };
   const save = (body, done) => {
@@ -1085,7 +1085,7 @@ async function homeReadAction(card, a) {
     mode: it.mode, cur: it.progress || 0, state: it.state, session: null,
     onSave: (p, fx) => {
       it.progress = p;
-      if (fx.finished) { save({ state: "finished", progress: p }, () => {}); card.classList.add("gone");
+      if (fx.finished) { save(rdFinishBody(p, fx), () => {}); card.classList.add("gone");
         setTimeout(() => card.remove(), 380); toast(`Finished ${it.title}`); }
       else { repaint(); save({ progress: p }, () => {}); }
     } });
@@ -2530,10 +2530,16 @@ const authorLinks = a => (a || "").split(",").map(s => s.trim()).filter(Boolean)
 
 /* mode-aware progress display: each title remembers whether its owner thinks in
    pages, percent or chapters (book_states.mode / manga_states.mode) */
+// where a book's story ends: short of the printed page count when Folio found the back
+// matter in the epub or you said where it ends (story_end), else the last page. Every
+// "how far through" number runs to it; chapter maths still uses the printed pages.
+const bkEnd = it => (it && (it.story_end || it.pages)) || 0;
+// a finish from the scrubber; "finished it, right here" also says where the story ends
+const rdFinishBody = (p, fx) => ({ state: "finished", progress: p, ...(fx.endHere ? { end_page: p } : {}) });
 const rdChOf = it => it.pages && it.chapters
   ? Math.min(it.chapters, Math.round((it.progress || 0) / it.pages * it.chapters)) : (it.progress || 0);
 function rdProgLabel(it, kind) {
-  const total = kind === "book" ? it.pages : it.chapters;
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
   if (it.mode === "pct" && total)
     return `${Math.min(100, Math.round(100 * (it.progress || 0) / total))}%`;
   if (kind === "book" && it.mode === "chapters" && it.chapters)
@@ -2551,7 +2557,7 @@ function rdPaceLine(it, kind) {
 /* "Reading now" card — same construction as the home page's Up Next bcards:
    poster-filling art, scrim, info + progress bar overlaid inside the artwork */
 function rdBigCard(it, kind) {
-  const total = kind === "book" ? it.pages : it.chapters;
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
   const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
   const plusable = kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages);
   return `<div class="bcard rdcard" data-id="${it.id}" data-kind="${kind}">
@@ -2570,7 +2576,7 @@ function rdBigCard(it, kind) {
   </div>`;
 }
 function rdCard(it, kind, section, opts = {}) {
-  const total = kind === "book" ? it.pages : it.chapters;
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
   const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
   const sub = kind === "book" ? esc(it.author || "") :
     `<span class="o-chip">${esc(it.origin || "manga")}</span>${it.status ? " " + esc(it.status) : ""}`;
@@ -2626,7 +2632,7 @@ function renderRDetail(d) {
   const { kind, item: it } = d;
   navHere(it.title);
   const st = d.state || {};
-  const total = kind === "book" ? it.pages : it.chapters;
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
   const unit = kind === "book" ? "pages" : "chapters";
   const rerun = () => (kind === "book"
     ? (d.tracked ? routes.book(it.id) : routes.bookhc(it.hc_id))
@@ -2658,7 +2664,7 @@ function renderRDetail(d) {
           ${series ? `<a class="rdt-ser" href="${browseHref("series", series)}">${SERIES_ICO}
             <span>${esc(series)}</span>${it.series_pos ? `<i>#${it.series_pos}</i>` : ""}</a>` : ""}
           <div class="rdt-chips">
-            ${total ? `<span class="chip">${total} ${unit}</span>` : ""}
+            ${total ? `<span class="chip">${kind === "book" ? it.pages || total : total} ${unit}</span>` : ""}
             ${it.volumes ? `<span class="chip">${it.volumes} vols</span>` : ""}
             ${it.community_rating ? `<span class="chip star">${I.star} ${num(it.community_rating)}</span>` : ""}
             ${it.score ? `<span class="chip star">${I.star} ${it.score}</span>` : ""}
@@ -2686,7 +2692,10 @@ function renderRDetail(d) {
         <div class="rdt-blabel"><b id="rdbig"></b><span class="rdt-upd">${I.edit} Update</span></div>
       </button>
       ${modes.length > 1 ? `<div class="tabs unitpick rdt-mode">${modes.map(([m, l]) =>
-        `<button data-m="${m}" class="${mode === m ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}`;
+        `<button data-m="${m}" class="${mode === m ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
+      ${kind === "book" && it.pages ? `<button class="rdt-end${it.story_end ? " set" : ""}" id="rdend">${it.story_end
+        ? `<span>Story ends on <b>p. ${it.story_end}</b></span><i>of ${it.pages} · ${it.story_end_by === "folio" ? "found by Folio" : "set by you"}</i>`
+        : `<span>Where does the story end?</span><i>skip the notes and index</i>`}${I.edit}</button>` : ""}`;
       })() : ""}
       <div class="rd-sesrow">${live
         ? `<span class="rd-livechip"><span class="rd-pulse"></span>reading for <b class="rd-el" data-t="${live.started_at}"></b></span>
@@ -2801,12 +2810,20 @@ function renderRDetail(d) {
         if (fx.finished) {
           st.state = "finished"; st.progress = p;
           if (!st.finished_at) st.finished_at = nowStamp();
-          post({ state: "finished", progress: p }); d.state = st; renderRDetail(d);
+          if (fx.endHere) Object.assign(it, { story_end: p, story_end_by: "you" });
+          post(rdFinishBody(p, fx)); d.state = st; renderRDetail(d);
           toast("Finished — nice one");
         } else setProg(p);
       },
     });
     if ($("#rdbar")) $("#rdbar").onclick = openScrub;
+    if ($("#rdend")) $("#rdend").onclick = () => storyEndSheet(it, r => {
+      Object.assign(it, { story_end: r.story_end, story_end_by: r.story_end_by });
+      if (st.state === "finished") st.progress = bkEnd(it);
+      patchShelf(kind, it.id, sh => sh && Object.assign(sh, { story_end: r.story_end, story_end_by: r.story_end_by,
+        ...(st.state === "finished" ? { progress: st.progress } : {}) }));
+      delete CACHE["/reading/stats"]; renderRDetail(d);
+    });
     $$(".rdt-chmore", view).forEach(b => b.onclick = () => { it._allch = true; renderRDetail(d); });
     $$(".rdt-ch", view).forEach(row => row.onclick = () => {
       const n = +row.dataset.n;
@@ -2966,6 +2983,9 @@ function rsRibbon(d) {
   // shapes in a stretched SVG (so it spans any width); words and the marker in HTML,
   // positioned by percent, so the type never stretches with it
   const pages = d.book.pages, cur = d.state && d.state.fraction;
+  // the ribbon is the whole printed book; state.fraction runs to where the story ends,
+  // so the marker sits at fraction × that end, and the back matter after it is shaded
+  const endF = d.book.story_end && pages ? d.book.story_end / pages : 1;
   const bars = d.sessions.slice().reverse().map(s => {
     const [a, b] = rsSpan(s, pages);
     if (a == null || b == null || b <= a) return "";
@@ -2975,11 +2995,14 @@ function rsRibbon(d) {
       <title>${esc(fmtDate(s.started_at))} · ${esc(s.source_label)}${s.checkpoint ? "" : ` · ${rsDur(s.minutes)}`} · ${Math.round(a * 100)}–${Math.round(b * 100)}%</title></rect>`;
   }).join("");
   const ticks = [25, 50, 75].map(p => `<line x1="${p * 10}" x2="${p * 10}" y1="0" y2="40" class="bk-tick"/>`).join("");
-  const here = cur != null && cur < 1 ? cur * 100 : null;
+  const here = cur != null && cur < 1 ? cur * endF * 100 : null;
+  const back = endF < 1 ? `<rect x="${(endF * 1000).toFixed(1)}" y="4" width="${((1 - endF) * 1000).toFixed(1)}" height="32"
+      class="bk-back"><title>Back matter — after the story ends on p. ${d.book.story_end}</title></rect>` : "";
   return `<div class="bk-ribbon" role="img" aria-label="Where in the book each sitting happened${cur != null ? `; you are ${Math.round(cur * 100)}% through` : ""}">
-    <svg viewBox="0 0 1000 40" preserveAspectRatio="none"><rect x="0" y="4" width="1000" height="32" fill="var(--panel-2)"/>${ticks}${bars}</svg>
+    <svg viewBox="0 0 1000 40" preserveAspectRatio="none"><rect x="0" y="4" width="1000" height="32" fill="var(--panel-2)"/>${back}${ticks}${bars}</svg>
     ${here != null ? `<span class="bk-here" style="left:${here.toFixed(2)}%"></span>` : ""}
-    <div class="bk-scale"><span style="left:0">start</span>${[25, 50, 75].map(p => `<span style="left:${p}%">${p}%</span>`).join("")}<span style="left:100%">end</span>
+    <div class="bk-scale"><span style="left:0">start</span>${[25, 50, 75].map(p => `<span style="left:${p}%">${p}%</span>`).join("")}${endF < 1
+        ? `<span style="left:${(endF * 100).toFixed(2)}%" class="bk-send">story ends</span>` : `<span style="left:100%">end</span>`}
       ${here != null ? `<b style="left:${here.toFixed(2)}%" class="${here < 12 ? "l" : here > 88 ? "r" : ""}">you’re here</b>` : ""}</div></div>`;
 }
 
@@ -3073,7 +3096,8 @@ function renderBookStats(d) {
   navHere(`${b.title} · stats`);
   const pct = st.fraction != null ? Math.round(st.fraction * 100) : null;
   const where = st.state === "finished" ? `Finished ${fmtDate((st.finished_at || "").slice(0, 10))}`
-    : pct != null ? `${pct}% read${b.pages ? ` · page ${st.progress} of ${b.pages}` : ""}` : "";
+    : pct != null ? `${pct}% read${b.pages ? ` · page ${st.progress} ${b.story_end
+      ? `· story ends on ${b.story_end}` : `of ${b.pages}`}` : ""}` : "";
   const fdate = F ? new Date(F.date + "T00:00") : null;
   const headline = st.state === "finished" ? `<div class="bk-mq done"><span class="bk-mq-k">Finished</span>
       <span class="bk-mq-d">${new Date((st.finished_at || "").slice(0, 10) + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
@@ -3138,7 +3162,7 @@ function renderBookStats(d) {
   $$(".bk-tl", view).forEach(row => row.onclick = () => {
     const s = d.sessions.find(x => x.id === +row.dataset.sid);
     if (s) rdSessionSheet({ ...s, date: s.started_at }, { unit: "pages", mode: st.mode || "pages",
-      total: b.pages, chapters: b.chapters, pages: b.pages }, rerun);
+      total: bkEnd(b), chapters: b.chapters, pages: b.pages }, rerun);
   });
   rdTickTimers();
 }
@@ -3292,6 +3316,11 @@ function rdTickTimers() {
    session — the session's own numbers (elapsed, gained, pace) right above Save. */
 function rdScrubber(o) {
   const kind = o.kind, total = o.total || 0;
+  // the story can end before the last printed page; `total` is already that end
+  const endKnown = kind === "book" && o.pages && total && total < o.pages;
+  // "Finished it" on a page you dragged to, short of the end: finished right there,
+  // and the rest is back matter (saved as the book's story end)
+  let moved = false, endHere = false;
   const mode = o.mode || (kind === "manga" ? "chapters" : "pages");
   const chAvail = kind === "book" && o.chapters && o.pages;
   const unit = kind === "book" ? "pages" : "chapters";
@@ -3305,13 +3334,17 @@ function rdScrubber(o) {
   const bigUnit = () => mode === "pct" && total ? "read" : inChapters ? "chapter" : "page";
   const sub = p => {
     if (!total) return unit;
-    if (mode === "pct") return `${p} of ${total} ${unit}`;
+    if (endHere) return `finished on p ${p} · the rest is back matter`;
+    if (mode === "pct") return `${p} of ${total} ${unit}${endKnown ? " of story" : ""}`;
     if (kind === "book" && inChapters) {
       const t = (o.toc || [])[chOf(p) - 1];
       return `${t ? String(t).slice(0, 40) + " · " : ""}p ${p} · ${pctOf(p)}%`;
     }
-    return `of ${total} ${unit} · ${pctOf(p)}%`;
+    return endKnown ? `${pctOf(p)}% · story ends on p ${total}` : `of ${total} ${unit} · ${pctOf(p)}%`;
   };
+  // close to the last page of a book that doesn't know where its story ends: the
+  // story may well be over, so make finishing the obvious tap
+  const nearEnd = p => kind === "book" && !endKnown && total && p < total && p >= total * 0.85;
   const chipDefs = kind === "manga" ? [["+1 ch", p => p + 1], ["+5 ch", p => p + 5]]
     : (mode === "chapters" && chAvail) ? [["+1 ch", p => chToPos(chOf(p) + 1)]]
     : (mode === "pct" && total) ? [["+1%", p => p + Math.max(1, Math.round(total / 100))],
@@ -3354,13 +3387,15 @@ function rdScrubber(o) {
     if (total) {
       $("#scrubfill", s.el).style.width = pctOf(pos) + "%";
       $("#scrubthumb", s.el).style.left = pctOf(pos) + "%";
-      $("#scrubdone", s.el).classList.toggle("on", pos >= total);
+      $("#scrubdone", s.el).classList.toggle("on", pos >= total || endHere);
+      $("#scrubdone", s.el).classList.toggle("near", !endHere && nearEnd(pos));
     }
     const dl = $("#scrubdelta", s.el); if (dl) dl.textContent = delta();
   };
   let lastShown = big(pos), lastHap = 0;
   const setPos = (p, hap = true) => {
     pos = Math.max(0, Math.min(total || 1e9, Math.round(p || 0)));
+    moved = true; endHere = false;
     if (kind === "book" && mode === "chapters" && chAvail) pos = chToPos(chOf(pos));
     const shown = big(pos);
     if (hap && shown !== lastShown && Date.now() - lastHap > 40) { hapticTick(); lastHap = Date.now(); }
@@ -3405,10 +3440,16 @@ function rdScrubber(o) {
   $$(".scrub-chips [data-c]", s.el).forEach(b => b.onclick = () => {
     setPos(chipDefs[+b.dataset.c][1](pos)); sparks(b);
   });
-  if ($("#scrubdone", s.el)) $("#scrubdone", s.el).onclick = e => { setPos(total); sparks(e.currentTarget); };
+  if ($("#scrubdone", s.el)) $("#scrubdone", s.el).onclick = e => {
+    if (kind === "book" && moved && pos > 0 && pos < total && pos >= total * 0.5) {
+      endHere = !endHere; paint();
+    } else setPos(total);
+    if (pos >= total || endHere) sparks(e.currentTarget);
+  };
   $("#scrubsave", s.el).onclick = () => {
     s.close();
-    o.onSave(pos, { finished: !!(total && pos >= total && o.state !== "finished") });
+    o.onSave(pos, { finished: !!(total && (pos >= total || endHere) && o.state !== "finished"),
+                    endHere: endHere && o.state !== "finished" });
   };
   if ($("#scrubdiscard", s.el)) $("#scrubdiscard", s.el).onclick = () => { s.close(); o.onDiscard && o.onDiscard(); };
   rdTickTimers();
@@ -3417,7 +3458,7 @@ function rdEndSession(ses, refresh) {
   const isBook = ses.kind === "book";
   rdScrubber({
     kind: ses.kind, title: ses.title, cover: ses.cover,
-    total: isBook ? ses.pages : ses.chapters,
+    total: isBook ? bkEnd(ses) : ses.chapters,
     pages: ses.pages, chapters: isBook ? ses.book_chapters : ses.chapters,
     toc: ses.toc, mode: ses.mode, state: ses.item_state,
     cur: Math.max(ses.cur ?? 0, ses.start_pos || 0),
@@ -3426,7 +3467,7 @@ function rdEndSession(ses, refresh) {
       const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { pos } }).then(() => true, () => false);
       if (!ok) { refresh(); return; }             // api() already said why; don't claim success
       if (fx.finished)
-        await api(`/${ses.kind}/${ses.item_id}/state`, { body: { state: "finished", progress: pos } }).catch(() => {});
+        await api(`/${ses.kind}/${ses.item_id}/state`, { body: rdFinishBody(pos, fx) }).catch(() => {});
       const dp = pos - (ses.start_pos || 0);
       toast(`Nice session — ${rdElapsed(ses.started_at)}${dp > 0 ? ` · ${dp} ${rdUnit(ses, dp)}` : ""}${fx.finished ? " · finished!" : ""}`);
       delete CACHE["/reading"]; delete CACHE["/reading/stats"]; refresh();
@@ -3818,12 +3859,12 @@ function renderReading(d, tab, animate = true) {
       e.preventDefault();
       if ((!b && e.target.closest(".pbar")) || (b && b.dataset.a === "log")) {   // bar or ✎ = update progress here
         rdScrubber({ kind, title: it.title, cover: it.cover,
-          total: kind === "book" ? it.pages : it.chapters,
+          total: kind === "book" ? bkEnd(it) : it.chapters,
           pages: it.pages, chapters: it.chapters, mode: it.mode,
           cur: it.progress || 0, state: it.state, session: null,
           onSave: (p, fx) => {
             delete CACHE["/reading/stats"];
-            const body = fx.finished ? { state: "finished", progress: p } : { progress: p };
+            const body = fx.finished ? rdFinishBody(p, fx) : { progress: p };
             api(`/${kind}/${it.id}/state`, { body }).catch(() => hard());
             it.progress = p;
             if (fx.finished) { it.state = "finished";
@@ -3834,7 +3875,7 @@ function renderReading(d, tab, animate = true) {
       }
       if (!b) { location.hash = kind === "book" ? `#/book/${it.id}` : `#/manga/${it.id}`; return; }
       const a = b.dataset.a;
-      const total = kind === "book" ? it.pages : it.chapters;
+      const total = kind === "book" ? bkEnd(it) : it.chapters;
       if (a === "none") {                        // remove: instant, with the way back
         const snap = { state: it.state, progress: it.progress, rating: it.rating, mode: it.mode,
           started_at: it.started_at, finished_at: it.finished_at };
@@ -3975,6 +4016,36 @@ function goalCard(g, rv = "") {
       <b>${esc(head)}</b><i>${esc(sub)}</i>
       <span class="rg-meta">${g.done} of ${g.target} books</span></div>
     <button class="iconbtn rg-edit" id="rdgoal" aria-label="Edit reading goal">${I.edit}</button></div>`;
+}
+// where a book's story ends, before the acknowledgments / notes / index. Folio finds it in
+// the epub on its own; this is for paper books, or when Folio got it wrong.
+function storyEndSheet(it, onSaved) {
+  const cur = it.story_end || "";
+  const s = sheet(`<div class="sh-t">Where the story ends</div>
+    <p class="hint" style="margin:0 0 12px">The last page of the story itself, before the acknowledgments,
+      notes, index or a preview of the next book. Progress, finish forecasts and pages read
+      count to here, not to page ${it.pages}.</p>
+    <label class="rg-in"><span>Last page of the story</span>
+      <input type="number" id="sepg" min="1" max="${it.pages}" inputmode="numeric" value="${cur}" placeholder="e.g. ${Math.round(it.pages * .94)}"></label>
+    <button class="btn pri" id="sesave">${I.check} Save</button>
+    ${it.story_end_by === "you" ? `<button class="btn ghost" id="seclear">Forget it — ${
+      "use Folio’s, or the last page"}</button>` : ""}`, { cls: "rg-sheet" });
+  const inp = $("#sepg", s.el);
+  setTimeout(() => inp.focus(), 260);
+  const save = async end_page => {
+    const r = await api(`/book/${it.id}/end`, { body: { end_page } }).catch(() => null);
+    if (!r) return;
+    s.close();
+    toast(r.story_end ? `Story ends on p. ${r.story_end}` : "Counting to the last page");
+    onSaved && onSaved(r);
+  };
+  $("#sesave", s.el).onclick = () => {
+    const n = parseInt(inp.value, 10);
+    if (!(n >= 1 && n <= it.pages)) { toast(`Pick a page between 1 and ${it.pages}`); inp.focus(); return; }
+    save(n);
+  };
+  inp.onkeydown = e => { if (e.key === "Enter") $("#sesave", s.el).click(); };
+  if ($("#seclear", s.el)) $("#seclear", s.el).onclick = () => save(null);
 }
 // set / change / clear the goal — shared by the stats screen and Settings
 function goalSheet(g, onSaved) {
