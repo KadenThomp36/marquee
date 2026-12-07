@@ -30,10 +30,18 @@ struct ReadingDetailScreen: View {
     @State private var progressTarget: ReadingProgressTarget?
     @State private var confirmingFinish = false
     @State private var confirmingRemove = false
+    @State private var editingStoryEnd = false
 
     private var item: ReadingDetailItem? { detail?.item }
     private var state: ReadingStateRow? { detail?.state }
-    private var total: Int? { kind == .book ? item?.pages : item?.chapters }
+    /// The finish line: a book's story end (short of the printed pages when there's back
+    /// matter), a manga's chapters.
+    private var total: Int? { kind == .book ? item?.bookEnd : item?.chapters }
+    /// The book's story ends before its last printed page.
+    private var endKnown: Bool {
+        guard kind == .book, let end = item?.storyEnd, let pages = item?.pages else { return false }
+        return end < pages
+    }
     private var mode: ProgressMode {
         ProgressMode(rawValue: state?.mode ?? "") ?? (kind == .manga ? .chapters : .pages)
     }
@@ -77,6 +85,12 @@ struct ReadingDetailScreen: View {
         .sheet(item: $progressTarget) { target in
             ReadingProgressSheet(target: target) { _ in await load() }
         }
+        .sheet(isPresented: $editingStoryEnd) {
+            if let id = item?.id, let pages = item?.pages {
+                StoryEndSheet(bookID: id, pages: pages, storyEnd: item?.storyEnd,
+                              storyEndBy: item?.storyEndBy) { _ in await load() }
+            }
+        }
         .confirmationDialog("Mark \(item?.displayTitle ?? "this") finished?",
                             isPresented: $confirmingFinish, titleVisibility: .visible) {
             Button("Mark finished") { Task { await setState(.finished) } }
@@ -100,7 +114,7 @@ struct ReadingDetailScreen: View {
         var target = ReadingProgressTarget(kind: kind, itemID: id, title: item.displayTitle,
                                            progress: state?.progress ?? 0, pages: item.pages,
                                            chapters: item.chapters, rawMode: state?.mode,
-                                           live: live)
+                                           live: live, storyEnd: item.storyEnd)
         if kind == .book, let toc = item.toc, !toc.isEmpty {
             target.chapterTitles = Dictionary(uniqueKeysWithValues:
                 toc.enumerated().map { ($0.offset + 1, $0.element) })
@@ -131,7 +145,10 @@ struct ReadingDetailScreen: View {
                         SeriesChip(series: series, position: SeriesPosition.label(item.seriesPos))
                     }
                     ChipRow {
-                        if let total { MetaChip(text: "\(total) \(kind.unit)") }
+                        // the book's length, not where its story ends
+                        if let length = kind == .book ? (item.pages ?? total) : total {
+                            MetaChip(text: "\(length) \(kind.unit)")
+                        }
                         if let volumes = item.volumes { MetaChip(text: "\(volumes) vols") }
                         if let rating = item.communityRating ?? item.score {
                             MetaChip(text: String(format: "%.1f", rating),
@@ -311,6 +328,11 @@ struct ReadingDetailScreen: View {
             Text(progressHint)
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
+            if kind == .book, let pages = item?.pages, pages > 0 {
+                StoryEndRow(pages: pages, storyEnd: item?.storyEnd, storyEndBy: item?.storyEndBy) {
+                    editingStoryEnd = true
+                }
+            }
         }
     }
 
@@ -358,7 +380,9 @@ struct ReadingDetailScreen: View {
         case .pct: return "\(state?.progress ?? 0)/\(total) \(kind.unit)"
         case .chapters where kind == .book:
             return "of \(item?.chapters ?? 0) chapters · \(Int(fraction * 100))%"
-        default: return "of \(total) \(kind.unit) · \(Int(fraction * 100))%"
+        default:
+            if endKnown { return "\(Int(fraction * 100))% · story ends on p. \(total)" }
+            return "of \(total) \(kind.unit) · \(Int(fraction * 100))%"
         }
     }
 

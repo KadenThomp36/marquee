@@ -145,6 +145,11 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     // books
     public var author: String?
     public var pages: Int?
+    /// The page the story ends on, when that's before the last printed page: Folio found
+    /// the back matter in the epub, or you said where it ends. Older servers send none.
+    public var storyEnd: Int?
+    /// "folio" or "you".
+    public var storyEndBy: String?
     public var olid: String?
     public var hcID: Int?
     public var communityRating: Double?
@@ -204,8 +209,11 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
         return min(total(for: kind) ?? .max, (progress ?? 0) + 1)
     }
 
+    /// The finish line: a book's story end (short of the printed count when there's
+    /// back matter), else its pages; a manga's chapters. Percent, forecasts and
+    /// "finished" all measure to it. Chapter maths still uses the printed `pages`.
     public func total(for kind: ReadingKind) -> Int? {
-        kind == .book ? pages : chapters
+        kind == .book ? storyEndPage(pages: pages, storyEnd: storyEnd) : chapters
     }
 
     public func fraction(for kind: ReadingKind) -> Double {
@@ -240,6 +248,8 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, cover, year, state, progress, mode, author, pages, olid
         case chapters, volumes, status, origin, genres, series, kind, pace
+        case storyEnd = "story_end"
+        case storyEndBy = "story_end_by"
         case ratingValue = "rating"
         case startedAt = "started_at"
         case finishedAt = "finished_at"
@@ -279,6 +289,9 @@ public struct ReadingDetailItem: Codable, Sendable, Equatable {
     public var year: FlexInt?
     public var author: String?
     public var pages: Int?
+    /// Where the story ends, before the back matter (see `ReadingItem.storyEnd`).
+    public var storyEnd: Int?
+    public var storyEndBy: String?
     public var chapters: Int?
     public var volumes: Int?
     public var status: String?
@@ -304,10 +317,14 @@ public struct ReadingDetailItem: Codable, Sendable, Equatable {
         (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }
+    /// A book's finish line: the story end, else the printed pages.
+    public var bookEnd: Int? { storyEndPage(pages: pages, storyEnd: storyEnd) }
 
     enum CodingKeys: String, CodingKey {
         case id, title, cover, year, author, pages, chapters, volumes, status, origin
         case series, score, desc, genres, subjects, toc, chlist, slug
+        case storyEnd = "story_end"
+        case storyEndBy = "story_end_by"
         case seriesPos = "series_pos"
         case communityRating = "community_rating"
         case hcID = "hc_id"
@@ -419,15 +436,17 @@ public struct ActiveSession: Codable, Sendable, Identifiable, Hashable {
     public var title: String?
     public var cover: String?
     public var pages: Int?
+    public var storyEnd: Int?
     public var chapters: Int?
     public var bookChapters: Int?
     public var mode: String?
 
     public var readingKind: ReadingKind { ReadingKind(rawValue: kind) ?? .book }
-    public var total: Int? { readingKind == .book ? pages : chapters }
+    public var total: Int? { readingKind == .book ? storyEndPage(pages: pages, storyEnd: storyEnd) : chapters }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, cover, pages, chapters, mode
+        case storyEnd = "story_end"
         case itemID = "item_id"
         case startedAt = "started_at"
         case startPos = "start_pos"
@@ -493,6 +512,9 @@ public struct ReadingStateRequest: Codable, Sendable, Equatable {
     public var startedAt: String?
     public var finishedAt: String?
     public var mode: String?
+    /// Books: "finished it, right here" — the page the story ended on, so the rest is
+    /// back matter. Sent only with a finish short of the last page.
+    public var endPage: Int?
 
     public init(state: ReadingState? = nil, progress: Int? = nil, rating: Int? = nil,
                 startedAt: String? = nil, finishedAt: String? = nil, mode: ProgressMode? = nil) {
@@ -526,6 +548,7 @@ public struct ReadingStateRequest: Codable, Sendable, Equatable {
         case state, progress, rating, mode
         case startedAt = "started_at"
         case finishedAt = "finished_at"
+        case endPage = "end_page"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -540,6 +563,37 @@ public struct ReadingStateRequest: Codable, Sendable, Equatable {
         try container.encodeIfPresent(startedAt, forKey: .startedAt)
         try container.encodeIfPresent(finishedAt, forKey: .finishedAt)
         try container.encodeIfPresent(mode, forKey: .mode)
+        try container.encodeIfPresent(endPage, forKey: .endPage)
+    }
+}
+
+/// A book's finish line: where the story ends when that's known and inside the book,
+/// else the last printed page. Everything "how far through" measures to it.
+public func storyEndPage(pages: Int?, storyEnd: Int?) -> Int? {
+    if let storyEnd, storyEnd > 0, pages.map({ storyEnd <= $0 }) ?? true { return storyEnd }
+    return pages
+}
+
+/// `POST /api/book/{id}/end` — say where the story ends (`nil` goes back to Folio's
+/// reading, or the last page). Always sends the key, so `null` clears.
+public struct StoryEndRequest: Codable, Sendable, Equatable {
+    public var endPage: Int?
+    public init(endPage: Int?) { self.endPage = endPage }
+    enum CodingKeys: String, CodingKey { case endPage = "end_page" }
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(endPage, forKey: .endPage)
+    }
+}
+
+public struct StoryEndResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var storyEnd: Int?
+    public var storyEndBy: String?
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case storyEnd = "story_end"
+        case storyEndBy = "story_end_by"
     }
 }
 

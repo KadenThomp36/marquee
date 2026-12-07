@@ -176,8 +176,24 @@ public struct BookStats: Codable, Sendable, Equatable {
         public var cover: String?
         public var pages: Int?
         public var chapters: Int?
+        /// Where the story ends, before the back matter; `state.fraction` runs to it.
+        public var storyEnd: Int?
+        public var storyEndBy: String?
 
         public var displayTitle: String { title ?? "Untitled" }
+        /// The finish line: the story end, else the printed pages.
+        public var bookEnd: Int? { storyEndPage(pages: pages, storyEnd: storyEnd) }
+        /// Where the story ends as a fraction of the printed book (1 = the last page).
+        public var storyEndFraction: Double {
+            guard let storyEnd, let pages, pages > 0, storyEnd < pages else { return 1 }
+            return Double(storyEnd) / Double(pages)
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, author, cover, pages, chapters
+            case storyEnd = "story_end"
+            case storyEndBy = "story_end_by"
+        }
     }
 
     public struct State: Codable, Sendable, Equatable {

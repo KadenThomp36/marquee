@@ -182,7 +182,9 @@ struct EndReadingSessionIntent: AppIntent {
         guard let pages = live.pages, pages > 0 else { return value }
         switch mode {
         case .pct:
-            return min(pages, Int((Double(min(value, 100)) / 100 * Double(pages)).rounded()))
+            // percent of the story, like everywhere else — not of the back matter too
+            let end = live.total ?? pages
+            return min(end, Int((Double(min(value, 100)) / 100 * Double(end)).rounded()))
         case .chapters:
             guard let chapters = live.bookChapters, chapters > 0 else { return min(pages, value) }
             return min(pages, Int((Double(min(value, chapters)) / Double(chapters) * Double(pages)).rounded()))

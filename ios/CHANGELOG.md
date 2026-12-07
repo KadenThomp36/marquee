@@ -1,5 +1,24 @@
 # iOS changelog
 
+## Unreleased — where the story ends
+
+Needs web build `20261207a` (`story_end` / `story_end_by` on books, `end_page` on the
+state endpoint, `POST /api/book/{id}/end`). An older server sends none of it, and
+books measure to their last page as before.
+
+- **Finish line.** A book's progress, percent, "days left" and finishing now run to
+  where its story ends rather than its last printed page: Folio finds the back matter
+  in the epub, or you set the page. The page-count chip still shows the whole book.
+- **Finished here.** In the progress sheet, move to a page past halfway and a
+  "Finished — the story ended here" button finishes the book on that page and saves
+  it as the story's end, so the acknowledgments and index don't count as pages read.
+  Close to the end of a book with no known end, it's highlighted.
+- **Book page.** A line under the progress control says where the story ends and who
+  found it ("found by Folio" / "set by you"); tap it to type the page, or forget yours.
+- **Book stats.** The ribbon shades the back matter and puts "you're here" in the right
+  place; "page X · story ends on Y".
+- Shortcuts: "I'm 60% through" means 60% of the story.
+
 ## Unreleased — games, redesigned
 
 Works with the current server: every new field is decoded optionally, so an older

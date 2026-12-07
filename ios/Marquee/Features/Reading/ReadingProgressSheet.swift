@@ -13,6 +13,8 @@ struct ReadingProgressTarget: Identifiable, Equatable {
     /// The stored position: pages for a book, chapters for manga.
     let progress: Int
     let pages: Int?
+    /// Where a book's story ends, before the back matter, when that's known.
+    var storyEnd: Int?
     /// A manga's chapter count, or a book's table-of-contents length.
     let chapters: Int?
     let rawMode: String?
@@ -24,12 +26,13 @@ struct ReadingProgressTarget: Identifiable, Equatable {
     var id: String { "\(kind.rawValue):\(itemID):\(live?.id ?? 0)" }
 
     init(kind: ReadingKind, itemID: Int, title: String, progress: Int, pages: Int?,
-         chapters: Int?, rawMode: String?, live: ActiveSession?) {
+         chapters: Int?, rawMode: String?, live: ActiveSession?, storyEnd: Int? = nil) {
         self.kind = kind
         self.itemID = itemID
         self.title = title
         self.progress = progress
         self.pages = pages
+        self.storyEnd = storyEnd
         self.chapters = chapters
         self.rawMode = rawMode
         self.live = live
@@ -39,7 +42,7 @@ struct ReadingProgressTarget: Identifiable, Equatable {
     init(item: ReadingItem, kind: ReadingKind, live: ActiveSession? = nil) {
         self.init(kind: kind, itemID: item.id, title: item.displayTitle,
                   progress: item.progress ?? 0, pages: item.pages, chapters: item.chapters,
-                  rawMode: item.mode, live: live)
+                  rawMode: item.mode, live: live, storyEnd: item.storyEnd)
     }
 
     /// From a running session, when the shelf copy of the title isn't to hand.
@@ -49,15 +52,16 @@ struct ReadingProgressTarget: Identifiable, Equatable {
                   progress: progress ?? session.startPos ?? 0,
                   pages: session.pages,
                   chapters: session.readingKind == .book ? session.bookChapters : session.chapters,
-                  rawMode: session.mode, live: session)
+                  rawMode: session.mode, live: session, storyEnd: session.storyEnd)
     }
 
     // MARK: - Units
 
-    /// The stored total — pages for a book, chapters for manga. Nil when unknown
-    /// (an ongoing series with no count yet).
+    /// The stored total — for a book, the page its story ends on (short of the printed
+    /// count when there's back matter); chapters for manga. Nil when unknown (an ongoing
+    /// series with no count yet). Chapter conversions still use the printed `pages`.
     var canonicalTotal: Int? {
-        let total = kind == .book ? pages : chapters
+        let total = kind == .book ? storyEndPage(pages: pages, storyEnd: storyEnd) : chapters
         guard let total, total > 0 else { return nil }
         return total
     }
@@ -111,6 +115,12 @@ struct ReadingProgressTarget: Identifiable, Equatable {
         default:
             return shown
         }
+    }
+
+    /// The story ends before the last printed page.
+    var endKnown: Bool {
+        guard kind == .book, let storyEnd, let pages else { return false }
+        return storyEnd < pages
     }
 
     func unitName(_ count: Int) -> String {
@@ -168,6 +178,19 @@ struct ReadingProgressSheet: View {
     private var reachedEnd: Bool {
         guard let upper, target.canonicalTotal != nil else { return false }
         return position >= upper
+    }
+    /// "Finished it, right here": a book you moved to a page past halfway but short of
+    /// the end. Finishing there says the rest is back matter (saved as its story end).
+    private var canFinishHere: Bool {
+        guard target.kind == .book, !reachedEnd, let upper, upper > 0, target.canonicalTotal != nil
+        else { return false }
+        return position != target.display(target.progress) && position * 2 >= upper
+    }
+    /// Close to the last page of a book that doesn't know where its story ends: the
+    /// story may well be over already.
+    private var nearEnd: Bool {
+        guard target.kind == .book, !target.endKnown, !reachedEnd, let upper, upper > 0 else { return false }
+        return Double(position) >= Double(upper) * 0.85
     }
 
     var body: some View {
@@ -288,6 +311,7 @@ struct ReadingProgressSheet: View {
             if target.kind == .book { return "of \(upper) chapters · p. \(target.stored(position))" }
             return "of \(upper) chapters"
         case .pages:
+            if target.endKnown, let upper { return "story ends on p. \(upper)" }
             return upper.map { "of \($0) pages" } ?? "pages"
         }
     }
@@ -401,6 +425,24 @@ struct ReadingProgressSheet: View {
                 }
                 .buttonStyle(.mqChip(on: true))
                 .disabled(busy)
+                .frame(maxWidth: .infinity)
+            } else if canFinishHere {
+                VStack(spacing: 4) {
+                    Button {
+                        Task { await finish(here: true) }
+                    } label: {
+                        Label("Finished — the story ended here", systemImage: "checkmark.seal")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.mqChip(on: nearEnd))
+                    .disabled(busy)
+                    .accessibilityHint("Marks the book finished on this page; the pages after it count as back matter")
+                    if nearEnd {
+                        Text("The rest is often acknowledgments, notes and an index.")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqInkMuted)
+                    }
+                }
                 .frame(maxWidth: .infinity)
             }
 
@@ -525,8 +567,11 @@ struct ReadingProgressSheet: View {
         dismiss()
     }
 
-    private func finish() async {
-        guard let client = appSession.client, let total = target.canonicalTotal else { return }
+    /// Finish at the end — or, `here`, at the page you moved to, which also tells the
+    /// server the story ends there (the pages after it are back matter).
+    private func finish(here: Bool = false) async {
+        guard let client = appSession.client, let end = target.canonicalTotal else { return }
+        let total = here ? storedPosition : end
         busy = true
         defer { busy = false }
         failure = nil
@@ -542,9 +587,9 @@ struct ReadingProgressSheet: View {
             }
         }
         do {
-            try await client.post("\(path)/state",
-                                  body: ReadingStateRequest(state: .finished, progress: total),
-                                  as: Empty.self)
+            var request = ReadingStateRequest(state: .finished, progress: total)
+            if here { request.endPage = total }
+            try await client.post("\(path)/state", body: request, as: Empty.self)
         } catch {
             OfflineStore.shared.enqueue(PendingWrite(
                 .readingProgress(kind: target.kind.path, itemID: target.itemID, progress: total)))

@@ -52,7 +52,7 @@ struct BookStatsScreen: View {
         .sheet(item: $editing) { sitting in
             SessionEditorSheet(entry: sitting.logEntry, kind: .book,
                                mode: ProgressMode(rawValue: stats?.state?.mode ?? "") ?? .pages,
-                               total: stats?.book.pages, chapters: stats?.book.chapters,
+                               total: stats?.book.bookEnd, chapters: stats?.book.chapters,
                                pages: stats?.book.pages) {
                 await load()
             }
@@ -111,6 +111,9 @@ struct BookStatsScreen: View {
         guard let fraction = state.fraction else { return nil }
         let pct = Int((fraction * 100).rounded())
         if let pages = stats.book.pages {
+            if let end = stats.book.storyEnd, end < pages {
+                return "\(pct)% read · page \(state.progress ?? 0) · story ends on \(end)"
+            }
             return "\(pct)% read · page \(state.progress ?? 0) of \(pages)"
         }
         return "\(pct)% read"
@@ -447,9 +450,12 @@ private struct Bulbs: View {
 private struct BookRibbon: View {
     let stats: BookStats
 
+    /// The strip is the whole printed book; the server's fraction runs to where the
+    /// story ends, so the marker sits at fraction × that end.
+    private var endFraction: Double { stats.book.storyEndFraction }
     private var here: Double? {
         guard let fraction = stats.state?.fraction, fraction < 1 else { return nil }
-        return fraction
+        return fraction * endFraction
     }
 
     var body: some View {
@@ -458,6 +464,12 @@ private struct BookRibbon: View {
                 let width = proxy.size.width
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 5).fill(Color.mqPanelRaised)
+                    // the back matter: printed pages after the story ends, there but not the book
+                    if endFraction < 1 {
+                        Rectangle().fill(Color.mqGround.opacity(0.55))
+                            .frame(width: (1 - endFraction) * width, height: 32)
+                            .offset(x: endFraction * width)
+                    }
                     ForEach(stats.sessions.reversed()) { sitting in
                         if let span = sitting.span(pages: stats.book.pages) {
                             let barWidth = max(3, (span.end - span.start) * width)
@@ -494,7 +506,14 @@ private struct BookRibbon: View {
                 let width = proxy.size.width
                 ZStack {
                     scaleLabel("start").frame(maxWidth: .infinity, alignment: .leading)
-                    scaleLabel("end").frame(maxWidth: .infinity, alignment: .trailing)
+                    if endFraction < 1 {
+                        if here.map({ abs($0 - endFraction) > 0.12 }) ?? true {
+                            scaleLabel("story ends").foregroundStyle(Color.mqInkSoft)
+                                .position(x: min(endFraction * width, width - 30), y: 7)
+                        }
+                    } else {
+                        scaleLabel("end").frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     ForEach([0.25, 0.5, 0.75], id: \.self) { mark in
                         // the marker's own label wins when they'd overlap
                         if here.map({ abs($0 - mark) > 0.09 }) ?? true {
@@ -528,7 +547,10 @@ private struct BookRibbon: View {
     private var accessibilityText: String {
         let timed = stats.sessions.filter { !$0.checkpoint }.count
         var text = "\(timed) sittings across the book"
-        if let here { text += ". You're \(Int((here * 100).rounded()))% through" }
+        if let fraction = stats.state?.fraction, fraction < 1 {
+            text += ". You're \(Int((fraction * 100).rounded()))% through the story"
+        }
+        if let end = stats.book.storyEnd, endFraction < 1 { text += ", which ends on page \(end)" }
         return text
     }
 }
