@@ -1,6 +1,6 @@
 # Android changelog
 
-## Unreleased — where the story ends
+## 0.4.0 — where the story ends (2026-12-07)
 
 Needs a server on build `20261207a` or newer; older servers just keep the last page as the end.
 
