@@ -115,6 +115,16 @@ class OtherSources(unittest.TestCase):
         self.assertEqual(got[0], "The Bear & The Squirrel")
         self.assertEqual(got[-1], "Karasu To Kuma, Soshite Sakana.")
 
+    def test_relevance_never_overwrites_the_community_score(self):
+        # `score` is AniList's rating, shown as a star on every client; relevance is `rank`
+        main._search_cache.clear()
+        page = {"Page": {"media": [{"id": 9, "title": {"english": "Vagabond"}, "popularity": 90000,
+                                    "averageScore": 89, "coverImage": {}, "startDate": {}}]}}
+        with mock.patch.object(main, "anilist", return_value=page):
+            r = main.manga_search("vagabond", USER)["results"][0]
+        self.assertEqual(r["score"], 8.9)
+        self.assertGreater(r["rank"], 1000)
+
     def test_half_typed_last_word_also_searches_without_it(self):
         asked = []
         main._fanout("hollow kni", lambda v, loud: asked.append((v, loud)) or [1] * 9)

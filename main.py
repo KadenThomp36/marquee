@@ -46,7 +46,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261210a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261210b"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -4142,7 +4142,7 @@ def books_search(q: str, user=Depends(current_user)):
             clusters[key] = d
     ranked = sorted(((_book_score(q, d), d) for d in clusters.values()),
                     key=lambda x: -x[0])[:16]
-    return {"results": [{**_hc_row(d), "score": sc} for sc, d in ranked]}
+    return {"results": [{**_hc_row(d), "rank": sc} for sc, d in ranked]}
 
 
 @app.get("/api/books/browse")
@@ -4347,7 +4347,7 @@ def _pop(n, top):
 
 def _search_score(q, titles, pop, year=None):
     """The single relevance number every search source ranks by (and the web client uses
-    to order the source sections): title match, plus up to ~800 for popularity, plus a
+    to order the source sections, as each row's `rank`): title match, plus up to ~800 for popularity, plus a
     nudge when a typed year agrees. Exact-and-unknown loses to near-and-famous only when
     the gap in fame is large."""
     core, want = _split_year(q)
@@ -4578,7 +4578,7 @@ def manga_search(q: str, user=Depends(current_user)):
                                (m.get("startDate") or {}).get("year")) - (120 if bi else 0)
             scored.append((sc, m))
     scored.sort(key=lambda x: -x[0])
-    return {"results": [{**al_media_row(m), "score": sc} for sc, m in scored[:20]]}
+    return {"results": [{**al_media_row(m), "rank": sc} for sc, m in scored[:20]]}
 
 
 def upsert_manga(con, mid):
@@ -6729,11 +6729,11 @@ def search(q: str, user=Depends(current_user)):
         if r.get("media_type") == "tv":
             out.append({"type": "show", "id": r["id"], "title": r.get("name"),
                         "year": (r.get("first_air_date") or "")[:4], "poster": img(r.get("poster_path")),
-                        "followed": r["id"] in followed, "score": round(sc, 1)})
+                        "followed": r["id"] in followed, "rank": round(sc, 1)})
         else:
             out.append({"type": "movie", "id": r["id"], "title": r.get("title"),
                         "year": (r.get("release_date") or "")[:4], "poster": img(r.get("poster_path")),
-                        "state": mstates.get(r["id"]), "score": round(sc, 1)})
+                        "state": mstates.get(r["id"]), "rank": round(sc, 1)})
     return {"results": out}
 
 
@@ -9732,7 +9732,7 @@ def games_search(q: str, user=Depends(current_user)):
                                                 "rating", "type_label", "parent")},
                          "platforms": [p["abbr"] for p in r["platforms"]][:5],
                          "state": mine.get(r["id"]),
-                         "score": round(_gm_rank(q, r), 1)}
+                         "rank": round(_gm_rank(q, r), 1)}
                         for r in rows[:30]]}
 
 

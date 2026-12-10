@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261210a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261210b";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -6064,7 +6064,7 @@ routes.search = () => {
     // refining a search ("dun" → "dune") keeps the last results up, dimmed, rather than
     // blanking to skeletons, and swaps them in place without the entrance animation
     const fresh = !box.querySelector(".ssec");
-    const top = k => Math.max(-1e9, ...(got[k] || []).slice(0, 3).map(x => x.score || 0));
+    const top = k => Math.max(-1e9, ...(got[k] || []).slice(0, 3).map(x => x.rank || 0));
     const secHTML = s => {
       const rows = (got[s.k] || []).slice(0, s.k === "screen" ? 24 : cap);
       if (!rows.length) return "";
