@@ -1,5 +1,16 @@
 # Android changelog
 
+## 0.4.1 — faster, better search (2026-12-10)
+
+Works with any server; on build `20261210b` or newer the server also ranks results by title
+match plus popularity, and the kind that matches best leads under All.
+
+- **Results appear as each source answers** instead of waiting for the slowest one. The
+  previous query's results stay up, dimmed, until the new ones land, rather than blanking.
+- **Snappier typing.** A shorter pause before searching, the last query's requests are
+  cancelled on the next keystroke, and backspacing to an earlier query is instant.
+- Books and manga search from the second letter, like shows and films.
+
 ## 0.4.0 — where the story ends (2026-12-07)
 
 Needs a server on build `20261207a` or newer; older servers just keep the last page as the end.

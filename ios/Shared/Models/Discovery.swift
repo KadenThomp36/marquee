@@ -22,6 +22,8 @@ public struct SearchResult: Codable, Sendable, Hashable, Identifiable {
     public var state: String?
     /// Discover rails carry TMDB's score.
     public var vote: Double?
+    /// Search only: the server's relevance (title match + popularity), for ordering sections.
+    public var rank: Double?
 
     public var isShow: Bool { type == "show" }
     public var displayTitle: String { title ?? "Untitled" }

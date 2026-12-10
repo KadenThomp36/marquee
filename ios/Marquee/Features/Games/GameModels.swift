@@ -56,10 +56,12 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
     var recentMinutes: Int?
     var recentSessions: Int?
     var last: LastPlay?
+    /// Search only: the server's relevance, for ordering sections.
+    var rank: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, title, cover, year, minutes, state, platform, summary, backdrop, genres, developer,
-             publisher, franchise, platforms, themes, modes, screens, ttb, last
+             publisher, franchise, platforms, themes, modes, screens, ttb, last, rank
         case ttbMain = "ttb_main"
         case releaseDate = "release_date"
         case lastPlayedAt = "last_played_at"
@@ -95,6 +97,7 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
         recentMinutes = try? c.decodeIfPresent(Int.self, forKey: .recentMinutes)
         recentSessions = try? c.decodeIfPresent(Int.self, forKey: .recentSessions)
         last = try? c.decodeIfPresent(LastPlay.self, forKey: .last)
+        rank = try? c.decodeIfPresent(Double.self, forKey: .rank)
     }
 
     var genreList: [String] {

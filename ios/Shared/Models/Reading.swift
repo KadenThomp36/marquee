@@ -646,12 +646,14 @@ public struct BookSearchResult: Codable, Sendable, Hashable, Identifiable {
     public var genres: String?
     public var desc: String?
     public var slug: String?
+    /// Search only: the server's relevance, for ordering sections.
+    public var rank: Double?
 
     public var id: Int { hcID }
     public var displayTitle: String { title ?? "Untitled" }
 
     enum CodingKeys: String, CodingKey {
-        case title, author, year, pages, cover, series, genres, desc, slug
+        case title, author, year, pages, cover, series, genres, desc, slug, rank
         case hcID = "hc_id"
         case seriesPos = "series_pos"
         case communityRating = "community_rating"
@@ -676,6 +678,8 @@ public struct MangaSearchResult: Codable, Sendable, Hashable, Identifiable {
     /// AniList returns a real array here, unlike the shelf's comma-joined string.
     public var genres: [String]?
     public var desc: String?
+    /// Search only: the server's relevance (not the community `score`).
+    public var rank: Double?
 
     public var displayTitle: String { title ?? "Untitled" }
 }

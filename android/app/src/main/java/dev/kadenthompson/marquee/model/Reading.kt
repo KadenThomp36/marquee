@@ -341,6 +341,8 @@ data class BookSearchResult(
     val genres: String? = null,
     val desc: String? = null,
     val slug: String? = null,
+    /** Search only: the server's relevance, for ordering sections. */
+    val rank: FlexDouble = null,
 ) {
     val displayTitle get() = title ?: "Untitled"
 }
@@ -360,6 +362,8 @@ data class MangaSearchResult(
     val score: FlexDouble = null,
     val genres: List<String>? = null,
     val desc: String? = null,
+    /** Search only: the server's relevance (not the community `score`). */
+    val rank: FlexDouble = null,
 ) {
     val displayTitle get() = title ?: "Untitled"
 }

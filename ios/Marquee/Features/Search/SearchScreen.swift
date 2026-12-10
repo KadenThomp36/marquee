@@ -20,6 +20,12 @@ struct SearchScreen: View {
     @State private var gameResults: [TrackedGame] = []
     @State private var gameError: String?
     @State private var scope: Scope = .all
+    /// The order of the kinds under "All": best-ranked first, decided when results paint.
+    @State private var order: [Scope] = [.screen, .books, .games, .manga]
+    /// The previous query's results, still up while the new ones load.
+    @State private var stale = false
+    /// Answers per "kind:query", so backspacing is instant.
+    @State private var memo: [String: Arrival] = [:]
 
     enum Scope: String, CaseIterable, Identifiable {
         case all = "All"
@@ -133,10 +139,23 @@ struct SearchScreen: View {
         } else if nothingFound {
             if !showsGames || gameError == nil { EmptyLine("No matches for “\(query)”.") }
         } else {
-            // With everything in one list, each kind gets a heading; a single
-            // scope doesn't need one.
-            let headed = scope == .all && !scopes.isEmpty
+            // In "All", the kind the server ranked best leads (a book title opens on Books);
+            // a single scope shows just its own section.
+            ForEach(scope == .all ? order : Self.defaultOrder) { kind in
+                section(kind)
+            }
+            .opacity(stale ? 0.5 : 1)
+            .animation(.easeOut(duration: 0.15), value: stale)
+        }
+    }
 
+    @ViewBuilder
+    private func section(_ kind: Scope) -> some View {
+        // With everything in one list, each kind gets a heading; a single
+        // scope doesn't need one.
+        let headed = scope == .all && !scopes.isEmpty
+        switch kind {
+        case .screen:
             if showsScreen, !results.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
@@ -151,7 +170,7 @@ struct SearchScreen: View {
                     .padding(.horizontal, MQ.gutter)
                 }
             }
-
+        case .books:
             if showsBooks, !bookResults.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
@@ -173,7 +192,7 @@ struct SearchScreen: View {
                     .padding(.horizontal, MQ.gutter)
                 }
             }
-
+        case .games:
             if showsGames, !gameResults.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed { SectionHeader("Games", count: "\(gameResults.count)") }
@@ -183,7 +202,7 @@ struct SearchScreen: View {
                 }
                 .padding(.horizontal, MQ.gutter)
             }
-
+        case .manga:
             if showsManga, !mangaResults.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
@@ -205,6 +224,8 @@ struct SearchScreen: View {
                     .padding(.horizontal, MQ.gutter)
                 }
             }
+        case .all:
+            EmptyView()
         }
     }
 
@@ -250,39 +271,154 @@ struct SearchScreen: View {
 
     // MARK: - Actions
 
+    /// One source's answer, or the end of the grace period after the first one landed.
+    private enum Arrival: Sendable {
+        case screen([SearchResult])
+        case books([BookSearchResult])
+        case manga([MangaSearchResult])
+        case games([TrackedGame], String?)
+        case grace
+
+        /// Worth remembering for this query: a real answer, not a failure or nothing.
+        var memoable: Bool {
+            switch self {
+            case .screen(let r): !r.isEmpty
+            case .books(let r): !r.isEmpty
+            case .manga(let r): !r.isEmpty
+            case .games(let r, let error): error == nil && !r.isEmpty
+            case .grace: false
+            }
+        }
+    }
+
+    private static let defaultOrder: [Scope] = [.screen, .books, .games, .manga]
+
+    /// Each source answers at its own pace (TMDB in a couple of hundred milliseconds,
+    /// Hardcover and AniList slower), so the results show as soon as the first one lands
+    /// plus a short grace for the rest to join in order; anything slower fills in its
+    /// section after. Until then the previous query's results stay up, dimmed. A new
+    /// keystroke cancels the task, and with it the old requests.
     private func scheduleSearch(_ text: String) {
         searchTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        gameError = nil
-        gameResults = []
         guard trimmed.count >= 2 else {
             results = []
             bookResults = []
             mangaResults = []
+            gameResults = []
+            gameError = nil
+            searching = false
+            stale = false
+            return
+        }
+        var kinds: [Scope] = [.screen]
+        if features?.tracksBooks == true { kinds.append(.books) }
+        if features?.tracksManga == true { kinds.append(.manga) }
+        if features?.tracksGames == true { kinds.append(.games) }
+        var got: [Scope: Arrival] = [:]
+        for kind in kinds {
+            if let known = memo["\(kind.rawValue):\(trimmed)"] { got[kind] = known }
+        }
+        if got.count == kinds.count {          // all seen before: instant
+            paint(got, kinds)
             searching = false
             return
         }
         searching = true
-        // Hardcover and AniList want a little more to go on than TMDB does.
-        let wantsBooks = features?.tracksBooks == true && trimmed.count >= 3
-        let wantsManga = features?.tracksManga == true && trimmed.count >= 3
-        let wantsGames = features?.tracksGames == true
+        if !nothingFound { stale = true }
+        if memo.count > 120 { memo.removeAll() }
         searchTask = Task {
             // Type-ahead, but not a request per keystroke.
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, let client = session.client else { return }
-            async let screen = Self.fetchScreen(client, trimmed)
-            async let books = Self.fetchBooks(client, trimmed, enabled: wantsBooks)
-            async let manga = Self.fetchManga(client, trimmed, enabled: wantsManga)
-            async let games = Self.fetchGames(client, trimmed, enabled: wantsGames)
-            let (foundScreen, foundBooks, foundManga, foundGames) = await (screen, books, manga, games)
+            await withTaskGroup(of: (Scope?, Arrival).self) { group in
+                for kind in kinds where got[kind] == nil {
+                    group.addTask { (kind, await Self.fetch(kind, client, trimmed)) }
+                }
+                var painted = false
+                var graceStarted = !got.isEmpty
+                if graceStarted {
+                    group.addTask {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        return (nil, .grace)
+                    }
+                }
+                for await (kind, arrival) in group {
+                    if Task.isCancelled { group.cancelAll(); return }
+                    guard let kind else {
+                        if !painted { painted = true; paint(got, kinds) }
+                        continue
+                    }
+                    got[kind] = arrival
+                    if arrival.memoable { memo["\(kind.rawValue):\(trimmed)"] = arrival }
+                    if painted {
+                        apply(arrival)
+                    } else if got.count == kinds.count {
+                        painted = true
+                        paint(got, kinds)
+                        group.cancelAll()              // only the grace timer is left
+                    } else if !graceStarted {
+                        graceStarted = true
+                        group.addTask {
+                            try? await Task.sleep(for: .milliseconds(450))
+                            return (nil, .grace)
+                        }
+                    }
+                }
+            }
             guard !Task.isCancelled else { return }
-            gameResults = foundGames.items
-            gameError = foundGames.error
-            results = foundScreen
-            bookResults = foundBooks
-            mangaResults = foundManga
             searching = false
+        }
+    }
+
+    /// Replace the results with what's in, ordering the kinds by their best rank.
+    private func paint(_ got: [Scope: Arrival], _ kinds: [Scope]) {
+        results = []
+        bookResults = []
+        mangaResults = []
+        gameResults = []
+        gameError = nil
+        for arrival in got.values { apply(arrival) }
+        let arrived = Self.defaultOrder.filter { kinds.contains($0) && got[$0] != nil }
+        let ranked = arrived.enumerated().sorted { a, b in
+            let ra = topRank(a.element), rb = topRank(b.element)
+            return ra != rb ? ra > rb : a.offset < b.offset
+        }.map(\.element)
+        order = ranked + Self.defaultOrder.filter { !ranked.contains($0) }
+        stale = false
+    }
+
+    private func apply(_ arrival: Arrival) {
+        switch arrival {
+        case .screen(let r): results = r
+        case .books(let r): bookResults = r
+        case .manga(let r): mangaResults = r
+        case .games(let r, let error): gameResults = r; gameError = error
+        case .grace: break
+        }
+    }
+
+    private func topRank(_ kind: Scope) -> Double {
+        let ranks: [Double?] = switch kind {
+        case .screen: results.prefix(3).map(\.rank)
+        case .books: bookResults.prefix(3).map(\.rank)
+        case .manga: mangaResults.prefix(3).map(\.rank)
+        case .games: gameResults.prefix(3).map(\.rank)
+        case .all: []
+        }
+        return ranks.compactMap { $0 }.max() ?? -1e9
+    }
+
+    private nonisolated static func fetch(_ kind: Scope, _ client: MarqueeClient,
+                                          _ query: String) async -> Arrival {
+        switch kind {
+        case .screen: return .screen(await fetchScreen(client, query))
+        case .books: return .books(await fetchBooks(client, query, enabled: true))
+        case .manga: return .manga(await fetchManga(client, query, enabled: true))
+        case .games:
+            let found = await fetchGames(client, query, enabled: true)
+            return .games(found.items, found.error)
+        case .all: return .grace
         }
     }
 

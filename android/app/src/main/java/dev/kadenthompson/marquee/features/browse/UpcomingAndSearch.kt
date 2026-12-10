@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,7 +83,6 @@ import dev.kadenthompson.marquee.nav.push
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.rememberRemote
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -160,21 +160,76 @@ fun SearchScreen(initial: String?) {
     var screen by remember { mutableStateOf<List<SearchResult>?>(null) }
     var books by remember { mutableStateOf<List<BookSearchResult>>(emptyList()) }
     var manga by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
+    // Which kind leads under "All": the one whose best rows the server ranked highest.
+    var order by remember { mutableStateOf(listOf("screen", "books", "manga")) }
+    // Still waiting on at least one source / showing the previous query's results.
+    var loading by remember { mutableStateOf(false) }
+    var stale by remember { mutableStateOf(false) }
+    // Answers per query, so backspacing is instant.
+    val memoS = remember { HashMap<String, List<SearchResult>>() }
+    val memoB = remember { HashMap<String, List<BookSearchResult>>() }
+    val memoM = remember { HashMap<String, List<MangaSearchResult>>() }
     val discover = rememberRemote<DiscoverResponse>("discover", true) { it.get("discover") }
     LaunchedEffect(initial) { if (initial != null) query = initial }
+    // Each source answers at its own pace (TMDB fast, Hardcover and AniList slower). The
+    // results paint as soon as the first lands plus a short grace for the rest to join in
+    // order; anything slower fills in its section after. A new keystroke cancels this
+    // effect, and with it the previous query's requests.
     LaunchedEffect(query) {
         val q = query.trim()
-        if (q.length < 2) { screen = null; books = emptyList(); manga = emptyList(); return@LaunchedEffect }
-        delay(350)
+        if (q.length < 2) { screen = null; books = emptyList(); manga = emptyList(); loading = false; stale = false; return@LaunchedEffect }
+        delay(200)
         val c = session.client ?: return@LaunchedEffect
-        coroutineScope {
-            val a = async { runCatching { c.get<SearchResponse>("search", mapOf("q" to q)).results }.getOrDefault(emptyList()) }
-            val b = async { if (session.tracksBooks && q.length >= 3) runCatching { c.get<BookSearchResponse>("books/search", mapOf("q" to q)).results }.getOrDefault(emptyList()) else emptyList() }
-            val m = async { if (session.tracksManga && q.length >= 3) runCatching { c.get<MangaSearchResponse>("manga/search", mapOf("q" to q)).results }.getOrDefault(emptyList()) else emptyList() }
-            screen = a.await(); books = b.await(); manga = m.await()
+        if (memoS.size > 60) { memoS.clear(); memoB.clear(); memoM.clear() }
+        var gs: List<SearchResult>? = memoS[q]
+        var gb: List<BookSearchResult>? = if (session.tracksBooks) memoB[q] else emptyList()
+        var gm: List<MangaSearchResult>? = if (session.tracksManga) memoM[q] else emptyList()
+        var painted = false
+        fun top(k: String): Double = when (k) {
+            "screen" -> gs?.take(3)?.maxOfOrNull { it.rank ?: 0.0 }
+            "books" -> gb?.take(3)?.maxOfOrNull { it.rank ?: 0.0 }
+            else -> gm?.take(3)?.maxOfOrNull { it.rank ?: 0.0 }
+        } ?: -1e9
+        fun paint() {
+            if (painted) return
+            painted = true
+            val arrived = listOf("screen" to gs, "books" to gb, "manga" to gm).filter { it.second != null }.map { it.first }
+            order = arrived.sortedByDescending { top(it) } + listOf("screen", "books", "manga").filter { it !in arrived }
+            screen = gs ?: emptyList(); books = gb ?: emptyList(); manga = gm ?: emptyList()
+            stale = false
         }
+        if (gs != null && gb != null && gm != null) { paint(); loading = false; return@LaunchedEffect }
+        loading = true
+        if (screen == null) screen = emptyList() else stale = true
+        coroutineScope {
+            var grace: kotlinx.coroutines.Job? = null
+            fun landed() {
+                if (painted) return
+                if (gs != null && gb != null && gm != null) { grace?.cancel(); paint() }
+                else if (grace == null) grace = launch { delay(450); paint() }
+            }
+            if (gs == null) launch {
+                val r = runCatching { c.get<SearchResponse>("search", mapOf("q" to q)).results }.getOrNull()
+                if (!r.isNullOrEmpty()) memoS[q] = r
+                gs = r ?: emptyList(); if (painted) screen = gs!! else landed()
+            }
+            if (gb == null) launch {
+                val r = runCatching { c.get<BookSearchResponse>("books/search", mapOf("q" to q)).results }.getOrNull()
+                if (!r.isNullOrEmpty()) memoB[q] = r
+                gb = r ?: emptyList(); if (painted) books = gb!! else landed()
+            }
+            if (gm == null) launch {
+                val r = runCatching { c.get<MangaSearchResponse>("manga/search", mapOf("q" to q)).results }.getOrNull()
+                if (!r.isNullOrEmpty()) memoM[q] = r
+                gm = r ?: emptyList(); if (painted) manga = gm!! else landed()
+            }
+            landed()      // some came from the memo: start the grace clock now
+        }
+        paint()
+        loading = false
     }
     val sel = scopes.getOrElse(scopeIdx) { "All" }
+    val dim = Modifier.alpha(if (stale) 0.5f else 1f)
     LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, bottom = 32.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -197,21 +252,33 @@ fun SearchScreen(initial: String?) {
             }
             if (discover.value == null) items(6) { Skeleton(height = 180.dp) }
         } else {
-            if (sel == "All" || sel == "Shows & films") {
-                if (sel == "All" && s.isNotEmpty() && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows & films", count = "${s.size}") }
-                items(s, key = { "s-${it.type}:${it.id}" }) { r -> AddingPosterTile(r, null) }
+            val shownEmpty = when (sel) {
+                "Shows & films" -> s.isEmpty()
+                "Books" -> books.isEmpty()
+                "Manga" -> manga.isEmpty()
+                else -> s.isEmpty() && books.isEmpty() && manga.isEmpty()
             }
-            if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Books", count = "${books.size}") }
-                items(books, key = { "b${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st ->
-                    scope.launch { runCatching { session.client?.send("books/add", bookAddBody(r, st)) }; session.noteReading() } } }
+            val ordered = if (sel == "All") order else listOf("screen", "books", "manga")
+            ordered.forEach { k ->
+                when (k) {
+                    "screen" -> if ((sel == "All" || sel == "Shows & films") && s.isNotEmpty()) {
+                        if (sel == "All" && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows & films", count = "${s.size}") }
+                        items(s, key = { "s-${it.type}:${it.id}" }) { r -> Box(dim) { AddingPosterTile(r, null) } }
+                    }
+                    "books" -> if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Books", count = "${books.size}") }
+                        items(books, key = { "b${it.hcId}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st ->
+                            scope.launch { runCatching { session.client?.send("books/add", bookAddBody(r, st)) }; session.noteReading() } } } }
+                    }
+                    else -> if ((sel == "All" || sel == "Manga") && manga.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Manga", count = "${manga.size}") }
+                        items(manga, key = { "m${it.id}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st ->
+                            scope.launch { runCatching { session.client?.send("manga/add", body("id" to r.id, "state" to st.key)) }; session.noteReading() } } } }
+                    }
+                }
             }
-            if ((sel == "All" || sel == "Manga") && manga.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Manga", count = "${manga.size}") }
-                items(manga, key = { "m${it.id}" }) { r -> AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st ->
-                    scope.launch { runCatching { session.client?.send("manga/add", body("id" to r.id, "state" to st.key)) }; session.noteReading() } } }
-            }
-            if (s.isEmpty() && books.isEmpty() && manga.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Search, "Nothing found", "Try fewer words, or the original title.") }
+            if (shownEmpty && loading) items(6) { Skeleton(height = 180.dp) }
+            else if (shownEmpty) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Search, "Nothing found", "Try fewer words, or the original title.") }
         }
     }
 }

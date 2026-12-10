@@ -17,6 +17,8 @@ data class SearchResult(
     val followed: FlexBool = null,
     val state: String? = null,
     val vote: FlexDouble = null,
+    /** Search only: the server's relevance (title match + popularity), for ordering sections. */
+    val rank: FlexDouble = null,
 ) {
     val isShow get() = type == "show"
     val displayTitle get() = title ?: "Untitled"

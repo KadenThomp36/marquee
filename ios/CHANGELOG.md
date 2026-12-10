@@ -1,5 +1,16 @@
 # iOS changelog
 
+## 1.0 (4) — faster, better search (2026-12-10)
+
+Works with any server; on web build `20261210b` or newer, results carry a `rank` (title
+match plus popularity) and the kind that matches best leads under All.
+
+- **Results appear as each source answers** instead of waiting for the slowest one; the
+  previous query's results stay up, dimmed, until the new ones land.
+- **Snappier typing.** A shorter pause before searching, the last query's requests are
+  cancelled on the next keystroke, and backspacing to an earlier query is instant.
+- Books and manga search from the second letter, like shows and films.
+
 ## 1.0 (3) — where the story ends (2026-12-07)
 
 Needs web build `20261207a` (`story_end` / `story_end_by` on books, `end_page` on the
