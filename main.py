@@ -19,6 +19,8 @@ import unicodedata
 import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -44,7 +46,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261207a"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261210a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -245,6 +247,12 @@ TMDB = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p"
 _tmdb_lock = threading.Lock()
 
+# One pooled, keep-alive client for the metadata APIs (TMDB, Hardcover, AniList, IGDB).
+# A bare httpx.get() opens a fresh TCP+TLS connection every call, which costs 100–300 ms
+# before the API even starts answering; search makes several of these per keystroke.
+_http = httpx.Client(timeout=30, limits=httpx.Limits(max_connections=48,
+                                                     max_keepalive_connections=24))
+
 
 def tmdb(path, **params):
     with db() as con:
@@ -255,7 +263,7 @@ def tmdb(path, **params):
         time.sleep(0.02)
     for attempt in range(4):
         try:
-            r = httpx.get(f"{TMDB}{path}", params=params, timeout=30,
+            r = _http.get(f"{TMDB}{path}", params=params, timeout=30,
                           headers={"Authorization": f"Bearer {token}"})
             if r.status_code == 404:
                 return None
@@ -503,7 +511,7 @@ def hardcover(query, variables=None):
             _hc_failed(trip=False)          # out of time, not an outage
             return None
         try:
-            r = httpx.post("https://api.hardcover.app/v1/graphql", timeout=min(25, left),
+            r = _http.post("https://api.hardcover.app/v1/graphql", timeout=min(25, left),
                            headers={"Authorization": f"Bearer {token.strip()}",
                                     "Content-Type": "application/json"},
                            json={"query": query, "variables": variables or {}})
@@ -760,28 +768,32 @@ def openlibrary(path, **params):
     return _cached_get(f"ol:{path}:{sorted(params.items())}", fetch)
 
 
-def anilist(query, variables):
+def anilist(query, variables, attempts=3):
+    """attempts=1 is for interactive search: AniList's rate limit answers 429 often, and
+    sleeping 3–6 s on it is worse for someone typing than showing no manga this time."""
     def fetch():
-        for attempt in range(3):
+        for attempt in range(attempts):
             try:
-                r = httpx.post("https://graphql.anilist.co", timeout=20,
+                r = _http.post("https://graphql.anilist.co", timeout=20 if attempts > 1 else 8,
                                json={"query": query, "variables": variables})
                 if r.status_code == 429:
-                    time.sleep(3 + attempt * 3)
+                    if attempt + 1 < attempts:
+                        time.sleep(3 + attempt * 3)
                     continue
                 r.raise_for_status()
                 return r.json().get("data")
             except httpx.HTTPError:
-                if attempt == 2:
+                if attempt + 1 >= attempts:
                     return None
                 time.sleep(1 + attempt)
+        return None
     return _cached_get(f"al:{query[:40]}:{sorted(variables.items())}", fetch)
 
 
 ORIGIN_LABEL = {"JP": "manga", "KR": "manhwa", "CN": "manhua", "TW": "manhua"}
 
 AL_MEDIA_FIELDS = """id title { romaji english } coverImage { large } countryOfOrigin
-  chapters volumes status averageScore startDate { year } genres
+  chapters volumes status averageScore popularity startDate { year } genres
   description(asHtml: false)"""
 
 
@@ -4077,15 +4089,40 @@ def _author_overlap(a, b):
     return not an or not bn or bool(an & bn)
 
 
+def _book_score(q, d):
+    title, authors = d.get("title") or "", d.get("author_names") or []
+    a = authors[0] if authors else ""
+    titles = [title, *(d.get("alternative_titles") or [])[:4]]
+    if a:   # "dune herbert", or just "brandon sanderson"
+        titles += [f"{title} {a}", f"{a} {title}"]
+    s = _search_score(q, titles, _pop(d.get("users_count"), 20000), d.get("release_year"))
+    if DERIVATIVE_RE.search(title):
+        s -= 400
+    return s
+
+
 @app.get("/api/books/search")
 def books_search(q: str, user=Depends(current_user)):
     """Hardcover search, clustered by title+author. Each translation/retelling of a
     classic is a SEPARATE Hardcover book id, so 'The Odyssey' otherwise returns a
     wall of identical rows — collapse to the most-read edition per title+author,
-    rank exact-title first then by readership."""
-    with hc_scope() as hc:
-        hits = hc_search_rows(q, 30)
-    if not hits and hc["failed"]:
+    then rank by how well the title answers the query plus readership."""
+    failed = []
+
+    def fetch(v, loud):
+        with hc_scope(budget=12) as st:     # thread-local: open it on the worker thread
+            rows = hc_search_rows(v, 30)
+        if loud and st["failed"]:
+            failed.append(True)
+        return rows
+    hits, ids = [], set()
+    # Hardcover is rate-limited (60/min): no looser rewrites, only the fragment drop
+    for batch in _fanout(_split_year(q)[0], fetch, extra=0):
+        for h in batch:
+            i = (h.get("document") or {}).get("id")
+            if i and i not in ids:
+                ids.add(i); hits.append(h)
+    if not hits and failed:
         # say so, rather than an empty list that reads as "no such book"
         return {"results": [], "unavailable": True}
     docs = [h["document"] for h in hits if h.get("document", {}).get("id")]
@@ -4103,10 +4140,9 @@ def books_search(q: str, user=Depends(current_user)):
         cur = clusters.get(key)
         if not cur or (d.get("users_count") or 0) > (cur.get("users_count") or 0):
             clusters[key] = d
-    ranked = sorted(clusters.values(),
-                    key=lambda d: (d.get("users_count") or 0, d.get("ratings_count") or 0),
-                    reverse=True)[:16]
-    return {"results": [_hc_row(d) for d in ranked]}
+    ranked = sorted(((_book_score(q, d), d) for d in clusters.values()),
+                    key=lambda x: -x[0])[:16]
+    return {"results": [{**_hc_row(d), "score": sc} for sc, d in ranked]}
 
 
 @app.get("/api/books/browse")
@@ -4211,6 +4247,123 @@ def _q_variants(q):
         if v.lower() not in seen:
             seen.add(v.lower()); uniq.append(v)
     return uniq
+
+
+# ---- search: a short-lived result cache and one relevance score for every source ----
+# Each source's own order is a text-match order that knows nothing about what people
+# watch or read, so an exact-titled obscurity (a 2009 short called "Dune", a one-shot
+# called "One Piece") beat the thing everyone means. Every search re-ranks its rows with
+# _match_score (how well the title answers the query) plus a log-scaled popularity term
+# from that source (votes, readers, members), so a famous near-match beats an unknown
+# exact one, while the exact famous one still leads.
+
+SEARCH_TTL = 30 * 60
+SEARCH_CACHE_MAX = 800
+_search_cache = OrderedDict()      # key -> (ts, data), LRU-bounded
+_search_lock = threading.Lock()
+_search_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="search")
+
+
+def _skey(q):
+    return re.sub(r"\s+", " ", (q or "").strip().lower())
+
+
+def _search_cached(key, fetch):
+    """Cache a raw upstream search answer for SEARCH_TTL. None (couldn't ask) isn't cached."""
+    now = time.time()
+    with _search_lock:
+        hit = _search_cache.get(key)
+        if hit and now - hit[0] < SEARCH_TTL:
+            _search_cache.move_to_end(key)
+            return hit[1]
+    data = fetch()
+    if data is not None:
+        with _search_lock:
+            _search_cache[key] = (now, data)
+            _search_cache.move_to_end(key)
+            while len(_search_cache) > SEARCH_CACHE_MAX:
+                _search_cache.popitem(last=False)
+    return data
+
+
+def _match_score(q, titles):
+    """How well any of `titles` answers the query, 0–1000. Tiers, not fuzz: exact title,
+    then title starting with what's typed (search-as-you-type sends "breaking b"), then
+    every typed word present, then a substring, then plain word overlap."""
+    nq = _norm_txt(q)
+    if not nq:
+        return 0
+    qw = nq.split()
+    best = 0
+    for t in titles:
+        nt = _norm_txt(t)
+        if not nt:
+            continue
+        if nt == nq:
+            return 1000
+        tw = nt.split()
+        if nt.startswith(nq):
+            s = 650 if len(nt) == len(nq) or nt[len(nq)] == " " else 560
+        elif all(w in tw for w in qw[:-1]) and any(w.startswith(qw[-1]) for w in tw):
+            s = 420
+        elif nq in nt:
+            s = 320
+        else:
+            hit = sum(1 for w in qw if w in tw)
+            s = int(220 * hit / len(qw)) if hit else 0
+        # a title that's mostly something else is a weaker answer than a short one
+        s -= min(80, max(0, len(tw) - len(qw)) * 12)
+        best = max(best, s)
+    return best
+
+
+def _split_year(q):
+    """'dune 1984' → ('dune', '1984'): a trailing year narrows, it isn't part of the title."""
+    m = re.match(r"^(.*\S)\s+\(?((?:19|20)\d\d)\)?$", (q or "").strip())
+    return (m.group(1), m.group(2)) if m else (q, None)
+
+
+def _fanout(core, fetch, thin=5, extra=2):
+    """Ask a source the query as typed — and, when the last word is a fragment still being
+    typed ("hollow kni"), the query without it — in parallel. Only if that comes back thin
+    try the looser rewrites, again all at once. Returns the answers, as-typed first;
+    `fetch(v, loud)` is the source's cached call (loud: the one that may raise)."""
+    words = core.split()
+    first = [core]
+    if len(words) > 1 and len(words[-1]) <= 3:
+        first.append(" ".join(words[:-1]))
+    batches = list(_search_pool.map(lambda iv: fetch(iv[1], iv[0] == 0), enumerate(first)))
+    if sum(len(b) for b in batches) < thin:
+        asked = {v.lower() for v in first}
+        more = [v for v in _q_variants(core) if v.lower() not in asked][:extra]
+        batches += list(_search_pool.map(lambda v: fetch(v, False), more))
+    return batches
+
+
+def _pop(n, top):
+    """Popularity on a log scale, ~0–1 against a source's 'very famous' count."""
+    return min(1.15, math.log1p(max(0, n or 0)) / math.log1p(top))
+
+
+def _search_score(q, titles, pop, year=None):
+    """The single relevance number every search source ranks by (and the web client uses
+    to order the source sections): title match, plus up to ~800 for popularity, plus a
+    nudge when a typed year agrees. Exact-and-unknown loses to near-and-famous only when
+    the gap in fame is large."""
+    core, want = _split_year(q)
+    m = _match_score(core, titles)
+    # fame only counts in full for a title that actually answers the query: a famous game
+    # that merely shares one word ("Thief: The Dark Project" for "project hail") must not
+    # outrank the thing typed
+    s = m + (800 if m >= 300 else 300) * pop
+    raw =re.sub(r"[^a-z0-9]+", " ", core.lower()).strip()
+    if raw and any(re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip() == raw for t in titles):
+        # word for word as typed; worth a lot when they bothered to type "The" (The Room,
+        # not Room), little otherwise (Breaking Bad still beats a film called Breaking)
+        s += 250 if re.match(r"(the|a|an) ", raw) else 60
+    if want and year:
+        s += 300 if str(year)[:4] == want else -60
+    return round(s, 1)
 
 
 def _title_matches(a, b):
@@ -4402,16 +4555,30 @@ async def books_add(request: Request, user=Depends(current_user)):
 
 @app.get("/api/manga/search")
 def manga_search(q: str, user=Depends(current_user)):
-    rows, seen = [], set()
-    for v in _q_variants(q)[:2]:      # AniList's SEARCH_MATCH is already forgiving
-        d = anilist("query($q:String){Page(perPage:20){media(search:$q,type:MANGA,sort:SEARCH_MATCH){"
-                    + AL_MEDIA_FIELDS + "}}}", {"q": v})
-        for m in ((d or {}).get("Page") or {}).get("media", []):
-            if m["id"] not in seen:
-                seen.add(m["id"]); rows.append(al_media_row(m))
-        if len(rows) >= 5:
-            break
-    return {"results": rows[:20]}
+    core, _ = _split_year(q)
+    query = ("query($q:String){Page(perPage:25){media(search:$q,type:MANGA,sort:SEARCH_MATCH){"
+             + AL_MEDIA_FIELDS + "}}}")
+
+    def fetch(v, loud=False):
+        def go():
+            d = anilist(query, {"q": v}, attempts=1)
+            return None if d is None else ((d.get("Page") or {}).get("media") or [])
+        return _search_cached(f"al:{_skey(v)}", go) or []
+    # AniList's SEARCH_MATCH is already forgiving: one looser rewrite at most
+    batches = _fanout(core, fetch, extra=1)
+    seen, scored = set(), []
+    for bi, batch in enumerate(batches):
+        for m in batch:
+            if m["id"] in seen:
+                continue
+            seen.add(m["id"])
+            t = m.get("title") or {}
+            sc = _search_score(q, [t.get("english"), t.get("romaji")],
+                               _pop(m.get("popularity"), 250000),
+                               (m.get("startDate") or {}).get("year")) - (120 if bi else 0)
+            scored.append((sc, m))
+    scored.sort(key=lambda x: -x[0])
+    return {"results": [{**al_media_row(m), "score": sc} for sc, m in scored[:20]]}
 
 
 def upsert_manga(con, mid):
@@ -6508,19 +6675,49 @@ def book_stats(book_id: int, user=Depends(current_user)):
 
 # ---------------------------------------------------------------- search + add
 
+def _tmdb_search(v):
+    def fetch():
+        d = tmdb("/search/multi", query=v)
+        return None if d is None else (d.get("results") or [])
+    return _search_cached(f"tmdb:{_skey(v)}", fetch) or []
+
+
+def _screen_score(q, r):
+    return _search_score(q, [r.get("title") or r.get("name"), r.get("original_title") or r.get("original_name")],
+                         0.82 * _pop(r.get("vote_count"), 30000) + 0.25 * _pop(r.get("popularity"), 300),
+                         (r.get("release_date") or r.get("first_air_date") or "")[:4])
+
+
 @app.get("/api/search")
 def search(q: str, user=Depends(current_user)):
-    # TMDB is strict about wording — retry progressively looser variants when thin
-    res, merged, seen = {}, [], set()
-    for v in _q_variants(q):
-        res = tmdb("/search/multi", query=v) or {}
-        for r in res.get("results") or []:
-            k = (r.get("media_type"), r.get("id"))
-            if k not in seen:
-                seen.add(k); merged.append(r)
-        if len(merged) >= 5:
-            break
-    res = {"results": merged}
+    core, _ = _split_year(q)
+    batches = _fanout(core, lambda v, loud: _tmdb_search(v))
+    seen, scored, people = set(), [], []
+    for bi, batch in enumerate(batches):
+        for r in batch:
+            mt = r.get("media_type")
+            if mt == "person":
+                people.append(r)
+                continue
+            if mt not in ("movie", "tv"):
+                continue
+            key = (mt, r["id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            # a hit only a loosened query found is a weaker answer
+            scored.append((_screen_score(q, r) - (120 if bi else 0), r))
+    for p in people:
+        # "Tom Hanks": a well-known person who matches the query brings their best-known
+        # work, just under anything whose own title matched
+        if _match_score(core, [p.get("name")]) < 560 or (p.get("popularity") or 0) < 3:
+            continue
+        for k in p.get("known_for") or []:
+            key = (k.get("media_type"), k.get("id"))
+            if key[0] in ("movie", "tv") and key not in seen:
+                seen.add(key)
+                scored.append((350 + 800 * _pop(k.get("vote_count"), 30000), k))
+    scored.sort(key=lambda x: -x[0])
     uid = user["id"]
     out = []
     with db() as con:
@@ -6528,15 +6725,15 @@ def search(q: str, user=Depends(current_user)):
             "SELECT show_id FROM follows WHERE user_id=?", (uid,))}
         mstates = {r["movie_id"]: r["state"] for r in con.execute(
             "SELECT movie_id, state FROM movie_states WHERE user_id=?", (uid,))}
-    for r in (res.get("results") or [])[:24]:
+    for sc, r in scored[:24]:
         if r.get("media_type") == "tv":
             out.append({"type": "show", "id": r["id"], "title": r.get("name"),
                         "year": (r.get("first_air_date") or "")[:4], "poster": img(r.get("poster_path")),
-                        "followed": r["id"] in followed})
-        elif r.get("media_type") == "movie":
+                        "followed": r["id"] in followed, "score": round(sc, 1)})
+        else:
             out.append({"type": "movie", "id": r["id"], "title": r.get("title"),
                         "year": (r.get("release_date") or "")[:4], "poster": img(r.get("poster_path")),
-                        "state": mstates.get(r["id"])})
+                        "state": mstates.get(r["id"]), "score": round(sc, 1)})
     return {"results": out}
 
 
@@ -9356,7 +9553,7 @@ def igdb(endpoint, query, creds=None, raise_errors=False):
                 if wait > 0:
                     time.sleep(wait)
                 _igdb_last[0] = time.time()
-            r = httpx.post(f"{IGDB_API}/{endpoint}", content=query.encode(), timeout=20, headers={
+            r = _http.post(f"{IGDB_API}/{endpoint}", content=query.encode(), timeout=20, headers={
                 "Client-ID": cid, "Authorization": f"Bearer {tok}", "Accept": "application/json"})
             if r.status_code == 401 and attempt == 0:
                 continue
@@ -9413,19 +9610,11 @@ def igdb_row(g):
 def _gm_rank(q, r):
     """IGDB's own search order surfaces obscure ports and fan games; a title match and how
     many people have rated it are a far better guess at the game somebody meant."""
-    nq, nt = _norm_txt(q), _norm_txt(r["title"])
-    s = 0.0
-    if nt == nq:
-        s += 400
-    elif nt.startswith(nq):
-        s += 300
-    elif nq in nt:
-        s += 120
-    s += math.log1p(r["rating_count"]) * 60
+    s = _search_score(q, [r["title"]], _pop(r["rating_count"], 2500), r.get("year"))
     if r["game_type"] in (0, 8, 9, 10):
         s += 60
     elif r["game_type"] in (1, 6, 7, 3):
-        s -= 120
+        s -= 150
     if r["release_date"] and r["release_date"] > date.today().isoformat():
         s += 20          # an upcoming game is what people go looking for
     return s
@@ -9523,17 +9712,18 @@ def games_search(q: str, user=Depends(current_user)):
     q = (q or "").strip().replace('"', "")
     if len(q) < 2:
         return {"results": []}
-    rows, seen = [], set()
     skip = ",".join(map(str, GM_SKIP_TYPES))
-    for v in _q_variants(q)[:2]:
-        d = igdb("games", f'search "{v}"; fields {GM_FIELDS}; '
-                          f"where version_parent = null & game_type != ({skip}); limit 40;",
-                 raise_errors=not rows) or []
+
+    def fetch(v, loud=False):
+        return _search_cached(f"igdb:{_skey(v)}", lambda: igdb(
+            "games", f'search "{v}"; fields {GM_FIELDS}; '
+                     f"where version_parent = null & game_type != ({skip}); limit 40;",
+            raise_errors=loud)) or []
+    rows, seen = [], set()
+    for d in _fanout(_split_year(q)[0], fetch):
         for g in d:
             if g["id"] not in seen:
                 seen.add(g["id"]); rows.append(igdb_row(g))
-        if len(rows) >= 8:
-            break
     rows.sort(key=lambda r: -_gm_rank(q, r))
     with db() as con:
         mine = {r["game_id"]: r["state"] for r in con.execute(
@@ -9541,7 +9731,9 @@ def games_search(q: str, user=Depends(current_user)):
     return {"results": [{**{k: r[k] for k in ("id", "title", "cover", "year", "release_date", "developer",
                                                 "rating", "type_label", "parent")},
                          "platforms": [p["abbr"] for p in r["platforms"]][:5],
-                         "state": mine.get(r["id"])} for r in rows[:30]]}
+                         "state": mine.get(r["id"]),
+                         "score": round(_gm_rank(q, r), 1)}
+                        for r in rows[:30]]}
 
 
 def _gm_add_state(con, uid, gid, state, platform=None, minutes=0, when=None):

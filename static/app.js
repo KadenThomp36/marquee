@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261207a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261210a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -6036,40 +6036,97 @@ routes.search = () => {
   const kinds = [["all", "All"], ["screen", "Shows & films"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
     ...(f.games ? [["games", "Games"]] : [])];
   let SF = "all";
+  // Each source answers at its own pace (TMDB in ~200 ms, Hardcover/AniList can take a
+  // second or more), so results paint as soon as the first ones land, the rest get a
+  // short grace period to join in the right order, and anything slower is added below.
+  // Answers are kept per query so backspacing is instant, and a newer keystroke cancels
+  // the requests of the one before so they don't hog the browser's connections.
+  const SRC = [
+    { k: "screen", on: true, path: "/search", title: "Shows & films", more: null, tile: posterTile },
+    { k: "books", on: !!f.books, path: "/books/search", title: "Books", more: "books", tile: x => readTile(x, "book") },
+    { k: "manga", on: !!f.manga, path: "/manga/search", title: "Manga", more: "manga", tile: x => readTile(x, "manga") },
+    { k: "games", on: !!f.games, path: "/games/search", title: "Games", more: "games", tile: gameTile }];
+  const memo = new Map();          // `${k}:${term}` -> results array
+  const skel = () => `<div class="pgrid">${Array.from({ length: 12 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
+  let ctl = null, gen = 0;
   const runSearch = async () => {
-    const term = q.value.trim();
+    const term = q.value.trim(), my = ++gen;
+    if (ctl) ctl.abort();
+    ctl = new AbortController();
+    const signal = ctl.signal;
     $("#sfilt").innerHTML = kinds.length > 2 ? `<div class="tabs scroll sfilt">${kinds.map(([k, l]) =>
       `<button data-f="${k}" class="${SF === k ? "on" : ""}">${l}</button>`).join("")}</div>` : "";
     $$("#sfilt button").forEach(b => b.onclick = () => { SF = b.dataset.f; runSearch(); });
-    box.innerHTML = `<div class="pgrid">${Array.from({ length: 12 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
-    const want = k => SF === "all" || SF === k;
-    const enc = encodeURIComponent(term);
-    const [d, bk, mg, gm] = await Promise.all([
-      want("screen") ? api(`/search?q=${enc}`).catch(() => null) : null,
-      f.books && want("books") ? api(`/books/search?q=${enc}`, { quiet: true }).catch(() => null) : null,
-      f.manga && want("manga") ? api(`/manga/search?q=${enc}`, { quiet: true }).catch(() => null) : null,
-      f.games && want("games") ? api(`/games/search?q=${enc}`, { quiet: true }).catch(() => null) : null]);
-    if (q.value.trim() !== term || !q.isConnected) return;   // a newer search (or none) owns the box
-    const screen = (d && d.results) || [], books = ((bk && bk.results) || []).slice(0, SF === "all" ? 6 : 30),
-          manga = ((mg && mg.results) || []).slice(0, SF === "all" ? 6 : 30),
-          games = ((gm && gm.results) || []).slice(0, SF === "all" ? 6 : 30);
-    const sec = (title, html, more) => html ? `${SF === "all" && kinds.length > 2 ? `<div class="rail-head"><h2>${title}</h2>${
-      more ? `<button class="rail-more" data-f="${more}">More ${I.chevR}</button>` : ""}</div>` : ""}<div class="pgrid reveal">${html}</div>` : "";
-    const html = sec("Shows & films", screen.map(posterTile).join(""))
-      + sec("Books", books.map(x => readTile(x, "book")).join(""), "books")
-      + sec("Manga", manga.map(x => readTile(x, "manga")).join(""), "manga")
-      + sec("Games", games.map(gameTile).join(""), "games");
-    box.innerHTML = html || `<div class="empty">No matches for “${esc(term)}”.</div>`;
-    $$(".rail-more[data-f]", box).forEach(b => b.onclick = () => { SF = b.dataset.f; runSearch(); });
-    wireTiles(box, runSearch);
-    wireReadTiles(box, books, manga);
-    wireGameTiles(box, games);
+    const all = SF === "all" && kinds.length > 2;
+    const srcs = SRC.filter(s => s.on && (SF === "all" || SF === s.k));
+    const got = {}, shown = new Set();
+    const cap = SF === "all" ? 6 : 30;
+    // refining a search ("dun" → "dune") keeps the last results up, dimmed, rather than
+    // blanking to skeletons, and swaps them in place without the entrance animation
+    const fresh = !box.querySelector(".ssec");
+    const top = k => Math.max(-1e9, ...(got[k] || []).slice(0, 3).map(x => x.score || 0));
+    const secHTML = s => {
+      const rows = (got[s.k] || []).slice(0, s.k === "screen" ? 24 : cap);
+      if (!rows.length) return "";
+      return `<section class="ssec" data-k="${s.k}">${all ? `<div class="rail-head"><h2>${s.title}</h2>${
+        s.more ? `<button class="rail-more" data-f="${s.more}">More ${I.chevR}</button>` : ""}</div>` : ""
+      }<div class="pgrid${fresh ? " reveal" : ""}">${rows.map(s.tile).join("")}</div></section>`;
+    };
+    const wire = el => {
+      $$(".rail-more[data-f]", el).forEach(b => b.onclick = () => { SF = b.dataset.f; runSearch(); });
+      wireTiles(el, runSearch);
+      wireReadTiles(el, (got.books || []).slice(0, cap), (got.manga || []).slice(0, cap));
+      wireGameTiles(el, (got.games || []).slice(0, cap));
+    };
+    const live = () => my === gen && q.isConnected;
+    const noneMsg = `<div class="empty">No matches for “${esc(term)}”.</div>`;
+    // first paint: every source that's in, best match first (so a book title leads with books)
+    const paint = () => {
+      const ready = srcs.filter(s => s.k in got).sort((a, b) => top(b.k) - top(a.k));
+      ready.forEach(s => shown.add(s.k));
+      const html = ready.map(secHTML).join("");
+      box.classList.remove("stale");
+      box.innerHTML = html || (srcs.some(s => !(s.k in got)) ? skel() : noneMsg);
+      if (html) wire(box);
+    };
+    // a straggler: added under what's already on screen, never shuffling it
+    const append = s => {
+      shown.add(s.k);
+      const html = secHTML(s);
+      const any = box.querySelector(".ssec");
+      if (!html) {
+        if (!any && srcs.every(x => x.k in got)) box.innerHTML = noneMsg;
+        return;
+      }
+      if (!any) box.innerHTML = "";
+      const tmp = document.createElement("div"); tmp.innerHTML = html;
+      const el = tmp.firstElementChild; box.appendChild(el); wire(el);
+    };
+    let painted = false, grace = null;
+    const settle = () => { if (!painted && live()) { painted = true; clearTimeout(grace); paint(); } };
+    srcs.forEach(s => { if (memo.has(`${s.k}:${term}`)) got[s.k] = memo.get(`${s.k}:${term}`); });
+    const todo = srcs.filter(s => !(s.k in got));
+    if (!todo.length) { settle(); return; }
+    if (todo.length < srcs.length) grace = setTimeout(settle, 350);
+    else if (fresh) box.innerHTML = skel();
+    else box.classList.add("stale");
+    await Promise.all(todo.map(async s => {
+      const d = await api(`${s.path}?q=${encodeURIComponent(term)}`, { quiet: s.k !== "screen", signal }).catch(() => null);
+      if (!live()) return;
+      if (d) memo.set(`${s.k}:${term}`, d.results || []);
+      got[s.k] = (d && d.results) || [];
+      if (painted) { append(s); return; }
+      if (srcs.every(x => x.k in got)) settle();
+      else if (!grace) grace = setTimeout(settle, 450);
+    }));
+    settle();
   };
   q.oninput = () => {
     clearTimeout(t);
-    if (q.value.trim().length < 2) { showDiscover(); return; }
-    t = setTimeout(runSearch, 320);
+    if (q.value.trim().length < 2) { gen++; if (ctl) ctl.abort(); box.classList.remove("stale"); showDiscover(); return; }
+    t = setTimeout(runSearch, 180);
   };
+  q.onkeydown = e => { if (e.key === "Enter" && q.value.trim().length >= 2) { clearTimeout(t); runSearch(); q.blur(); } };
   showDiscover();
 };
 
