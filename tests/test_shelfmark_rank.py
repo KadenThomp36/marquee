@@ -90,5 +90,106 @@ class RankReleases(unittest.TestCase):
         self.assertEqual({"a": {"m": "two  lines"}}, main._sm_json('{"a": {"m": "two\n\tlines"}}'))
 
 
+# ---- IRC first: request to "In Calibre" in 30 s (2026-12-10) ----------------------------------
+
+AMLC = ("A Married Little Christmas", ["Abby Jimenez"])
+
+
+def irc(bot, title, size=13_956_546, author="Abby Jimenez"):
+    return {"source": "irc", "source_id": f"!{bot} {title}", "title": title, "size_bytes": size,
+            "format": "epub", "protocol": "dcc", "seeders": None, "indexer": f"IRC:{bot}",
+            "extra": {"author": author, "server": bot}}
+
+
+LIBGEN = {"source": "libgen", "source_id": "libgen:eadf", "protocol": "http", "format": "epub",
+          "size_bytes": 13_956_899, "seeders": None,
+          "title": "A Married Little Christmas 9781538780046; 9781538780060 b f 10196662"}
+AUDIO = {"source": "prowlarr", "source_id": "5:magnet:x", "protocol": "torrent", "seeders": 33,
+         "size_bytes": 329_808_609, "title": "Abby Jimenez  A Married Little Christmas m4a"}
+
+
+class FakeShelfmark:
+    """Stands in for sm_call: answers by `source` param."""
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, method, path, base=None, timeout=20, params=None, **kw):
+        src = (params or {}).get("source", "all")
+        self.calls.append((src, dict(params or {})))
+        a = self.answers.get(src, [])
+        if isinstance(a, Exception):
+            raise a
+        return {"releases": a}
+
+
+class IrcFirst(unittest.TestCase):
+    def setUp(self):
+        self.real = main.sm_call
+
+    def tearDown(self):
+        main.sm_call = self.real
+
+    def find(self, answers, refresh=False):
+        fake = FakeShelfmark(answers)
+        main.sm_call = fake
+        params = {"provider": "openlibrary", "book_id": "OL45896550W", "content_type": "ebook",
+                  "title": AMLC[0], "author": AMLC[1][0]}
+        return main.sm_find_releases("http://shelf", params, *AMLC, refresh=refresh), fake.calls
+
+    def test_irc_copy_with_author_only_in_extra_wins(self):
+        ranked = main.sm_rank_releases([LIBGEN, AUDIO, irc("Firebound", "Abby Jimenez"),
+                                        irc("Bsk", "A Married Little Christmas (Retail)")], *AMLC)
+        self.assertEqual("!Bsk A Married Little Christmas (Retail)", ranked[0][1]["source_id"])
+        self.assertEqual(2, len(ranked))
+
+    def test_irc_hit_skips_prowlarr(self):
+        rels, calls = self.find({"irc": [irc("Bsk", "A Married Little Christmas")]})
+        self.assertEqual(["irc"], [c[0] for c in calls])
+        self.assertNotIn("expand_search", calls[0][1])
+        self.assertEqual(1, len(rels))
+
+    def test_irc_miss_falls_back_to_everything_then_libgen(self):
+        rels, calls = self.find({"irc": [], "all": [AUDIO], "libgen": [LIBGEN]})
+        self.assertEqual(["irc", "all", "libgen"], [c[0] for c in calls])
+        self.assertEqual("libgen:eadf", main.sm_rank_releases(rels, *AMLC)[0][1]["source_id"])
+
+    def test_irc_down_or_prowlarr_erroring_still_finds_libgen(self):
+        req = main.httpx.Request("GET", "http://shelf/api/releases")
+        err = main.httpx.HTTPStatusError("500", request=req, response=main.httpx.Response(500, request=req))
+        rels, calls = self.find({"irc": main.httpx.ReadTimeout("slow"), "all": err, "libgen": [LIBGEN]})
+        self.assertEqual("libgen:eadf", rels[0]["source_id"])
+
+    def test_retry_refreshes_irc(self):
+        _, calls = self.find({"irc": [irc("Bsk", "A Married Little Christmas")]}, refresh=True)
+        self.assertEqual("true", calls[0][1].get("expand_search"))
+
+
+class BotFallback(unittest.TestCase):
+    def req(self, **kw):
+        cands = [dict(irc("Bsk", "A Married Little Christmas (Retail)"), _score=20.0),
+                 dict(irc("Bsk", "A Married Little Christmas"), _score=19.5),
+                 dict(irc("Oatmeal", "A Married Little Christmas"), _score=19.5)]
+        base = {"candidates": main.json.dumps(cands), "tried": main.json.dumps([cands[0]["source_id"]]),
+                "attempts": 1, "manual": 0, "release": main.json.dumps(cands[0]), "progress": 0,
+                "queued_at": (main.datetime.now() - main.timedelta(seconds=30)).isoformat()}
+        base.update(kw)
+        return base
+
+    def test_next_copy_prefers_another_bot(self):
+        self.assertEqual("!Oatmeal A Married Little Christmas", main._sm_next_copy(self.req())["source_id"])
+
+    def test_a_silent_bot_counts_as_stalled_after_25_s(self):
+        now = main.datetime.now()
+        self.assertTrue(main._sm_bot_stalled(self.req(), "resolving", {"progress": 0}, now))
+        fresh = self.req(queued_at=(now - main.timedelta(seconds=10)).isoformat())
+        self.assertFalse(main._sm_bot_stalled(fresh, "resolving", {"progress": 0}, now))
+        self.assertFalse(main._sm_bot_stalled(self.req(), "downloading", {"progress": 12}, now))
+
+    def test_torrents_are_never_cut_off_for_starting_slowly(self):
+        torrent = dict(AUDIO, protocol="torrent")
+        r = self.req(release=main.json.dumps(torrent))
+        self.assertFalse(main._sm_bot_stalled(r, "downloading", {"progress": 0}, main.datetime.now()))
+
+
 if __name__ == "__main__":
     unittest.main()

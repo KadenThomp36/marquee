@@ -8356,7 +8356,14 @@ SM_FALLBACK_WINDOW = 3.0          # only fall back to copies within this many po
 SM_STALL_MINUTES = 12             # "Stalled" this long counts as a failed copy
 SM_DEAD_MINUTES = 3               # …or this long when it's stalled with no seeders at all
 SM_LOST_MINUTES = 3               # a queued copy Shelfmark no longer lists
-SM_TICK = 5
+SM_TICK = 2                       # the goal is request to "In Calibre" in 30 s
+SM_DCC_STALL_SECONDS = 25         # an IRC bot that hasn't started sending by now: try another bot
+# Asked first, on their own: IRCHighway #ebooks answers in ~10 s and a bot sends the file in
+# seconds (2026-12-10: 13 MB EPUB in Calibre 9 s after queueing). Prowlarr alone takes minutes.
+SM_FAST_SOURCES = ("irc",)
+# Asked on their own when nothing else has a good copy: LibGen has new ebooks long before
+# anyone seeds a torrent, but downloads at ~35 KB/s.
+SM_DIRECT_SOURCES = ("libgen",)
 
 _SM_STOP = {"the", "a", "an", "of", "and", "or", "in", "on", "to", "for", "with", "by", "at", "from", "de", "la", "le"}
 _SM_JARGON = {"epub", "mobi", "azw", "azw3", "pdf", "txt", "ebook", "ebooks", "book", "retail", "kindle", "edition",
@@ -8414,7 +8421,11 @@ def sm_score_release(rel, title, authors):
     first = (authors or [None])[0]
     surname = (_sm_words(first) or [None])[-1] if first else None
     if surname:
-        s += 3.0 if surname in tw else -1.5
+        # IRC releases keep the author out of the title and in extra.author
+        by = set(_sm_words((rel.get("extra") or {}).get("author") or "")) if isinstance(rel.get("extra"), dict) else set()
+        s += 3.0 if (surname in tw or surname in by) else -1.5
+    if re.search(r"\bretail\b", t):
+        s += 0.5
     # omnibuses and packs aren't the book you asked for, unless you asked for one
     if _SM_BUNDLE.search(t) and not _SM_BUNDLE.search((title or "").lower()):
         s -= 4
@@ -8428,7 +8439,8 @@ def sm_score_release(rel, title, authors):
         s -= 6
     seeds = rel.get("seeders")
     if seeds is None:
-        s += 2.0 if rel.get("protocol") == "usenet" else 0.0
+        # an IRC bot sends the whole file in seconds; LibGen never stalls but crawls
+        s += {"usenet": 2.0, "dcc": 5.0, "http": 3.0, "https": 3.0}.get(rel.get("protocol"), 0.0)
     elif int(seeds) == 0:
         s -= 5
     else:
@@ -8558,7 +8570,7 @@ def _sm_queue(con, req, rel, base):
     tried = json.loads(req["tried"] or "[]") + [rel["source_id"]]
     _sm_set(con, req["id"], state="downloading", task_id=rel["source_id"], release=json.dumps(body),
             tried=json.dumps(tried), attempts=(req["attempts"] or 0) + 1, progress=0,
-            message="Queued", stalled_since=None, lost_since=None)
+            message="Queued", stalled_since=None, lost_since=None, queued_at=datetime.now().isoformat())
 
 
 # ---- what's already in Calibre ----------------------------------------------------
@@ -8660,9 +8672,72 @@ _sm_finding = set()
 _sm_lock = threading.Lock()
 
 
+def _sm_get_releases(base, params, timeout=240):
+    return (sm_call("GET", "/api/releases", base=base, timeout=timeout, params=params) or {}).get("releases") or []
+
+
+def sm_find_releases(base, params, title, authors, refresh=False):
+    """Every copy worth considering, fastest sources first. IRC answers in seconds; when it
+    has a good copy, Prowlarr's minutes-long search is skipped. Otherwise all sources
+    together, then the direct ones (LibGen) on their own, so a slow Prowlarr can't starve
+    them. `refresh` asks IRC afresh: Shelfmark caches even an empty IRC answer for 30 days."""
+    rels, seen = [], set()
+
+    def merge(found):
+        for r in found:
+            sid = r.get("source_id") or ""
+            if not sid or sid not in seen:
+                seen.add(sid)
+                rels.append(r)
+
+    for src in SM_FAST_SOURCES:
+        try:
+            merge(_sm_get_releases(base, {**params, "source": src, **({"expand_search": "true"} if refresh else {})}, timeout=60))
+        except Exception as e:  # noqa: BLE001 — IRC down or slow just means the slow path
+            log.info("book search: %s failed: %s", src, e)
+    if sm_rank_releases(rels, title, authors):
+        return rels
+    # Shelfmark's server drops a long-running request (~100 s) while Prowlarr is still
+    # fanning out, but keeps going and caches the answer: asking again gets it fast.
+    combined, first_error = [], None
+    for attempt in range(3):
+        try:
+            combined = _sm_get_releases(base, params)
+            break
+        except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as e:
+            if attempt == 2:
+                first_error = e
+            else:
+                time.sleep(10 * (attempt + 1))
+        except httpx.HTTPStatusError as e:   # an indexer timing out: the direct sources may still have it
+            first_error = e
+            break
+    if first_error is None and not combined:
+        # Some indexers file ebooks under Other (8000), not Books (7000), and
+        # Shelfmark's own auto-expand is skipped whenever any indexer times out.
+        try:
+            combined = _sm_get_releases(base, {**params, "expand_search": "true"})
+        except (httpx.RemoteProtocolError, httpx.ReadTimeout):
+            time.sleep(10)        # dropped while still searching: the answer is cached
+            combined = _sm_get_releases(base, {**params, "expand_search": "true"})
+        except httpx.HTTPStatusError:
+            pass
+    merge(combined)
+    if sm_rank_releases(rels, title, authors):
+        return rels
+    for src in SM_DIRECT_SOURCES:
+        try:
+            merge(_sm_get_releases(base, {**params, "source": src}, timeout=120))
+        except Exception as e:  # noqa: BLE001
+            log.info("book search: %s failed: %s", src, e)
+    if not rels and isinstance(first_error, httpx.ConnectError):
+        raise first_error
+    return rels
+
+
 def _sm_find(rid):
     """Find and rank copies for one request, then queue the best. Runs on its own thread:
-    the releases call alone takes 30 s to 2 min."""
+    IRC answers in ~10 s, but the fallback through Prowlarr takes 30 s to 2 min."""
     try:
         base = shelfmark_url()
         with db() as con:
@@ -8672,26 +8747,7 @@ def _sm_find(rid):
         authors = [a.strip() for a in (req["author"] or "").split(",") if a.strip()]
         params = {"provider": req["provider"] or "openlibrary", "book_id": req["provider_id"],
                   "content_type": "ebook", "title": req["title"], "author": authors[0] if authors else ""}
-        # Shelfmark's server drops a long-running request (~100 s) while Prowlarr is still
-        # fanning out, but keeps going and caches the answer: asking again gets it fast.
-        for attempt in range(3):
-            try:
-                rels = (sm_call("GET", "/api/releases", base=base, timeout=240, params=params) or {}).get("releases") or []
-                break
-            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
-                if attempt == 2:
-                    raise
-                time.sleep(10 * (attempt + 1))
-        if not rels:
-            # Some indexers file ebooks under Other (8000), not Books (7000), and
-            # Shelfmark's own auto-expand is skipped whenever any indexer times out.
-            try:
-                rels = (sm_call("GET", "/api/releases", base=base, timeout=240,
-                                params={**params, "expand_search": "true"}) or {}).get("releases") or []
-            except (httpx.RemoteProtocolError, httpx.ReadTimeout):
-                time.sleep(10)        # dropped while still searching: the answer is cached
-                rels = (sm_call("GET", "/api/releases", base=base, timeout=240,
-                                params={**params, "expand_search": "true"}) or {}).get("releases") or []
+        rels = sm_find_releases(base, params, req["title"], authors, refresh=bool(req["refresh"]))
         ranked = sm_rank_releases(rels, req["title"], authors)
         picks = [dict(r, _score=round(s, 2)) for s, r in ranked[:12]]
         seen = {r["source_id"] for r in picks}
@@ -8702,7 +8758,7 @@ def _sm_find(rid):
             cur = con.execute("SELECT * FROM book_requests WHERE id=?", (rid,)).fetchone()
             if not cur or cur["state"] != "finding":
                 return                                       # cancelled while we looked
-            _sm_set(con, rid, candidates=json.dumps(candidates))
+            _sm_set(con, rid, candidates=json.dumps(candidates), refresh=0)
             if not picks:
                 _sm_set(con, rid, state="pick" if candidates else "failed",
                         message=("No copy matched well enough. Pick one from the list." if candidates
@@ -8719,26 +8775,48 @@ def _sm_find(rid):
             _sm_finding.discard(rid)
 
 
+def _sm_next_copy(req):
+    """The next near-best copy to try on our own, or None. Copies from an indexer (an IRC
+    bot) that already let this request down go last."""
+    cands = json.loads(req["candidates"] or "[]")
+    tried = set(json.loads(req["tried"] or "[]"))
+    best = max((c.get("_score") for c in cands if c.get("_score") is not None), default=None)
+    if best is None or (req["attempts"] or 0) >= SM_MAX_TRIES or req["manual"]:
+        return None
+    bad = {c.get("indexer") for c in cands if c["source_id"] in tried and c.get("indexer")}
+    ok = [c for c in cands if c.get("_score") is not None and c["source_id"] not in tried
+          and c["_score"] >= best - SM_FALLBACK_WINDOW]
+    ok.sort(key=lambda c: c.get("indexer") in bad)     # stable: score order within each group
+    return ok[0] if ok else None
+
+
 def _sm_fail_copy(con, req, why, base):
     """A copy didn't make it: fall back to a near-best one, or hand the choice over."""
     try:
         sm_call("DELETE", f"/api/download/{req['task_id']}/cancel", base=base, timeout=15)
     except Exception:  # noqa: BLE001
         pass
-    cands = json.loads(req["candidates"] or "[]")
-    tried = set(json.loads(req["tried"] or "[]"))
-    best = max((c.get("_score") for c in cands if c.get("_score") is not None), default=None)
-    if best is not None and (req["attempts"] or 0) < SM_MAX_TRIES and not req["manual"]:
-        for c in cands:
-            if c.get("_score") is not None and c["source_id"] not in tried and c["_score"] >= best - SM_FALLBACK_WINDOW:
-                try:
-                    _sm_queue(con, req, c, base)
-                    _sm_set(con, req["id"], message=f"Trying another copy ({why.lower()})")
-                    return
-                except Exception as e:  # noqa: BLE001
-                    log.warning("book request %s: fallback failed: %s", req["id"], e)
-                    break
+    c = _sm_next_copy(req)
+    if c is not None:
+        try:
+            _sm_queue(con, req, c, base)
+            _sm_set(con, req["id"], message=f"Trying another copy ({why.lower()})")
+            return
+        except Exception as e:  # noqa: BLE001
+            log.warning("book request %s: fallback failed: %s", req["id"], e)
     _sm_set(con, req["id"], state="pick", task_id=None, message=f"{why}. Pick another copy.")
+
+
+def _sm_bot_stalled(req, bucket, it, now):
+    """An IRC copy that hasn't started sending SM_DCC_STALL_SECONDS after it was queued."""
+    rel = json.loads(req["release"]) if req["release"] else {}
+    if rel.get("protocol") != "dcc" or not req["queued_at"]:
+        return False
+    if bucket not in ("queued", "resolving", "locating", "downloading"):
+        return False
+    if float(it.get("progress") or 0) > 0 or (req["progress"] or 0) > 0:
+        return False
+    return (now - datetime.fromisoformat(req["queued_at"])).total_seconds() > SM_DCC_STALL_SECONDS
 
 
 def shelfmark_tick():
@@ -8789,6 +8867,10 @@ def shelfmark_tick():
                 why = "Calibre can't import that format" if "format not supported" in msg.lower() else \
                       ("That copy was cancelled" if bucket == "cancelled" else (msg or "That copy failed"))
                 _sm_fail_copy(con, req, why, base)
+            elif _sm_bot_stalled(req, bucket, it, now) and _sm_next_copy(req) is not None:
+                # Shelfmark would wait 2 minutes for a bot that's offline or has its own queue;
+                # another bot with the same file is seconds away. With no other copy, keep waiting.
+                _sm_fail_copy(con, req, "That bot didn't answer", base)
             else:
                 prog = max(req["progress"] or 0, float(it.get("progress") or 0))   # only ever forward
                 state = "importing" if "waiting for completed" in msg.lower() else "downloading"
@@ -8961,7 +9043,8 @@ def book_request_retry(rid: int, user=Depends(current_user)):
     with db() as con:
         _sm_owned(con, rid, user)
         _sm_set(con, rid, state="finding", message="Looking for copies", candidates=None, tried="[]",
-                attempts=0, progress=0, task_id=None, release=None, manual=0, finished_at=None)
+                attempts=0, progress=0, task_id=None, release=None, manual=0, finished_at=None,
+                refresh=1)        # ask IRC afresh: Shelfmark keeps even an empty IRC answer for 30 days
         return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"])
 
 
@@ -11205,6 +11288,8 @@ def startup():
                      "ALTER TABLE reading_sessions ADD COLUMN start_fraction REAL",
                      "ALTER TABLE reading_sessions ADD COLUMN end_fraction REAL",
                      "ALTER TABLE reading_sessions ADD COLUMN meta TEXT",
+                     "ALTER TABLE book_requests ADD COLUMN refresh INTEGER DEFAULT 0",
+                     "ALTER TABLE book_requests ADD COLUMN queued_at TEXT",
                      "ALTER TABLE game_accounts ADD COLUMN history TEXT",
                      "ALTER TABLE game_accounts ADD COLUMN token TEXT",
                      # SQLite can't ADD a UNIQUE column; a unique index is the same
