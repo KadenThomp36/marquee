@@ -16,6 +16,8 @@ is gone.
   follow the airing preference and its lead time.
 - Portrait photos keep their shape as avatars, history pages keep their dates and tabs
   straight, and a recap with nothing in it says so.
+- At the largest text sizes, the season and series complete card scrolls instead of
+  running off the screen.
 
 ## 1.0 (4) — faster, better search (2026-12-10)
 

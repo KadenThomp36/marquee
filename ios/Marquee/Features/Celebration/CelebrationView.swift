@@ -54,11 +54,20 @@ struct CelebrationView: View {
                 ConfettiCanvas(start: confettiStart, rich: isSeries)
                     .allowsHitTesting(false)
             }
-            card
         }
         .ignoresSafeArea()
         .contentShape(.rect)
         .onTapGesture { dismiss() }
+        .overlay {
+            // At accessibility text sizes the card is taller than the phone.
+            ViewThatFits(in: .vertical) {
+                card
+                ScrollView { card }
+                    .scrollIndicators(.hidden)
+            }
+            .contentShape(.rect)
+            .onTapGesture { dismiss() }
+        }
         .sensoryFeedback(.impact(weight: .heavy), trigger: stamped)
         .sensoryFeedback(.success, trigger: lettersIn)
         .accessibilityElement(children: .contain)
