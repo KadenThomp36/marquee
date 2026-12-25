@@ -23,13 +23,14 @@ object Navigator {
     private fun feature(name: String?): Any? {
         val n = name?.lowercase()?.trim() ?: return NextHome
         return when {
+            // Before "watch" and "read", so "watch history" isn't taken for Up Next.
+            "history" in n -> HistoryRoute
             "next" in n || "watch" in n -> NextHome
             "upcoming" in n || "calendar" in n -> UpcomingHome
             "request" in n -> BookRequestsRoute()
             "read" in n || "book" in n -> ReadingShelfRoute("book")
             "library" in n || "show" in n || "film" in n || "movie" in n -> LibraryHome()
             "search" in n || "discover" in n -> SearchHome()
-            "history" in n -> HistoryRoute
             "list" in n -> ListsRoute
             "notification" in n || "inbox" in n -> NotificationsRoute
             "setting" in n -> SettingsRoute

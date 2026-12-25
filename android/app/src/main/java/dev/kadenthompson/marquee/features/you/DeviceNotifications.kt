@@ -107,11 +107,17 @@ fun HomeScreenGroup() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val mgr = remember { androidx.glance.appwidget.GlanceAppWidgetManager(ctx) }
+    var note by remember { mutableStateOf<String?>(null) }
+    fun pin(receiver: Class<out androidx.glance.appwidget.GlanceAppWidgetReceiver>) = scope.launch {
+        val asked = runCatching { mgr.requestPinGlanceAppWidget(receiver) }.getOrDefault(false)
+        note = if (asked) null else "Your launcher can't pin widgets from here. Add it from the launcher's widget picker."
+    }
     SettingsGroup("Home screen", "Widgets refresh when Home loads and every half hour; their buttons work without opening the app. Long-press the app icon for shortcuts.") {
         ChipRow {
-            ChipButton("Up Next widget") { scope.launch { runCatching { mgr.requestPinGlanceAppWidget(dev.kadenthompson.marquee.widget.UpNextWidgetReceiver::class.java) } } }
-            ChipButton("Episodes waiting") { scope.launch { runCatching { mgr.requestPinGlanceAppWidget(dev.kadenthompson.marquee.widget.WaitingWidgetReceiver::class.java) } } }
-            ChipButton("Reading widget") { scope.launch { runCatching { mgr.requestPinGlanceAppWidget(dev.kadenthompson.marquee.widget.ReadingWidgetReceiver::class.java) } } }
+            ChipButton("Up Next widget") { pin(dev.kadenthompson.marquee.widget.UpNextWidgetReceiver::class.java) }
+            ChipButton("Episodes waiting") { pin(dev.kadenthompson.marquee.widget.WaitingWidgetReceiver::class.java) }
+            ChipButton("Reading widget") { pin(dev.kadenthompson.marquee.widget.ReadingWidgetReceiver::class.java) }
         }
+        note?.let { Text(it, style = T.caption, color = C.inkSoft) }
     }
 }

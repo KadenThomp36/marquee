@@ -93,6 +93,7 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 
@@ -139,7 +140,8 @@ fun NextScreen() {
     suspend fun punch(show: ShowCard) {
         val ep = show.nextEp ?: return
         val c = session.client ?: return
-        data.mutate { it.copy(recent = listOf(WatchEntry(show.id, show.title, show.poster, ep.season, ep.number, ep.title, MQTime.stamp(), 1)) + it.recent) }
+        val entry = WatchEntry(show.id, show.title, show.poster, ep.season, ep.number, ep.title, MQTime.stamp(), 1)
+        data.mutate { it.copy(recent = listOf(entry) + it.recent) }
         try {
             val r: MarkResponse = c.post("show/${show.id}/watch", body("season" to ep.season, "number" to ep.number))
             r.show?.let { u -> data.mutate { apply(u, it) } }
@@ -148,9 +150,11 @@ fun NextScreen() {
                 val res = snackbar.showSnackbar("Punched ${ep.code} · ${show.displayTitle}", actionLabel = "Open", duration = SnackbarDuration.Short)
                 if (res == SnackbarResult.ActionPerformed) nav.push(EpisodeRoute(show.id, ep.season, ep.number))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             session.handle(e)
-            data.mutate { it.copy(recent = it.recent.drop(1)) }
+            data.mutate { it.copy(recent = it.recent - entry) }
             scope.launch { snackbar.showSnackbar("Couldn't mark it: ${e.friendly}") }
         }
     }

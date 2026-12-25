@@ -103,7 +103,9 @@ import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** How each Shelfmark phase reads on a title's page: label, icon, tone. */
@@ -155,7 +157,6 @@ fun BookRequestControl(bookId: Int, title: String, cover: String?) {
     val enabled = session.bookRequestConfig?.isEnabled == true
 
     suspend fun load() {
-        if (!enabled) { loaded = true; return }
         runCatching { session.client?.get<BookRequestList>("book-requests", mapOf("book_id" to bookId.toString())) }.getOrNull()?.let {
             request = it.requests?.firstOrNull(); inCalibre = it.inCalibre
         }
@@ -168,11 +169,19 @@ fun BookRequestControl(bookId: Int, title: String, cover: String?) {
             val created: BookRequest = c.post("book-requests", body("book_id" to bookId))
             request = created
             if (created.already == true) notice = if (created.isMine) "You'd already asked for this one." else "${created.requestedBy ?: "Someone"} had already asked for this one."
-        } catch (e: ApiError.Http) { failure = e.friendly; notFound = e.status == 404 } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+        } catch (e: ApiError.Http) { failure = e.friendly; notFound = e.status == 404 } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
-    suspend fun act(verb: String) { val id = request?.id ?: return; runCatching { session.client?.post<BookRequest>("book-requests/$id/$verb") }.getOrNull()?.let { request = it } }
+    // create() and act() can run in the detail sheet's scope, so closing the sheet cancels them: that isn't a failure
+    suspend fun act(verb: String) {
+        val id = request?.id ?: return
+        failure = null; notFound = false
+        try { session.client?.post<BookRequest>("book-requests/$id/$verb")?.let { request = it } }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly }
+    }
 
-    LaunchedEffect(bookId) { session.loadBookRequestConfig(); load() }
+    LaunchedEffect(bookId) { session.loadBookRequestConfig() }
+    // Keyed on `enabled`: the config can also arrive later, from another screen's fetch.
+    LaunchedEffect(bookId, enabled) { if (enabled) load() }
     val active = request?.phase?.isActive == true
     LaunchedEffect(active) { while (active) { delay(4000); load(); if (request?.phase?.isActive != true) break } }
 
@@ -287,7 +296,7 @@ fun BookRequestDetailSheet(
     }
     if (picking && shown != null) CopyPickerSheet(shown, onDismiss = { picking = false }) { current = it; onUpdate(it) }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, containerColor = C.panelRaised,
-        title = { Text(if (shown?.isMine == true) "Delete your request?" else "Delete ${shown?.requestedBy ?: "their"}’s request?", style = T.headline, color = C.ink) },
+        title = { Text(if (shown?.isMine == true) "Delete your request?" else "Delete ${shown?.requestedBy?.let { "${it}’s" } ?: "their"} request?", style = T.headline, color = C.ink) },
         text = { Text("The request comes off the list for everyone${if (phase?.isActive == true) " and its download stops" else ""}. ${if (isInCalibre) "The copy in Calibre stays." else "Nothing in Calibre changes."}", style = T.body, color = C.inkSoft) },
         confirmButton = { TextButton({
             confirmDelete = false
@@ -426,7 +435,7 @@ fun BookRequestsScreen(initialQuery: String?) {
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf(initialQuery ?: "") }
     var results by remember { mutableStateOf<List<ShelfmarkBook>?>(null) }
-    var unavailable by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var requests by remember { mutableStateOf<List<BookRequest>?>(null) }
     var enabled by remember { mutableStateOf<Boolean?>(null) }
     var confirm by remember { mutableStateOf<ShelfmarkBook?>(null) }
@@ -442,8 +451,14 @@ fun BookRequestsScreen(initialQuery: String?) {
         val q = query.trim()
         if (q.length < 2) { results = null; return@LaunchedEffect }
         delay(500)
-        val r = runCatching { session.client?.get<ShelfmarkSearchResponse>("book-requests/search", mapOf("q" to q)) }.getOrNull()
-        results = r?.results ?: emptyList(); unavailable = r?.unavailable == true
+        try {
+            val r = session.client!!.get<ShelfmarkSearchResponse>("book-requests/search", mapOf("q" to q))
+            results = r.results ?: emptyList()
+            searchError = if (r.unavailable == true) "The book downloader didn’t answer. Try again in a bit." else null
+        } catch (e: Exception) {
+            ensureActive()   // a newer query replaced this one; its results stand
+            results = emptyList(); searchError = e.friendly
+        }
     }
     fun replace(u: BookRequest) { requests = requests?.map { if (it.id == u.id) u else it } }
 
@@ -451,10 +466,11 @@ fun BookRequestsScreen(initialQuery: String?) {
             item { FilterField(query, { query = it }, "Title or author", icon = Icons.Filled.Search) }
             item { failure?.let { ErrorLine(it) } }
             val res = results
+            val err = searchError
             when {
                 query.trim().length < 2 -> item { Text("Search by title or author. A request finds an ebook and files it into Calibre, usually within a few minutes.", style = T.caption, color = C.inkMuted) }
                 res == null -> items(3) { Skeleton(height = 80.dp) }
-                unavailable -> item { Text("The book downloader didn’t answer. Try again in a bit.", style = T.caption, color = C.inkMuted) }
+                err != null -> item { Text(err, style = T.caption, color = C.inkMuted) }
                 res.isEmpty() -> item { Text("Nothing found for “${query.trim()}”. Try the author’s surname, or fewer words.", style = T.caption, color = C.inkMuted) }
                 else -> items(res, key = { it.key }) { b ->
                     Row(Modifier.fillMaxWidth().mqPanel().padding(11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {

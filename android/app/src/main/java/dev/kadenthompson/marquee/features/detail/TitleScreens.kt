@@ -92,6 +92,7 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // ================= Episode
@@ -205,8 +206,9 @@ fun MovieScreen(movieId: Int) {
         val c = session.client ?: return@LaunchedEffect
         providers = runCatching { c.get<WatchProviders>("watch_providers/movie/$movieId") }.getOrNull()
         session.loadRequestConfig(); refreshRequest()
-        while (request?.isBusy == true) { kotlinx.coroutines.delay(8000); refreshRequest() }
     }
+    // Keyed on isBusy so a request made from this screen starts the polling too.
+    LaunchedEffect(request?.isBusy) { while (request?.isBusy == true) { delay(8000); refreshRequest() } }
 
     fun setState(state: String, rating: Int? = null) = scope.launch {
         data.mutate { it.copy(state = if (state == "none") null else state, myRating = rating ?: it.myRating) }
@@ -253,7 +255,7 @@ fun MovieScreen(movieId: Int) {
                     WhereToWatch(providers, request?.state == RequestState.AVAILABLE)
                     m.info?.cast?.takeIf { it.isNotEmpty() }?.let { DetailSection("Cast") { CastStrip(it) { id -> nav.push(PersonRoute(id)) } } }
                 }, trailing = {
-                    ReviewsSection("movie", movieId, "this film", m.isWatched)
+                    ReviewsSection("movie", movieId.toLong(), "this film", m.isWatched)
                 })
             }
             data.error != null -> ErrorState(data.error!!) { data.refresh() }
@@ -261,7 +263,13 @@ fun MovieScreen(movieId: Int) {
         }
     }
     if (gallery) ArtworkGallery("movie", movieId, m?.displayTitle ?: "", onDismiss = { gallery = false })
-    if (requestSheet) request?.let { MovieRequestSheet(movieId, it, onDismiss = { requestSheet = false }) { refreshRequest() } }
+    if (requestSheet) request?.let { st ->
+        MovieRequestSheet(movieId, st, onDismiss = { requestSheet = false }) {
+            // Overseerr takes a beat to reflect a new request, so ask twice. The second ask outlives the sheet.
+            scope.launch { delay(4000); refreshRequest() }
+            refreshRequest()
+        }
+    }
 }
 
 // ================= Person

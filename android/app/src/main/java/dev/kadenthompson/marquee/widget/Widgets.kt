@@ -95,7 +95,8 @@ class IncrementAction : ActionCallback {
         val item = parameters[ItemKey] ?: return
         val progress = parameters[ProgressKey] ?: return
         val client = Background.client(context) ?: return
-        runCatching { client.send("$kind/$item/state", body("progress" to progress)) }
+        val ok = runCatching { client.send("$kind/$item/state", body("progress" to progress)) }.isSuccess
+        if (!ok) withContext(Dispatchers.Main) { Toast.makeText(context, "Couldn't reach your Marquee server", Toast.LENGTH_SHORT).show() }
         runCatching { WidgetData.publish(context, client.get<Dashboard>("dashboard"), client) }.onFailure { RefreshWorker.now(context) }
     }
 }

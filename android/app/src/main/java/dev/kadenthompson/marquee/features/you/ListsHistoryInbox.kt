@@ -80,9 +80,11 @@ import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.OnArtBadge
 import dev.kadenthompson.marquee.features.common.ProgressBar
 import dev.kadenthompson.marquee.features.detail.mqFieldColors
+import dev.kadenthompson.marquee.features.requests.ErrorLine
 import dev.kadenthompson.marquee.model.AppNotification
 import dev.kadenthompson.marquee.model.CreatedList
 import dev.kadenthompson.marquee.model.ListDetail
+import dev.kadenthompson.marquee.model.ListItem
 import dev.kadenthompson.marquee.model.ListVisibility
 import dev.kadenthompson.marquee.model.ListsResponse
 import dev.kadenthompson.marquee.model.MembersResponse
@@ -99,9 +101,15 @@ import dev.kadenthompson.marquee.nav.MovieRoute
 import dev.kadenthompson.marquee.nav.Navigator
 import dev.kadenthompson.marquee.nav.ShowRoute
 import dev.kadenthompson.marquee.nav.push
+import dev.kadenthompson.marquee.net.MarqueeClient
 import dev.kadenthompson.marquee.net.body
+import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 private fun visIcon(v: ListVisibility) = when (v) { ListVisibility.PRIVATE -> Icons.Filled.Lock; ListVisibility.PUBLIC -> Icons.Filled.Public; ListVisibility.COLLAB -> Icons.Filled.Group }
@@ -114,7 +122,9 @@ fun ListsScreen() {
     val scope = rememberCoroutineScope()
     val data = rememberRemote<ListsResponse>("lists") { it.get("lists") }
     var creating by remember { mutableStateOf(false) }
-    ScreenScaffold("Lists", { nav.popBackStack() }, actions = { IconButton({ creating = true }) { Icon(Icons.Filled.Add, "New list", tint = C.brass) } }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    ScreenScaffold("Lists", { nav.popBackStack() }, actions = { IconButton({ failure = null; creating = true }) { Icon(Icons.Filled.Add, "New list", tint = C.brass) } }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
         val v = data.value
         LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -128,17 +138,21 @@ fun ListsScreen() {
             }
         }
     }
-    if (creating) NewListSheet(onDismiss = { creating = false }) { name, vis, shared ->
+    if (creating) NewListSheet(busy, failure, onDismiss = { creating = false }) { name, vis, shared ->
         scope.launch {
             val c = session.client ?: return@launch
-            runCatching { c.post<CreatedList>("lists", body("name" to name, "visibility" to vis.key, "shared_with" to shared)) }.onSuccess { nav.push(ListRoute(it.id)) }
-            data.refresh()
+            busy = true; failure = null
+            try {
+                val made: CreatedList = c.post("lists", body("name" to name, "visibility" to vis.key, "shared_with" to shared))
+                creating = false
+                data.refresh(); nav.push(ListRoute(made.id))
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
         }
     }
 }
 
 @Composable
-private fun NewListSheet(onDismiss: () -> Unit, onCreate: (String, ListVisibility, List<Int>) -> Unit) {
+private fun NewListSheet(busy: Boolean, failure: String?, onDismiss: () -> Unit, onCreate: (String, ListVisibility, List<Int>) -> Unit) {
     var name by remember { mutableStateOf("") }
     var vis by remember { mutableStateOf(ListVisibility.PRIVATE) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
@@ -147,7 +161,8 @@ private fun NewListSheet(onDismiss: () -> Unit, onCreate: (String, ListVisibilit
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Name", color = C.inkMuted) }, colors = mqFieldColors())
             Segmented(ListVisibility.entries.map { it.label }, vis.ordinal) { vis = ListVisibility.entries[it] }
             Text(vis.explanation, style = T.caption, color = C.inkMuted)
-            PrimaryButton("Create", { onCreate(name.trim(), vis, emptyList()); onDismiss() }, enabled = name.isNotBlank())
+            failure?.let { ErrorLine(it) }
+            PrimaryButton("Create", { onCreate(name.trim(), vis, emptyList()) }, enabled = name.isNotBlank(), busy = busy)
         }
     }
 }
@@ -158,10 +173,32 @@ fun ListScreen(listId: Int) {
     val session = LocalSession.current
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
     val data = rememberRemote<ListDetail>("list-$listId") { it.get("list/$listId") }
     var settings by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val l = data.value
+
+    fun without(item: ListItem) = data.value?.items.orEmpty().filterNot { it.uniqueId == item.uniqueId }
+    fun remove(item: ListItem) = scope.launch {
+        val at = data.value?.items.orEmpty().indexOfFirst { it.uniqueId == item.uniqueId }
+        if (at < 0) return@launch
+        data.mutate { it.copy(items = without(item)) }
+        try {
+            session.client?.send("list/$listId/item", body("item_type" to item.type, "item_id" to item.id, "remove" to true))
+            session.refreshListMembership()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            data.mutate { d -> d.copy(items = without(item).toMutableList().apply { add(minOf(at, size), item) }) }
+            snackbar.showSnackbar("Couldn't save: ${e.friendly}")
+        }
+    }
+    fun delete() = scope.launch {
+        try {
+            session.client?.sendDelete("list/$listId")
+            session.refreshListMembership(); nav.popBackStack()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar("Couldn't delete the list: ${e.friendly}") }
+    }
+
     ScreenScaffold(l?.name ?: "List", { nav.popBackStack() }, actions = {
         if (l?.isOwner == true) IconButton({ settings = true }) { Icon(Icons.Filled.Tune, "List settings", tint = C.inkSoft) }
     }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
@@ -180,10 +217,7 @@ fun ListScreen(listId: Int) {
                     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { nav.push(if (it.isShow) ShowRoute(it.id) else MovieRoute(it.id)) }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box {
                             Poster(it.poster, Modifier.fillMaxWidth())
-                            if (l.editable) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(CircleShape).background(C.ground.copy(alpha = 0.7f)).clickable {
-                                data.mutate { d -> d.copy(items = d.items.filterNot { x -> x.uniqueId == it.uniqueId }) }
-                                scope.launch { runCatching { session.client?.send("list/$listId/item", body("item_type" to it.type, "item_id" to it.id, "remove" to true)) }; session.refreshListMembership() }
-                            }, contentAlignment = Alignment.Center) { Icon(Icons.Filled.RemoveCircle, "Remove from list", tint = C.velvet, modifier = Modifier.size(18.dp)) }
+                            if (l.editable) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(CircleShape).background(C.ground.copy(alpha = 0.7f)).clickable { remove(it) }, contentAlignment = Alignment.Center) { Icon(Icons.Filled.RemoveCircle, "Remove from list", tint = C.velvet, modifier = Modifier.size(18.dp)) }
                             if (it.isComplete) OnArtBadge("Done", Modifier.align(Alignment.BottomStart).padding(5.dp))
                         }
                         Text(it.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -198,7 +232,7 @@ fun ListScreen(listId: Int) {
     if (settings && l != null) ListSettingsSheet(l, onDismiss = { settings = false }, onSaved = { data.refresh() }, onDelete = { settings = false; confirmDelete = true })
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, containerColor = C.panelRaised,
         title = { Text("Delete ${l?.name}?", style = T.headline, color = C.ink) }, text = { Text("The list goes; the titles on it stay where they are.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmDelete = false; scope.launch { runCatching { session.client?.sendDelete("list/$listId") }; session.refreshListMembership(); nav.popBackStack() } }) { Text("Delete", color = C.velvet) } },
+        confirmButton = { TextButton({ confirmDelete = false; delete() }) { Text("Delete", color = C.velvet) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel", color = C.brass) } })
 }
 
@@ -209,6 +243,16 @@ private fun ListSettingsSheet(l: ListDetail, onDismiss: () -> Unit, onSaved: () 
     var vis by remember { mutableStateOf(ListVisibility.of(l.visibility)) }
     var shared by remember { mutableStateOf(l.sharedWith?.toSet() ?: emptySet()) }
     var members by remember { mutableStateOf<List<Person>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    fun save() = scope.launch {
+        busy = true; failure = null
+        try {
+            session.client?.send("list/${l.id}/visibility", body("visibility" to vis.key, "shared_with" to if (vis == ListVisibility.COLLAB) shared.toList() else null))
+            onDismiss()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly }
+        finally { busy = false; onSaved() }   // reload even if the sheet was closed mid-request: the server may have saved it
+    }
     LaunchedEffect(Unit) { members = runCatching { session.client?.get<MembersResponse>("members")?.members }.getOrNull()?.filter { it.isMe != true && !it.username.equals(session.me?.username, true) } ?: emptyList() }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -224,7 +268,8 @@ private fun ListSettingsSheet(l: ListDetail, onDismiss: () -> Unit, onSaved: () 
                     }
                 }
             }
-            PrimaryButton("Save", { scope.launch { runCatching { session.client?.send("list/${l.id}/visibility", body("visibility" to vis.key, "shared_with" to if (vis == ListVisibility.COLLAB) shared.toList() else null)) }; onSaved(); onDismiss() } })
+            failure?.let { ErrorLine(it) }
+            PrimaryButton("Save", { save() }, busy = busy)
             if (l.isDefault != true) ChipButton("Delete list", Icons.Filled.Delete, Modifier.align(Alignment.CenterHorizontally), destructive = true, onClick = onDelete)
         }
     }
@@ -242,26 +287,34 @@ fun HistoryScreen() {
     var films by remember { mutableStateOf<List<MovieHistoryItem>>(emptyList()) }
     var tvCursor by remember { mutableStateOf<String?>("") }
     var filmCursor by remember { mutableStateOf<String?>("") }
-    var loading by remember { mutableStateOf(false) }
-    suspend fun more() {
-        if (loading) return
+    var failure by remember { mutableStateOf<String?>(null) }
+    // Only the skeleton row calls these. If it goes (scrolled off, other tab) the load is cancelled, and it asks again when it's back.
+    suspend fun page(load: suspend (MarqueeClient) -> Unit) {
         val c = session.client ?: return
-        loading = true
-        if (tab == 0) tvCursor?.let { cur -> runCatching { c.get<TVHistoryPage>("history", mapOf("type" to "tv", "cursor" to cur.ifEmpty { null })) }.onSuccess { tv = tv + it.items; tvCursor = it.cursor?.takeIf { x -> x.isNotEmpty() && it.items.isNotEmpty() } }.onFailure { tvCursor = null } }
-        else filmCursor?.let { cur -> runCatching { c.get<MovieHistoryPage>("history", mapOf("type" to "movie", "cursor" to cur.ifEmpty { null })) }.onSuccess { films = films + it.items; filmCursor = it.cursor?.takeIf { x -> x.isNotEmpty() && it.items.isNotEmpty() } }.onFailure { filmCursor = null } }
-        loading = false
+        try { load(c) } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()   // a cancelled load can still surface its own network error
+            failure = e.friendly
+        }
     }
-    LaunchedEffect(tab) { if ((tab == 0 && tv.isEmpty()) || (tab == 1 && films.isEmpty())) more() }
+    suspend fun moreTv() = page { c ->
+        val p = c.get<TVHistoryPage>("history", mapOf("type" to "tv", "cursor" to tvCursor?.ifEmpty { null }))
+        tv = tv + p.items; tvCursor = p.cursor?.takeIf { it.isNotEmpty() && p.items.isNotEmpty() }
+    }
+    suspend fun moreFilms() = page { c ->
+        val p = c.get<MovieHistoryPage>("history", mapOf("type" to "movie", "cursor" to filmCursor?.ifEmpty { null }))
+        films = films + p.items; filmCursor = p.cursor?.takeIf { it.isNotEmpty() && p.items.isNotEmpty() }
+    }
     ScreenScaffold("History", { nav.popBackStack() }) { pad ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item { Segmented(listOf("TV", "Films"), tab) { tab = it } }
+            item { Segmented(listOf("TV", "Films"), tab) { tab = it; failure = null } }
             if (tab == 0) {
                 var lastMonth = ""; var lastDay = ""
-                tv.forEach { g ->
+                tv.forEachIndexed { i, g ->
                     val month = g.day.take(7)
                     if (month != lastMonth) { lastMonth = month; item(key = "m$month") { Text(MQTime.monthLabel(g.day).uppercase(), style = T.wordmark(18f), color = C.brass, modifier = Modifier.padding(top = 10.dp)) } }
                     if (g.day != lastDay) { lastDay = g.day; item(key = "d${g.day}") { Eyebrow(MQTime.dayLabel(g.day)) } }
-                    item(key = g.key) {
+                    // A day of 600+ episodes spans pages, so the same day and show can come twice.
+                    item(key = "$i:${g.key}") {
                         val eps = g.episodes
                         val range = when { eps.isEmpty() -> ""; eps.size == 1 -> "S${eps[0].season} · E${eps[0].number}${eps[0].title?.let { " $it" } ?: ""}"
                             else -> { val f = eps.minWith(compareBy({ it.season }, { it.number })); val l = eps.maxWith(compareBy({ it.season }, { it.number })); "S${f.season} E${f.number} – ${if (l.season != f.season) "S${l.season} " else ""}E${l.number} · ${eps.size} episodes" } }
@@ -277,7 +330,8 @@ fun HistoryScreen() {
                         }
                     }
                 }
-                if (tvCursor != null) item { LaunchedEffect(tv.size) { more() }; Skeleton(height = 60.dp) }
+                if (failure != null) item { ErrorState(failure ?: "") { failure = null } }
+                else if (tvCursor != null) item { LaunchedEffect(tv.size) { moreTv() }; Skeleton(height = 60.dp) }
                 else if (tv.isEmpty()) item { EmptyState(Icons.Filled.DoneAll, "Nothing watched yet") }
             } else {
                 var lastMonth = ""
@@ -295,7 +349,8 @@ fun HistoryScreen() {
                         }
                     }
                 }
-                if (filmCursor != null) item { LaunchedEffect(films.size) { more() }; Skeleton(height = 60.dp) }
+                if (failure != null) item { ErrorState(failure ?: "") { failure = null } }
+                else if (filmCursor != null) item { LaunchedEffect(films.size) { moreFilms() }; Skeleton(height = 60.dp) }
                 else if (films.isEmpty()) item { EmptyState(Icons.Filled.DoneAll, "No films logged yet") }
             }
         }

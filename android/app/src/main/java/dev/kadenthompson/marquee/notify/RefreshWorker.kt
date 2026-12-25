@@ -1,6 +1,7 @@
 package dev.kadenthompson.marquee.notify
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -16,6 +17,7 @@ import dev.kadenthompson.marquee.model.NotificationsResponse
 import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.widget.WidgetData
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,9 +31,14 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val client = Background.client(ctx) ?: return Result.success()
         try {
             client.get<Dashboard>("dashboard").let { WidgetData.publish(ctx, it, client) }
-        } catch (e: ApiError.Unauthorized) {
+        } catch (_: ApiError.Unauthorized) {
             WidgetData.clear(ctx); return Result.success()
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Stale widgets mustn't stop the inbox check below.
+            Log.w("Marquee", "widget refresh failed", e)
+        }
         if (!inputData.getBoolean(WIDGETS_ONLY, false) && NotifyPrefs.mode(ctx) == NotifyPrefs.POLL) checkInbox(ctx, client)
         return Result.success()
     }

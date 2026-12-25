@@ -31,7 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -73,8 +75,11 @@ private fun ordinal(n: Int): String {
 fun CelebrationHost() {
     val session = LocalSession.current
     val current = session.celebrationQueue.firstOrNull()
+    // Outlives the queue entry, so the exit fade still has a fanfare to draw.
+    var shown by remember { mutableStateOf(current) }
+    if (current != null) shown = current
     AnimatedVisibility(current != null, enter = fadeIn(tween(300)), exit = fadeOut(tween(250))) {
-        current?.let { Fanfare(it, onDone = { session.finishCelebration(it) }, onSee = { session.finishCelebration(it); Navigator.open(ShowRoute(it.show.id)) }) }
+        shown?.let { Fanfare(it, onDone = { session.finishCelebration(it) }, onSee = { session.finishCelebration(it); Navigator.open(ShowRoute(it.show.id)) }) }
     }
 }
 

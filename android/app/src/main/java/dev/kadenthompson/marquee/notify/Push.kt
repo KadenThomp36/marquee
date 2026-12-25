@@ -69,10 +69,8 @@ object PushSetup {
         val key = runCatching { client.get<PushKey>("push/pubkey") }.getOrNull()
         if (!preferPush || key?.enabled != true || key.key.isNullOrEmpty() || distributors(activity).isEmpty()) { done(NotifyPrefs.POLL); return }
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
-            if (ok) {
-                runCatching { UnifiedPush.register(activity, vapid = key.key) }
-                done(NotifyPrefs.PUSH)
-            } else done(NotifyPrefs.POLL)
+            val registered = ok && runCatching { UnifiedPush.register(activity, vapid = key.key) }.isSuccess
+            done(if (registered) NotifyPrefs.PUSH else NotifyPrefs.POLL)
         }
     }
 

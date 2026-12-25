@@ -98,6 +98,7 @@ import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.DetailSection
+import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
@@ -106,10 +107,12 @@ import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.PrimaryButton
 import dev.kadenthompson.marquee.design.RemoteImage
 import dev.kadenthompson.marquee.design.Segmented
+import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StarRating
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.artUrl
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.features.requests.ErrorLine
 import dev.kadenthompson.marquee.features.requests.SheetTitle
 import dev.kadenthompson.marquee.model.ArtworkResponse
 import dev.kadenthompson.marquee.model.CreatedList
@@ -127,6 +130,8 @@ import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** A soft, blurred wash of the backdrop behind a detail hero. */
@@ -240,7 +245,12 @@ fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -
     val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf<List<ItemListRow>?>(null) }
     var newName by remember { mutableStateOf("") }
-    suspend fun load() { session.client?.let { c -> rows = runCatching { c.get<ItemListsResponse>("item/$itemType/$itemId/lists").lists }.getOrDefault(rows ?: emptyList()) } }
+    var failure by remember { mutableStateOf<String?>(null) }
+    suspend fun load() {
+        val c = session.client ?: return
+        // A write's own message ("made the list, but…") says more than this reload failing too.
+        runCatching { c.get<ItemListsResponse>("item/$itemType/$itemId/lists").lists }.onSuccess { rows = it }.onFailure { failure = failure ?: it.friendly }
+    }
     LaunchedEffect(Unit) { load() }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
@@ -250,9 +260,11 @@ fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -
             Column(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp)) {
                 (rows ?: emptyList()).forEachIndexed { i, r ->
                     Row(Modifier.fillMaxWidth().clickable {
-                        rows = rows?.map { if (it.id == r.id) it.copy(has = !it.has) else it }
+                        failure = null
+                        rows = rows?.map { if (it.id == r.id) it.copy(has = !r.has) else it }
                         scope.launch {
                             runCatching { session.client?.send("list/${r.id}/item", body("item_type" to itemType, "item_id" to itemId, "remove" to if (r.has) true else null)) }
+                                .onFailure { e -> rows = rows?.map { if (it.id == r.id) it.copy(has = r.has) else it }; failure = "Couldn't save: ${e.friendly}" }
                             session.refreshListMembership()
                         }
                     }.padding(horizontal = 15.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -265,18 +277,21 @@ fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -
                     if (i < (rows?.lastIndex ?: 0)) HorizontalDivider(color = C.hairline)
                 }
                 if (rows?.isEmpty() == true) Text("No lists yet.", style = T.sub, color = C.inkMuted, modifier = Modifier.padding(15.dp))
+                if (rows == null) failure?.let { ErrorState(it) { failure = null; scope.launch { load() } } }
             }
+            if (rows != null) failure?.let { Box(Modifier.padding(horizontal = MQ.gutter).padding(top = 10.dp)) { ErrorLine(it) } }
             Row(Modifier.padding(MQ.gutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(newName, { newName = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("New list", color = C.inkMuted) },
                     shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
                 ChipButton("Create", on = true, enabled = newName.isNotBlank()) {
-                    val name = newName.trim(); newName = ""
+                    val name = newName.trim(); newName = ""; failure = null
                     scope.launch {
                         val c = session.client ?: return@launch
-                        runCatching {
-                            val created: CreatedList = c.post("lists", body("name" to name, "visibility" to "private", "shared_with" to emptyList<Int>()))
-                            c.send("list/${created.id}/item", body("item_type" to itemType, "item_id" to itemId))
-                        }
+                        val created: CreatedList = try {
+                            c.post("lists", body("name" to name, "visibility" to "private", "shared_with" to emptyList<Int>()))
+                        } catch (e: Exception) { newName = name; failure = "Couldn't create the list: ${e.friendly}"; return@launch }
+                        runCatching { c.send("list/${created.id}/item", body("item_type" to itemType, "item_id" to itemId)) }
+                            .onFailure { failure = "Made the list, but couldn't add to it: ${it.friendly}" }
                         load(); session.refreshListMembership()
                     }
                 }
@@ -435,11 +450,13 @@ private fun SeasonTile(label: String, avg: Double?, selected: Boolean, onClick: 
 
 /** Household reviews and the community's, veiled until you've watched it. */
 @Composable
-fun ReviewsSection(itemType: String, itemId: Int, subject: String, earned: Boolean) {
+fun ReviewsSection(itemType: String, itemId: Long, subject: String, earned: Boolean) {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
-    var reviews by remember { mutableStateOf<List<Review>>(emptyList()) }
+    // Null until the first answer: "none yet" and "couldn't ask" must not look alike.
+    var loaded by remember { mutableStateOf<List<Review>?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
     var external by remember { mutableStateOf<List<ExternalReview>>(emptyList()) }
     var revealed by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Review?>(null) }
@@ -448,15 +465,20 @@ fun ReviewsSection(itemType: String, itemId: Int, subject: String, earned: Boole
     var deleting by remember { mutableStateOf<Review?>(null) }
     suspend fun load() {
         val c = session.client ?: return
-        runCatching { c.get<ReviewsResponse>("reviews/$itemType/$itemId") }.onSuccess { reviews = it.reviews }
+        failure = null
+        runCatching { c.get<ReviewsResponse>("reviews/$itemType/$itemId") }.onSuccess { loaded = it.reviews }
+            .onFailure { currentCoroutineContext().ensureActive(); failure = it.friendly }
         runCatching { c.get<ExternalReviewsResponse>("external_reviews/$itemType/$itemId") }.onSuccess { external = it.reviews }
     }
     LaunchedEffect(itemType, itemId) { load() }
     val hiding = !earned && !revealed
+    val reviews = loaded
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        DetailSection("Reviews", reviews.size.takeIf { it > 0 }?.toString()) {
-            Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        DetailSection("Reviews", reviews?.size?.takeIf { it > 0 }?.toString()) {
+            // Writing waits for the load too: posting over an unseen review would replace it.
+            if (reviews == null) failure?.let { ErrorState(it) { scope.launch { load() } } } ?: Skeleton(Modifier.padding(horizontal = MQ.gutter), 46.dp)
+            else Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val mine = reviews.firstOrNull { it.mine }
                 if (mine != null) ReviewCard(mine, onEdit = { editing = mine; writing = true }, onDelete = { deleting = mine }, onReply = { replyTo = mine })
                 else Row(Modifier.fillMaxWidth().mqPanel().clickable { editing = null; writing = true }.padding(vertical = 13.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -479,19 +501,23 @@ fun ReviewsSection(itemType: String, itemId: Int, subject: String, earned: Boole
     }
 
     if (writing) ReviewEditor(editing, onDismiss = { writing = false }) { rating, text ->
-        val c = session.client ?: return@ReviewEditor false
-        runCatching { c.send("reviews/$itemType/$itemId", body("rating" to rating, "body" to text)) }
-            .onFailure { scope.launch { snackbar.showSnackbar(it.friendly) } }.isSuccess.also { if (it) load() }
+        runCatching { session.client?.send("reviews/$itemType/$itemId", body("rating" to rating, "body" to text)) }.onSuccess { load() }.exceptionOrNull()?.friendly
     }
     replyTo?.let { r ->
         TextEditorSheet("Reply to ${r.author.name}", "Reply", onDismiss = { replyTo = null }) { text ->
-            runCatching { session.client?.send("review/${r.id}/reply", body("body" to text)) }.isSuccess.also { if (it) load() }
+            runCatching { session.client?.send("review/${r.id}/reply", body("body" to text)) }.onSuccess { load() }.exceptionOrNull()?.friendly
         }
     }
     deleting?.let { r ->
         AlertDialog(onDismissRequest = { deleting = null }, containerColor = C.panelRaised,
             title = { Text("Delete your review?", style = T.headline, color = C.ink) },
-            confirmButton = { TextButton({ deleting = null; scope.launch { runCatching { session.client?.sendDelete("review/${r.id}") }; load() } }) { Text("Delete", color = C.velvet) } },
+            confirmButton = { TextButton({
+                deleting = null
+                scope.launch {
+                    runCatching { session.client?.sendDelete("review/${r.id}") }.onFailure { scope.launch { snackbar.showSnackbar(it.friendly) } }
+                    load()
+                }
+            }) { Text("Delete", color = C.velvet) } },
             dismissButton = { TextButton({ deleting = null }) { Text("Cancel", color = C.brass) } })
     }
 }
@@ -551,12 +577,14 @@ private fun ExternalReviewCard(r: ExternalReview) {
     }
 }
 
+/** [onSave] returns what went wrong, or null once it's saved. */
 @Composable
-private fun ReviewEditor(existing: Review?, onDismiss: () -> Unit, onSave: suspend (Int?, String) -> Boolean) {
+private fun ReviewEditor(existing: Review?, onDismiss: () -> Unit, onSave: suspend (Int?, String) -> String?) {
     val scope = rememberCoroutineScope()
     var rating by remember { mutableStateOf(existing?.rating) }
     var text by remember { mutableStateOf(existing?.body ?: "") }
     var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding().imePaddingCompat().padding(horizontal = MQ.gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -564,22 +592,26 @@ private fun ReviewEditor(existing: Review?, onDismiss: () -> Unit, onSave: suspe
             StarRating(rating) { rating = it }
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 140.dp), placeholder = { Text("What did you think?", color = C.inkMuted) },
                 shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
-            PrimaryButton("Post", { scope.launch { busy = true; if (onSave(rating, text.trim())) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank() || rating != null, busy = busy)
+            failure?.let { ErrorLine(it) }
+            PrimaryButton("Post", { scope.launch { busy = true; failure = onSave(rating, text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank() || rating != null, busy = busy)
         }
     }
 }
 
+/** [onSave] returns what went wrong, or null once it's saved. */
 @Composable
-fun TextEditorSheet(title: String, action: String, initial: String = "", onDismiss: () -> Unit, onSave: suspend (String) -> Boolean) {
+fun TextEditorSheet(title: String, action: String, initial: String = "", onDismiss: () -> Unit, onSave: suspend (String) -> String?) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding().imePaddingCompat().padding(horizontal = MQ.gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, style = T.headline, color = C.ink)
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp), shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
-            PrimaryButton(action, { scope.launch { busy = true; if (onSave(text.trim())) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank(), busy = busy)
+            failure?.let { ErrorLine(it) }
+            PrimaryButton(action, { scope.launch { busy = true; failure = onSave(text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank(), busy = busy)
         }
     }
 }

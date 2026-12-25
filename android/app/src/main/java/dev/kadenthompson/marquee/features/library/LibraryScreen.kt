@@ -109,7 +109,9 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 /** Shows, Films and (when switched on) Reading, under one Library with a shared filter. */
 @Composable
@@ -200,25 +202,39 @@ fun ShowsShelf(query: String, initial: String? = null) {
         } catch (e: Exception) { snackbar.showSnackbar(e.friendly) }
     }
 
-    fun setArchived(c: ShowCard, archived: Boolean) = scope.launch {
-        data.mutate { v -> v.take(c.id)?.first?.put(c, if (archived) ShowShelf.STOPPED else home(c)) ?: v }
-        runCatching { session.client?.send("show/${c.id}/follow", body("archived" to archived)) }
-        if (archived && snackbar.showSnackbar("Stopped watching ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-            data.mutate { v -> v.take(c.id)?.first?.put(c, home(c)) ?: v }
-            runCatching { session.client?.send("show/${c.id}/follow", body("archived" to false)) }
+    /** Moves the card at once (null takes it off the shelves) and tells the server; if that fails, the card goes back where it was. */
+    suspend fun move(c: ShowCard, to: Pair<ShowShelf, Int>?, change: JsonObject): Boolean {
+        fun place(spot: Pair<ShowShelf, Int>?) = data.mutate { v ->
+            val rest = v.take(c.id)?.first ?: v
+            if (spot == null) rest else rest.put(c, spot.first, spot.second)
+        }
+        val from = data.value?.take(c.id)?.third
+        place(to)
+        try {
+            session.client?.send("show/${c.id}/follow", change)
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            place(from)
+            snackbar.showSnackbar(e.friendly)
+            return false
         }
     }
 
+    fun setArchived(c: ShowCard, archived: Boolean) = scope.launch {
+        val moved = move(c, (if (archived) ShowShelf.STOPPED else home(c)) to 0, body("archived" to archived))
+        if (moved && archived && snackbar.showSnackbar("Stopped watching ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed)
+            move(c, home(c) to 0, body("archived" to false))
+    }
+
     fun remove(c: ShowCard) = scope.launch {
-        var spot: Pair<ShowShelf, Int>? = null
-        data.mutate { v -> v.take(c.id)?.let { spot = it.third; it.first } ?: v }
-        runCatching { session.client?.send("show/${c.id}/follow", body("unfollow" to true)) }
+        val spot = data.value?.take(c.id)?.third ?: (ShowShelf.WATCHLIST to 0)
+        if (!move(c, null, body("unfollow" to true))) return@launch
         session.noteWatched()
         // Removing a show you never started happens at once, with Undo.
-        if (c.watched == 0 && snackbar.showSnackbar("Removed ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-            data.mutate { v -> v.put(c, spot?.first ?: ShowShelf.WATCHLIST, spot?.second ?: 0) }
-            runCatching { session.client?.send("show/${c.id}/follow", body("added_at" to c.addedAt)) }
-        }
+        if (c.watched == 0 && snackbar.showSnackbar("Removed ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed)
+            move(c, spot, body("added_at" to c.addedAt))
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -373,10 +389,29 @@ fun FilmsShelf(query: String) {
                 else -> s.copy(watched = w, watchlist = l)
             }
         }
-        runCatching { session.client?.send("movie/${f.id}/state", body("state" to action)) }.onFailure { snackbar.showSnackbar(it.friendly) }
+        fun putBack() = data.mutate { s ->
+            val w = s.watched.filterNot { it.id == f.id }; val l = s.watchlist.filterNot { it.id == f.id }
+            if (wasWatched) s.copy(watched = w.toMutableList().apply { add(idx.coerceIn(0, size), f) }, watchlist = l)
+            else s.copy(watched = w, watchlist = l.toMutableList().apply { add(idx.coerceIn(0, size), f) })
+        }
+        try {
+            session.client?.send("movie/${f.id}/state", body("state" to action))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            putBack(); snackbar.showSnackbar(e.friendly)
+            return@launch
+        }
         if (action == "none" && snackbar.showSnackbar("Removed ${f.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-            data.mutate { s -> if (wasWatched) s.copy(watched = s.watched.toMutableList().apply { add(idx.coerceIn(0, size), f) }) else s.copy(watchlist = s.watchlist.toMutableList().apply { add(idx.coerceIn(0, size), f) }) }
-            runCatching { session.client?.send("movie/${f.id}/state", body("state" to (f.state ?: if (wasWatched) "watched" else "watchlist"), "rating" to f.rating, "watched_at" to f.watchedAt, "added_at" to f.addedAt)) }
+            putBack()
+            try {
+                session.client?.send("movie/${f.id}/state", body("state" to (f.state ?: if (wasWatched) "watched" else "watchlist"), "rating" to f.rating, "watched_at" to f.watchedAt, "added_at" to f.addedAt))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                data.mutate { s -> s.copy(watched = s.watched.filterNot { it.id == f.id }, watchlist = s.watchlist.filterNot { it.id == f.id }) }
+                snackbar.showSnackbar(e.friendly)
+            }
         }
     }
 

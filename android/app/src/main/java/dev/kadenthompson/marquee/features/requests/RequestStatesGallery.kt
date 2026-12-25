@@ -60,5 +60,5 @@ fun RequestStatesGallery() {
             RequestDetailsPanel("show", 0, sample = detail)
         }
     }
-    if (sheet) SeasonRequestSheet(0, samples[4].second, onDismiss = { sheet = false }) {}
+    if (sheet) SeasonRequestSheet(0, samples[4].second, onDismiss = { sheet = false }, sample = detail) {}
 }
