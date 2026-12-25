@@ -1,5 +1,18 @@
 # Android changelog
 
+## 0.4.2 — fixes and a tidy-up (2026-12-24)
+
+Works with any server the last release did.
+
+- **Episode reviews land on the right episode.** Android used to save and read them under
+  another id, so they never matched the web or iOS.
+- **Failed changes say so.** Lists, reviews, ratings, watch dates, shelves and settings go
+  back to what the server has, with a message, instead of looking saved.
+- History, watched grids and search keep going after a dropped connection, and "nothing
+  found" now only means nothing was found.
+- Books without a Hardcover id can be added, "Request another copy" works from the
+  Book requests page, and Check for updates says when it couldn't reach the server.
+
 ## 0.4.1 — faster, better search (2026-12-10)
 
 Works with any server; on build `20261210b` or newer the server also ranks results by title

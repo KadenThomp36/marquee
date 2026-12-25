@@ -410,7 +410,8 @@ fun BookRequestCard(r: BookRequest, onUpdate: (BookRequest) -> Unit, onDeleted: 
         }
     }
     if (choosing) CopyPickerSheet(r, onDismiss = { choosing = false }, onPicked = onUpdate)
-    if (details) BookRequestDetailSheet(r.displayTitle, r.cover, r, null, onDismiss = { details = false }, onUpdate = onUpdate, onDeleted = onDeleted)
+    if (details) BookRequestDetailSheet(r.displayTitle, r.cover, r, null, onDismiss = { details = false }, onUpdate = onUpdate, onDeleted = onDeleted,
+        onRequestAnother = { act("retry") })
     if (confirmCancel) CancelRequestDialog(r.displayTitle, phase, onDismiss = { confirmCancel = false }) { act("cancel") }
 }
 
