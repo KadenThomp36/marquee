@@ -107,7 +107,7 @@ class RankReleases(unittest.TestCase):
         self.assertEqual({"a": {"m": "two  lines"}}, main._sm_json('{"a": {"m": "two\n\tlines"}}'))
 
 
-# ---- IRC first: request to "In Calibre" in 30 s (2026-12-10) ----------------------------------
+# ---- IRC first, with fallback ------------------------------------------------------------------
 
 AMLC = ("A Married Little Christmas", ["Abby Jimenez"])
 

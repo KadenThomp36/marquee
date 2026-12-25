@@ -16,17 +16,23 @@
 <link rel="stylesheet" href="/static/app.css?v=20261210b">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-next" viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="12.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.5 20.4h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="m10.3 8.4 4.6 2.4-4.6 2.4z" fill="currentColor"/></symbol>
+  <symbol id="i-upcoming" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8 3v4M16 3v4M3.5 10.3h17" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><rect x="3.4" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="10.2" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16.9 6.3 3.3 1.1-3.6 11.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.4 8.6h5M10.2 8.6h5" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></symbol>
+</svg>
 <div id="app">
   <header id="topbar" hidden>
     <div class="bar">
       <a href="#/" class="wordmark">Marquee</a>
       <nav id="nav" class="desktop-nav">
-        <a href="#/" data-r="home"><svg viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="12.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.5 20.4h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="m10.3 8.4 4.6 2.4-4.6 2.4z" fill="currentColor"/></svg><span>Watch Next</span></a>
-        <a href="#/upcoming" data-r="upcoming"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8 3v4M16 3v4M3.5 10.3h17" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg><span>Upcoming</span></a>
-        <a href="#/library" data-r="library"><svg viewBox="0 0 24 24"><rect x="3.4" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="10.2" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16.9 6.3 3.3 1.1-3.6 11.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.4 8.6h5M10.2 8.6h5" stroke="currentColor" stroke-width="1.6"/></svg><span>Library</span></a>
+        <a href="#/" data-r="home"><svg viewBox="0 0 24 24"><use href="#i-next"/></svg><span>Watch Next</span></a>
+        <a href="#/upcoming" data-r="upcoming"><svg viewBox="0 0 24 24"><use href="#i-upcoming"/></svg><span>Upcoming</span></a>
+        <a href="#/library" data-r="library"><svg viewBox="0 0 24 24"><use href="#i-library"/></svg><span>Library</span></a>
         <a href="#/lists" data-r="lists"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4" cy="6" r="1.4" fill="currentColor"/><circle cx="4" cy="12" r="1.4" fill="currentColor"/><circle cx="4" cy="18" r="1.4" fill="currentColor"/></svg><span>Lists</span></a>
         <a href="#/history" data-r="history"><svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3M4.5 12l-2-2m2 2 2-2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8.4V12l2.6 1.7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg><span>History</span></a>
-        <a href="#/search" data-r="search"><svg viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg><span>Discover</span></a>
+        <a href="#/search" data-r="search"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg><span>Discover</span></a>
       </nav>
       <a href="#/inbox" data-r="inbox" class="bell" id="topbell" title="Notifications" aria-label="Notifications"></a>
       <a href="#/profile" data-r="profile" class="gear" id="topavatar" title="You" aria-label="Profile"></a>
@@ -34,10 +40,10 @@
   </header>
   <main id="view" class="wrap"></main>
   <nav id="tabbar" hidden>
-    <a href="#/" data-r="home"><svg viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="12.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.5 20.4h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="m10.3 8.4 4.6 2.4-4.6 2.4z" fill="currentColor"/></svg><span>Next</span></a>
-    <a href="#/upcoming" data-r="upcoming"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8 3v4M16 3v4M3.5 10.3h17" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg><span>Upcoming</span></a>
-    <a href="#/library" data-r="library"><svg viewBox="0 0 24 24"><rect x="3.4" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="10.2" y="4.2" width="5" height="15.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16.9 6.3 3.3 1.1-3.6 11.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.4 8.6h5M10.2 8.6h5" stroke="currentColor" stroke-width="1.6"/></svg><span>Library</span></a>
-    <a href="#/search" data-r="search"><svg viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg><span>Discover</span></a>
+    <a href="#/" data-r="home"><svg viewBox="0 0 24 24"><use href="#i-next"/></svg><span>Next</span></a>
+    <a href="#/upcoming" data-r="upcoming"><svg viewBox="0 0 24 24"><use href="#i-upcoming"/></svg><span>Upcoming</span></a>
+    <a href="#/library" data-r="library"><svg viewBox="0 0 24 24"><use href="#i-library"/></svg><span>Library</span></a>
+    <a href="#/search" data-r="search"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg><span>Discover</span></a>
     <a href="#/profile" data-r="profile" id="tabavatar"><span class="ta-ico"></span><span>You</span></a>
   </nav>
   <div id="toast" role="status"></div>

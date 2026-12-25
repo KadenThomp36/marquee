@@ -19,7 +19,7 @@ import unicodedata
 import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -226,6 +226,10 @@ def db():
 
 
 def setting(con, key, default=None):
+    """One setting's value. `con` may be None: the read then opens its own connection."""
+    if con is None:
+        with db() as c:
+            return setting(c, key, default)
     r = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return r["value"] if r else default
 
@@ -291,22 +295,22 @@ def img(path, size="w342"):
 # ------------------------------------------------- open library + anilist (reading)
 
 OL_UA = {"User-Agent": "Marquee/1.0 (self-hosted household media tracker)"}
-_read_cache = {}   # url/key -> (fetched_ts, data); tiny in-memory 6h cache
+_read_cache = {}   # url/key -> (expires_ts, data); tiny in-memory cache
 READ_CACHE_TTL = 6 * 3600
 
 
-def _cached_get(key, fetch):
+def _cached_get(key, fetch, ttl=READ_CACHE_TTL):
     hit = _read_cache.get(key)
-    if hit and time.time() - hit[0] < READ_CACHE_TTL:
+    if hit and time.time() < hit[0]:
         return hit[1]
     data = fetch()
     if data is not None:
         now = time.time()
         # keys include free-text searches, so expired ones are rarely asked for again
-        for k, (at, _) in list(_read_cache.items()):
-            if now - at >= READ_CACHE_TTL:
+        for k, (expires, _) in list(_read_cache.items()):
+            if now >= expires:
                 _read_cache.pop(k, None)
-        _read_cache[key] = (now, data)
+        _read_cache[key] = (now + ttl, data)
     return data
 
 
@@ -448,14 +452,11 @@ def imdb_sync_bg(force=False):
     return True
 
 
-def imdb_loop():
-    time.sleep(25)          # let startup settle
-    while True:
-        try:
-            imdb_sync()
-        except Exception as e:  # noqa: BLE001
-            log.warning("imdb loop: %s", e)
-        time.sleep(6 * 3600)
+def imdb_tick():
+    try:
+        imdb_sync()
+    except Exception as e:  # noqa: BLE001
+        log.warning("imdb loop: %s", e)
 
 
 # ---- Hardcover (primary book source: metadata, covers, series, community ratings) ----
@@ -570,7 +571,7 @@ DERIVATIVE_RE = re.compile(
     r"instaread|blinkist|review and analysis)\b", re.I)
 
 
-def _hc_pick(hits, want_title, want_author):
+def _hc_pick(docs, want_title, want_author):
     """Best hit for a title+author. Ranked in tiers, because the trap here is never a
     close call: an exact title beats a longer one that merely contains it (The Hobbit,
     not The Hobbit & The Lord of the Rings), a real book beats a summary/workbook of
@@ -586,8 +587,6 @@ def _hc_pick(hits, want_title, want_author):
 
     def amatch(d):
         return not wa or wa in norm(" ".join(d.get("author_names") or []))
-    docs = hits if hits and isinstance(hits[0], dict) and "id" in hits[0] \
-        else [h["document"] for h in hits]
     cand = [d for d in docs if tmatch(d) and amatch(d)] or [d for d in docs if tmatch(d)]
     if not cand:
         return None
@@ -605,8 +604,7 @@ def hc_search_rows(q, limit=8):
         if d is None:             # couldn't ask — don't cache "nothing" for six hours
             return None
         return ((d.get("search") or {}).get("results") or {}).get("hits") or []
-    hits = _cached_get(f"hcs:{q}:{limit}", fetch) or []
-    return hits
+    return _cached_get(f"hcs:{q}:{limit}", fetch) or []
 
 
 def hc_candidates(title, author, limit=10):
@@ -722,7 +720,7 @@ def hc_bibliography(kind, name, limit=40):
             "slug": rec.get("slug") or ent.get("slug"),
             "books_count": rec.get("books_count") or ent.get("books_count") or 0,
             "bio": (rec.get("bio") or rec.get("description") or "")[:1200],
-            "image": ((rec.get("image") or ent.get("image") or {}) or {}).get("url")}
+            "image": (rec.get("image") or ent.get("image") or {}).get("url")}
     rows = [_hc_gql_row(b, series_id=ent_id if kind == "Series" else None)
             for b in (d.get("books") or []) if b and b.get("id")]
     return head, rows
@@ -820,8 +818,7 @@ def al_media_row(m):
 def upsert_show(con, tmdb_id, fetch_episodes=True):
     """Fetch a show + all episodes from TMDB into the catalog. Every network call
     happens before the first write: sqlite holds the write lock from the first INSERT
-    to commit, and a show with 20 seasons used to keep everyone else's writes waiting
-    on 20 TMDB round-trips."""
+    to commit, and nobody else's writes should wait on TMDB."""
     d = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,content_ratings,external_ids")
     if not d:
         return None
@@ -858,7 +855,7 @@ def upsert_show(con, tmdb_id, fetch_episodes=True):
         (tmdb_id, d.get("name"), img(d.get("poster_path")), img(d.get("backdrop_path"), "w780"),
          int(d["first_air_date"][:4]) if d.get("first_air_date") else None,
          d.get("status"), ",".join(g["name"] for g in d.get("genres", [])),
-         (d.get("episode_run_time") or [30])[0] if d.get("episode_run_time") else 30,
+         (d.get("episode_run_time") or [30])[0],
          datetime.now().isoformat(), json.dumps(details)))
     if fetch_episodes:
         for sd in season_data:
@@ -879,9 +876,7 @@ def upsert_show(con, tmdb_id, fetch_episodes=True):
 def movie_details_json(d):
     """Everything we keep about a film, in ONE shape: what the film page shows
     (overview, backdrop, certification…) and what the stats read (studios, countries,
-    people). There used to be two shapes written by two code paths, each overwriting
-    the other — so films added from search had blank pages, and films opened first
-    never counted towards studios."""
+    people). A second writer with its own shape would blank one of the two."""
     credits = d.get("credits") or {}
     crew = credits.get("crew") or []
     cert = None
@@ -975,7 +970,7 @@ _last_touch = {}
 def touch_session(con, tok):
     """Stamp last_seen so Settings can show "this iPhone, 2 minutes ago". At most once
     a minute per token: a write on every request turned every page load into a
-    write-lock contender. Harmless on a schema that predates the column."""
+    write-lock contender. Best effort: a locked database must not fail the request."""
     now = time.time()
     if now - _last_touch.get(tok, 0) < 60:
         return
@@ -1023,12 +1018,8 @@ def new_session(con, user_id, device_name=None):
     listed and revoked one at a time."""
     tok = secrets.token_urlsafe(32)
     now = datetime.now().isoformat()
-    try:
-        con.execute("""INSERT INTO sessions(token,user_id,created_at,device_name,last_seen)
-            VALUES(?,?,?,?,?)""", (tok, user_id, now, (device_name or "").strip()[:60] or None, now))
-    except sqlite3.OperationalError:      # pre-migration schema
-        con.execute("INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)",
-                    (tok, user_id, now))
+    con.execute("""INSERT INTO sessions(token,user_id,created_at,device_name,last_seen)
+        VALUES(?,?,?,?,?)""", (tok, user_id, now, (device_name or "").strip()[:60] or None, now))
     return tok
 
 
@@ -1060,8 +1051,7 @@ async def login(request: Request, response: Response):
             raise HTTPException(401, "wrong username or password")
         _login_fails.pop(ip, None)
         # A browser re-logging in overwrites its sid cookie, so whatever row the old
-        # cookie pointed at can never be presented again. Historically it was left
-        # behind anyway — one "Web browser" corpse in the devices list per re-login.
+        # cookie pointed at can never be presented again.
         stale = request.cookies.get("sid")
         if stale:
             con.execute("DELETE FROM sessions WHERE token=?", (stale,))
@@ -1104,8 +1094,7 @@ def _pair_throttled():
 
 
 def _pair_failed():
-    if time.time() - _pair_fails["since"] > PAIR_TTL_SECONDS:
-        _pair_fails.update({"count": 0, "since": time.time()})
+    _pair_throttled()          # rolls the window over if it has expired
     _pair_fails["count"] += 1
 
 
@@ -1171,8 +1160,7 @@ def _session_fp(token):
 SESSION_LIST_LIMIT = 40
 
 # A cookie may live a year (SESSION_DAYS), but a device you haven't used in a month
-# isn't a device — it's history wearing a token. Pruning on the full cookie lifetime
-# kept every login from the past year in the list.
+# isn't a device — it's history wearing a token.
 SESSION_IDLE_DAYS = 30
 
 
@@ -1200,32 +1188,23 @@ def prune_dead_sessions(con):
 def list_sessions(request: Request, user=Depends(current_user)):
     """Every device signed in as you, so any one of them can be cut off from here.
 
-    Bounded: sessions have been minted on every login since day one and only ever
-    removed by an explicit logout, so a long-lived account can carry thousands of
-    them. Showing all of them is useless — you want the ones that are actually in
-    use, plus a count and the "sign out everything else" button."""
+    Lists the SESSION_LIST_LIMIT most recently used; `total` counts them all."""
     cur = request_token(request)
     with db() as con:
         prune_dead_sessions(con)
         total = con.execute("SELECT COUNT(*) c FROM sessions WHERE user_id=?",
                             (user["id"],)).fetchone()["c"]
-        try:
-            rows = con.execute("""SELECT * FROM sessions WHERE user_id=?
-                ORDER BY COALESCE(last_seen, created_at) DESC LIMIT ?""",
-                (user["id"], SESSION_LIST_LIMIT)).fetchall()
-        except sqlite3.OperationalError:      # pre-migration schema, no last_seen
-            rows = con.execute("""SELECT * FROM sessions WHERE user_id=?
-                ORDER BY created_at DESC LIMIT ?""",
-                (user["id"], SESSION_LIST_LIMIT)).fetchall()
+        rows = con.execute("""SELECT * FROM sessions WHERE user_id=?
+            ORDER BY COALESCE(last_seen, created_at) DESC LIMIT ?""",
+            (user["id"], SESSION_LIST_LIMIT)).fetchall()
     out = []
     for r in rows:
-        keys = r.keys()
         out.append({"id": _session_fp(r["token"]),
-                    "device_name": (r["device_name"] if "device_name" in keys else None) or "Web browser",
+                    "device_name": r["device_name"] or "Web browser",
                     "created_at": r["created_at"],
-                    "last_seen": (r["last_seen"] if "last_seen" in keys else None),
+                    "last_seen": r["last_seen"],
                     "current": r["token"] == cur})
-    return {"sessions": out, "total": total, "shown": len(out)}
+    return {"sessions": out, "total": total}
 
 
 @app.delete("/api/sessions/{sid}")
@@ -1277,16 +1256,18 @@ async def register(request: Request, response: Response):
     return out
 
 
-def user_public(u):
+def user_feats(u):
+    """A member's opt-in feature flags (reading: {"books": 1, "manga": 1})."""
     try:
-        feats = json.loads(u["features"]) if "features" in u.keys() and u["features"] else {}
+        return json.loads(u["features"]) if u["features"] else {}
     except (ValueError, TypeError):
-        feats = {}
+        return {}
+
+
+def user_public(u):
     return {"id": u["id"], "username": u["username"],
-            "display_name": (u["display_name"] if "display_name" in u.keys() else None) or u["username"],
-            "avatar": (u["avatar"] if "avatar" in u.keys() else None),
-            "banner": (u["banner"] if "banner" in u.keys() else None),
-            "features": feats}
+            "display_name": u["display_name"] or u["username"],
+            "avatar": u["avatar"], "banner": u["banner"], "features": user_feats(u)}
 
 
 @app.get("/api/me")
@@ -1296,24 +1277,32 @@ def me(user=Depends(current_user)):
     return {**user_public(u), "is_admin": bool(user["is_admin"])}
 
 
-def headline_counts(con, uid, feats=None):
+def watch_totals(con, uid, lo=None, hi=None):
+    """Episodes and films watched, over all time or between two timestamps: one row each,
+    `c` for how many and `m` for their minutes."""
+    when, args = (" AND w.watched_at>=? AND w.watched_at<=?", (uid, lo, hi)) if lo else ("", (uid,))
+    eps = con.execute(f"""SELECT COUNT(*) c, COALESCE(SUM(COALESCE(e.runtime, s.avg_runtime, 30)),0) m
+        FROM watches w JOIN shows s ON s.id=w.show_id
+        LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
+        WHERE w.user_id=?{when}""", args).fetchone()
+    mov = con.execute(f"""SELECT COUNT(*) c, COALESCE(SUM(COALESCE(m.runtime,110)),0) m
+        FROM movie_states w JOIN movies m ON m.id=w.movie_id
+        WHERE w.user_id=? AND w.state='watched'{when}""", args).fetchone()
+    return eps, mov
+
+
+def headline_counts(con, uid, feats):
     """Cheap identity numbers for the profile hero (no full stats needed)."""
     eps = con.execute("SELECT COUNT(*) c FROM watches WHERE user_id=?", (uid,)).fetchone()["c"]
     shows = con.execute("SELECT COUNT(*) c FROM follows WHERE user_id=?", (uid,)).fetchone()["c"]
     movs = con.execute("SELECT COUNT(*) c FROM movie_states WHERE user_id=? AND state='watched'",
                        (uid,)).fetchone()["c"]
-    tvm = con.execute("""SELECT COALESCE(SUM(COALESCE(e.runtime, s.avg_runtime, 30)),0) m
-        FROM watches w JOIN shows s ON s.id=w.show_id
-        LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
-        WHERE w.user_id=?""", (uid,)).fetchone()["m"]
-    mvm = con.execute("""SELECT COALESCE(SUM(COALESCE(m.runtime,110)),0) m FROM movie_states ms
-        JOIN movies m ON m.id=ms.movie_id WHERE ms.user_id=? AND ms.state='watched'""",
-        (uid,)).fetchone()["m"]
-    out = {"episodes": eps, "shows": shows, "movies": movs, "hours": round((tvm + mvm) / 60)}
+    tv, film = watch_totals(con, uid)
+    out = {"episodes": eps, "shows": shows, "movies": movs, "hours": round((tv["m"] + film["m"]) / 60)}
     # reading joins the hero only for members who switched it on — a household of
     # watchers shouldn't see a row of zeros for a feature they never use
     for kind, unit in (("book", "pages"), ("manga", "chapters")):
-        if not (feats or {}).get(READ_FEATURE[kind]):
+        if not feats.get(READ_FEATURE[kind]):
             continue
         total = book_end_sql("i") if kind == "book" else f"i.{unit}"
         r = con.execute(f"""SELECT COALESCE(SUM(s.state='finished'),0) fin,
@@ -1323,22 +1312,23 @@ def headline_counts(con, uid, feats=None):
             FROM {kind}_states s JOIN {READ_TABLES[kind]} i ON i.id=s.{kind}_id
             WHERE s.user_id=?""", (uid,)).fetchone()
         out[READ_FEATURE[kind]], out[unit] = r["fin"], r["units"]
-    if (feats or {}).get("games"):
+    if feats.get("games"):
         r = con.execute("""SELECT COUNT(*) n, COALESCE(SUM(minutes),0) m FROM game_states
             WHERE user_id=? AND state<>'want'""", (uid,)).fetchone()
         out["games"], out["game_hours"] = r["n"], round(r["m"] / 60)
     return out
 
 
-def user_feats(u):
-    """A member's opt-in feature flags (reading: {"books": 1, "manga": 1})."""
-    return user_public(u)["features"]
-
-
 # the reading catalogs — favorites, lists and the profile rails resolve book/manga
 # item_types against these (their art lives in `cover`, not `poster`)
 READ_TABLES = {"book": "books", "manga": "manga"}
 READ_FEATURE = {"book": "books", "manga": "manga"}
+
+
+def reading_kinds(u):
+    """Which reading shelves this member has switched on — their flags, not the viewer's."""
+    feats = user_feats(u)
+    return [k for k, f in READ_FEATURE.items() if feats.get(f)]
 
 
 def ensure_read_item(con, item_type, item_id):
@@ -1353,14 +1343,16 @@ def ensure_read_item(con, item_type, item_id):
         raise HTTPException(404, f"unknown {item_type}")
 
 
+def _item_art(item_type):
+    """(table, art column) for a show, movie, book or manga."""
+    if item_type in READ_TABLES:
+        return READ_TABLES[item_type], "cover"
+    return ("shows" if item_type == "show" else "movies"), "poster"
+
+
 def fav_row(con, r):
-    t = r["item_type"]
-    if t in READ_TABLES:
-        s = con.execute(f"SELECT id,title,cover AS poster,year FROM {READ_TABLES[t]} WHERE id=?",
-                        (r["item_id"],)).fetchone()
-    else:
-        tbl = "shows" if t == "show" else "movies"
-        s = con.execute(f"SELECT id,title,poster,year FROM {tbl} WHERE id=?", (r["item_id"],)).fetchone()
+    tbl, art = _item_art(r["item_type"])
+    s = con.execute(f"SELECT id,title,{art} AS poster,year FROM {tbl} WHERE id=?", (r["item_id"],)).fetchone()
     if not s:
         return None
     return {"type": r["item_type"], "id": s["id"], "title": s["title"],
@@ -1384,7 +1376,7 @@ def profile_payload(con, u, viewer_id):
             or con.execute("SELECT 1 FROM movie_states WHERE user_id=? AND state='watched' "
                            "AND substr(watched_at,1,4)=? LIMIT 1", (u["id"], str(cy))).fetchone())
     return {**user_public(u), "is_admin": bool(u["is_admin"]),
-            "member_since": (u["created_at"] if "created_at" in u.keys() else None),
+            "member_since": u["created_at"],
             "is_me": is_me,
             "headline": headline_counts(con, u["id"], user_feats(u)),
             "favorites": get_favorites(con, u["id"]),
@@ -1435,7 +1427,7 @@ def watched_grid(username: str, kind: str, limit: int = 24, offset: int = 0,
     offset = max(0, offset)
     with db() as con:
         u = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone() \
-            if username in ("me", "") else resolve_member(con, username)
+            if username == "me" else resolve_member(con, username)
         uid = u["id"]
         if kind in ("books", "manga"):
             # finished reads, newest first — only for members who keep a reading shelf
@@ -1556,33 +1548,38 @@ async def update_profile(request: Request, user=Depends(current_user)):
     return {"ok": True}
 
 
+async def _save_user_image(kind, prefix, max_mb, file, user):
+    """Store an uploaded "avatar" or "banner": the users column, and the folder's singular."""
+    data = await file.read()
+    if len(data) > max_mb * 1_000_000:
+        raise HTTPException(413, f"image too large (max {max_mb}MB)")
+    ext = {"image/jpeg": ".jpg", "image/webp": ".webp", "image/png": ".png"}.get(file.content_type)
+    if not ext:
+        raise HTTPException(400, "png, jpg or webp only")
+    fn = f"{prefix}{user['id']}{ext}"
+    with open(os.path.join(DATA, f"{kind}s", fn), "wb") as f:
+        f.write(data)
+    url = f"/{kind}s/{fn}?v={int(time.time())}"
+    with db() as con:
+        con.execute(f"UPDATE users SET {kind}=? WHERE id=?", (url, user["id"]))
+    return {kind: url}
+
+
+def _serve_user_image(folder, fn):
+    path = os.path.join(DATA, folder, os.path.basename(fn))
+    if not os.path.exists(path):
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
+
+
 @app.post("/api/profile/avatar")
 async def upload_avatar(file: UploadFile, user=Depends(current_user)):
-    data = await file.read()
-    if len(data) > 3_000_000:
-        raise HTTPException(413, "image too large (max 3MB)")
-    ext = ".png"
-    if file.content_type == "image/jpeg":
-        ext = ".jpg"
-    elif file.content_type == "image/webp":
-        ext = ".webp"
-    elif file.content_type not in ("image/png",):
-        raise HTTPException(400, "png, jpg or webp only")
-    fn = f"u{user['id']}{ext}"
-    with open(os.path.join(DATA, "avatars", fn), "wb") as f:
-        f.write(data)
-    url = f"/avatars/{fn}?v={int(time.time())}"
-    with db() as con:
-        con.execute("UPDATE users SET avatar=? WHERE id=?", (url, user["id"]))
-    return {"avatar": url}
+    return await _save_user_image("avatar", "u", 3, file, user)
 
 
 @app.get("/avatars/{fn}")
 def serve_avatar(fn: str):
-    path = os.path.join(DATA, "avatars", os.path.basename(fn))
-    if not os.path.exists(path):
-        raise HTTPException(404)
-    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
+    return _serve_user_image("avatars", fn)
 
 
 # ---- profile banner (custom upload OR a curated widescreen still from a watched show) ----
@@ -1624,34 +1621,19 @@ async def set_banner(request: Request, user=Depends(current_user)):
 
 @app.post("/api/profile/banner/upload")
 async def upload_banner(file: UploadFile, user=Depends(current_user)):
-    data = await file.read()
-    if len(data) > 6_000_000:
-        raise HTTPException(413, "image too large (max 6MB)")
-    ext = {"image/jpeg": ".jpg", "image/webp": ".webp", "image/png": ".png"}.get(file.content_type)
-    if not ext:
-        raise HTTPException(400, "png, jpg or webp only")
-    fn = f"b{user['id']}{ext}"
-    with open(os.path.join(DATA, "banners", fn), "wb") as f:
-        f.write(data)
-    url = f"/banners/{fn}?v={int(time.time())}"
-    with db() as con:
-        con.execute("UPDATE users SET banner=? WHERE id=?", (url, user["id"]))
-    return {"banner": url}
+    return await _save_user_image("banner", "b", 6, file, user)
 
 
 @app.get("/banners/{fn}")
 def serve_banner(fn: str):
-    path = os.path.join(DATA, "banners", os.path.basename(fn))
-    if not os.path.exists(path):
-        raise HTTPException(404)
-    return FileResponse(path, headers={"Cache-Control": "public, max-age=3600"})
+    return _serve_user_image("banners", fn)
 
 
 # ---------------------------------------------------------------- lists
 
-def list_item_row(con, it, uid=None):
-    """One list item. When uid is given, include the viewer's watch progress + dates so
-    the list can show progress bars, an 'ended' badge, and offer watch-based sorting."""
+def list_item_row(con, it, uid):
+    """One list item, with the viewer's watch progress + dates so the list can show
+    progress bars, an 'ended' badge, and offer watch-based sorting."""
     if it["item_type"] in READ_TABLES:
         return list_read_row(con, it, uid)
     if it["item_type"] == "show":
@@ -1660,33 +1642,31 @@ def list_item_row(con, it, uid=None):
             return None
         row = {"type": "show", "id": s["id"], "title": s["title"], "poster": s["poster"],
                "year": s["year"], "added_at": it["added_at"],
-               "ended": (s["status"] or "").lower() in ("ended", "canceled", "cancelled")}
-        if uid is not None:
-            row["total"] = con.execute(
-                "SELECT COUNT(*) c FROM episodes WHERE show_id=? AND season>0", (s["id"],)).fetchone()["c"]
-            w = con.execute("""SELECT COUNT(*) c, MIN(watched_at) f, MAX(watched_at) l
-                FROM watches WHERE user_id=? AND show_id=?""", (uid, s["id"])).fetchone()
-            f = con.execute("SELECT archived FROM follows WHERE user_id=? AND show_id=?",
-                            (uid, s["id"])).fetchone()
-            row.update({"watched": w["c"], "first_watched": w["f"], "last_watched": w["l"],
-                        "archived": bool(f and f["archived"])})
+               "ended": (s["status"] or "").lower() in ENDED_STATUSES}
+        row["total"] = con.execute(
+            "SELECT COUNT(*) c FROM episodes WHERE show_id=? AND season>0", (s["id"],)).fetchone()["c"]
+        w = con.execute("""SELECT COUNT(*) c, MIN(watched_at) f, MAX(watched_at) l
+            FROM watches WHERE user_id=? AND show_id=?""", (uid, s["id"])).fetchone()
+        f = con.execute("SELECT archived FROM follows WHERE user_id=? AND show_id=?",
+                        (uid, s["id"])).fetchone()
+        row.update({"watched": w["c"], "first_watched": w["f"], "last_watched": w["l"],
+                    "archived": bool(f and f["archived"])})
         return row
     s = con.execute("SELECT id,title,poster,year FROM movies WHERE id=?", (it["item_id"],)).fetchone()
     if not s:
         return None
     row = {"type": "movie", "id": s["id"], "title": s["title"], "poster": s["poster"],
            "year": s["year"], "added_at": it["added_at"]}
-    if uid is not None:
-        st = con.execute("SELECT state, watched_at FROM movie_states WHERE user_id=? AND movie_id=?",
-                         (uid, s["id"])).fetchone()
-        seen = bool(st and st["state"] == "watched")
-        row.update({"total": 1, "watched": 1 if seen else 0,
-                    "first_watched": st["watched_at"] if seen else None,
-                    "last_watched": st["watched_at"] if seen else None})
+    st = con.execute("SELECT state, watched_at FROM movie_states WHERE user_id=? AND movie_id=?",
+                     (uid, s["id"])).fetchone()
+    seen = bool(st and st["state"] == "watched")
+    row.update({"total": 1, "watched": 1 if seen else 0,
+                "first_watched": st["watched_at"] if seen else None,
+                "last_watched": st["watched_at"] if seen else None})
     return row
 
 
-def list_read_row(con, it, uid=None):
+def list_read_row(con, it, uid):
     """A book / manga on a list. Progress speaks the same fields as a show (total /
     watched / first / last) so the list's sorts and bars work unchanged; `state` and
     `unit` let the card say "Reading" / "Finished" in reading terms."""
@@ -1699,23 +1679,22 @@ def list_read_row(con, it, uid=None):
         return None
     row = {"type": kind, "id": s["id"], "title": s["title"], "poster": s["cover"],
            "year": s["year"], "added_at": it["added_at"], "unit": unit}
-    if uid is not None:
-        st = con.execute(f"""SELECT state, progress, started_at, finished_at, updated_at
-            FROM {kind}_states WHERE user_id=? AND {kind}_id=?""", (uid, s["id"])).fetchone()
-        state = st["state"] if st else None
-        total = s["total"] or 0
-        done = state == "finished"
-        row.update({"state": state, "total": total,
-                    "watched": (total or 1) if done else ((st["progress"] or 0) if st else 0),
-                    "first_watched": st["started_at"] if st else None,
-                    "last_watched": (st["finished_at"] if done else
-                                     st["updated_at"] if state == "reading" else None) if st else None})
+    st = con.execute(f"""SELECT state, progress, started_at, finished_at, updated_at
+        FROM {kind}_states WHERE user_id=? AND {kind}_id=?""", (uid, s["id"])).fetchone()
+    state = st["state"] if st else None
+    total = s["total"] or 0
+    done = state == "finished"
+    row.update({"state": state, "total": total,
+                "watched": (total or 1) if done else ((st["progress"] or 0) if st else 0),
+                "first_watched": st["started_at"] if st else None,
+                "last_watched": (st["finished_at"] if done else
+                                 st["updated_at"] if state == "reading" else None) if st else None})
     return row
 
 
 def list_visibility(row):
-    """Read the (optionally-not-yet-migrated) visibility column, defaulting to private."""
-    return (row["visibility"] if "visibility" in row.keys() else None) or "private"
+    """A list with no visibility stored is private."""
+    return row["visibility"] or "private"
 
 
 def norm_vis(v):
@@ -1757,12 +1736,8 @@ def list_card(con, r):
         WHERE list_id=? ORDER BY added_at DESC LIMIT 4""", (r["id"],)).fetchall()
     posters = []
     for c in covers:
-        if c["item_type"] in READ_TABLES:
-            p = con.execute(f"SELECT cover AS poster FROM {READ_TABLES[c['item_type']]} WHERE id=?",
-                            (c["item_id"],)).fetchone()
-        else:
-            tbl = "shows" if c["item_type"] == "show" else "movies"
-            p = con.execute(f"SELECT poster FROM {tbl} WHERE id=?", (c["item_id"],)).fetchone()
+        tbl, art = _item_art(c["item_type"])
+        p = con.execute(f"SELECT {art} AS poster FROM {tbl} WHERE id=?", (c["item_id"],)).fetchone()
         if p and p["poster"]:
             posters.append(p["poster"])
     return {"id": r["id"], "name": r["name"], "is_default": bool(r["is_default"]),
@@ -1776,8 +1751,8 @@ def list_cards(con, uid, viewer=None):
             FROM lists l WHERE l.user_id=?""")
     args = [uid]
     if viewer is not None and viewer != uid:
-        q += f" AND l.visibility IN ('public','collab') AND {AUDIENCE_SQL}"
-        args.append(viewer)
+        q += f" AND l.visibility IN ({_ph(SHARED_VIS)}) AND {AUDIENCE_SQL}"
+        args += [*SHARED_VIS, viewer]
     q += " ORDER BY l.is_default DESC, l.created_at"
     return [list_card(con, r) for r in con.execute(q, args).fetchall()]
 
@@ -1848,9 +1823,7 @@ def item_images(item_type: str, tmdb_id: int, user=Depends(current_user)):
 def user_lists(username: str, user=Depends(current_user)):
     """A user's lists for their profile — all of them if it's you, else only the public ones."""
     with db() as con:
-        u = con.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
-        if not u:
-            raise HTTPException(404, "no such user")
+        u = resolve_member(con, username)
         is_me = u["id"] == user["id"]
         if is_me:
             ensure_default_list(con, u["id"])
@@ -2031,7 +2004,7 @@ def trakt_comments(url_path, limit):
 
 def show_is_anime(show_id):
     with db() as con:
-        r = con.execute("SELECT genres, details FROM shows WHERE id=?", (show_id,)).fetchone()
+        r = con.execute("SELECT title, genres, details FROM shows WHERE id=?", (show_id,)).fetchone()
     if not r:
         return None
     genres = (r["genres"] or "")
@@ -2041,9 +2014,7 @@ def show_is_anime(show_id):
     except (json.JSONDecodeError, TypeError):
         pass
     is_anime = "Animation" in genres and ("JP" in origin or not origin)
-    with db() as con:
-        title = con.execute("SELECT title FROM shows WHERE id=?", (show_id,)).fetchone()
-    return (title["title"] if title else None) if is_anime else None
+    return r["title"] if is_anime else None
 
 
 def mal_reviews(title):
@@ -2066,11 +2037,16 @@ def mal_reviews(title):
     return out
 
 
+def split_episode_id(item_id):
+    """(show id, season, number) from the single id the apps build for an episode review."""
+    return item_id // 1000000, (item_id % 1000000) // 1000, item_id % 1000
+
+
 @app.get("/api/external_reviews/{item_type}/{item_id}")
 def external_reviews(item_type: str, item_id: int, user=Depends(current_user)):
     if item_type not in ("show", "movie", "episode"):
-        return {"reviews": []}   # books/manga ids are NOT TMDB ids — a fallthrough
-    ck = f"{item_type}:{item_id}"  # here once showed a random movie's reviews on a book
+        return {"reviews": []}   # books/manga ids are NOT TMDB ids
+    ck = f"{item_type}:{item_id}"
     hit = _ext_cache.get(ck)
     if hit and time.time() - hit[0] < 43200:
         return hit[1]
@@ -2087,8 +2063,8 @@ def external_reviews(item_type: str, item_id: int, user=Depends(current_user)):
     def from_trakt():
         kind, tmdb_id, sub = "movie" if item_type == "movie" else "tv", item_id, ""
         if item_type == "episode":
-            tmdb_id = item_id // 1000000
-            sub = f"/seasons/{(item_id % 1000000) // 1000}/episodes/{item_id % 1000}"
+            tmdb_id, season, number = split_episode_id(item_id)
+            sub = f"/seasons/{season}/episodes/{number}"
         tid = trakt_id_for(tmdb_id, kind)
         if not tid:
             return []
@@ -2132,10 +2108,9 @@ def get_reviews(item_type: str, item_id: int, user=Depends(current_user)):
         replies_by = {}
         ids = [r["id"] for r in rows]
         if ids:
-            ph = ",".join("?" * len(ids))
             for x in con.execute(f"""SELECT rr.*, u.username, u.display_name, u.avatar
                 FROM review_replies rr JOIN users u ON u.id=rr.user_id
-                WHERE rr.review_id IN ({ph}) ORDER BY rr.created_at ASC""", ids).fetchall():
+                WHERE rr.review_id IN ({_ph(ids)}) ORDER BY rr.created_at ASC""", ids).fetchall():
                 replies_by.setdefault(x["review_id"], []).append(
                     {"id": x["id"], "body": x["body"], "created_at": x["created_at"],
                      "mine": x["user_id"] == user["id"], "author": _person(x)})
@@ -2260,7 +2235,8 @@ def push_notif(con, user_id, ntype, title, body, link, dedup=None, seed=False):
 
 def review_link(item_type, item_id):
     if item_type == "episode":
-        return f"show/{item_id // 1000000}/e/{(item_id % 1000000) // 1000}/{item_id % 1000}"
+        show_id, season, number = split_episode_id(item_id)
+        return f"show/{show_id}/e/{season}/{number}"
     if item_type in ("movie", "book", "manga", "game"):
         return f"{item_type}/{item_id}"
     return f"show/{item_id}"
@@ -2292,9 +2268,8 @@ def notify_new_review(item_type, item_id, actor):
             rows = con.execute("SELECT DISTINCT user_id FROM movie_states WHERE movie_id=? AND state='watched'",
                                (item_id,)).fetchall()
         elif item_type == "episode":
-            sh, se, nu = item_id // 1000000, (item_id % 1000000) // 1000, item_id % 1000
             rows = con.execute("SELECT DISTINCT user_id FROM watches WHERE show_id=? AND season=? AND number=?",
-                               (sh, se, nu)).fetchall()
+                               split_episode_id(item_id)).fetchall()
         elif item_type in ("book", "manga"):
             # people who've actually opened it — a "want to read" shelf spot is a
             # wish, and a review would spoil the thing they haven't started
@@ -2419,16 +2394,6 @@ def notif_scan():
         scan_available(con)
 
 
-def notif_loop():
-    time.sleep(150)
-    while True:
-        try:
-            notif_scan()
-        except Exception:  # noqa: BLE001
-            log.exception("notif_scan failed")
-        time.sleep(1800)   # every 30 minutes
-
-
 @app.get("/api/notifications")
 def list_notifications(user=Depends(current_user)):
     with db() as con:
@@ -2458,20 +2423,11 @@ async def mark_notifications_read(request: Request, user=Depends(current_user)):
 @app.get("/api/notifications/prefs")
 def get_notif_prefs(user=Depends(current_user)):
     with db() as con:
-        have = {r["type"]: r for r in
-                con.execute("SELECT * FROM notif_prefs WHERE user_id=?", (user["id"],)).fetchall()}
+        prefs = {t: notif_pref(con, user["id"], t) for t in NOTIF_DEFAULT}
     return {"prefs": [{"type": t, "label": label, "help": help_, "has_days": t == "airing",
-                       "enabled": bool(have[t]["enabled"]) if t in have else False,
-                       "value": (have[t]["value"] if t in have and have[t]["value"] is not None else dv)}
-                      for t, label, help_, dv in NOTIF_TYPES
-                      if t != "new_chapter" or _feats(user).get("manga")]}
-
-
-def _feats(user):
-    try:
-        return json.loads(user["features"] or "{}") if "features" in user.keys() else {}
-    except (TypeError, ValueError):
-        return {}
+                       "enabled": prefs[t][0], "value": prefs[t][1]}
+                      for t, label, help_, _ in NOTIF_TYPES
+                      if t != "new_chapter" or user_feats(user).get("manga")]}
 
 
 @app.post("/api/notifications/prefs")
@@ -2498,12 +2454,6 @@ def _seed_available(user_id):
             scan_available(con, seed=True, only_user=user_id)
     except Exception:  # noqa: BLE001
         log.exception("seed_available failed")
-
-
-@app.post("/api/notifications/scan")
-def trigger_notif_scan(_=Depends(admin_user)):
-    notif_scan()
-    return {"ok": True}
 
 
 @app.post("/api/plex/poll")
@@ -2655,8 +2605,18 @@ def utc_to_local(ts):
     return d.astimezone().replace(tzinfo=None).isoformat()
 
 
-@app.get("/api/home")
-def home(user=Depends(current_user)):
+def _next_episode(con, uid, show_id, t):
+    """The first aired episode of a show this member hasn't watched, or None."""
+    r = con.execute("""
+      SELECT e.season, e.number, e.title, e.air_date FROM episodes e
+      WHERE e.show_id=? AND e.season>0 AND e.air_date IS NOT NULL AND e.air_date<=?
+        AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.user_id=? AND w.show_id=e.show_id
+                        AND w.season=e.season AND w.number=e.number)
+      ORDER BY e.season, e.number LIMIT 1""", (show_id, t, uid)).fetchone()
+    return dict(r) if r else None
+
+
+def home(user):
     uid, t = user["id"], today()
     out = {"watch_next": [], "stale": [], "up_to_date": [], "not_started": [], "archived": []}
     with db() as con:
@@ -2679,21 +2639,15 @@ def home(user=Depends(current_user)):
         stale_cut = (datetime.now() - timedelta(days=STALE_DAYS)).isoformat()
         fresh_cut = (date.today() - timedelta(days=STALE_DAYS)).isoformat()  # "recently aired"
         for r in rows:
-            nxt = con.execute("""
-              SELECT e.season, e.number, e.title, e.air_date FROM episodes e
-              WHERE e.show_id=? AND e.season>0 AND e.air_date IS NOT NULL AND e.air_date<=?
-                AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.user_id=? AND w.show_id=e.show_id
-                                AND w.season=e.season AND w.number=e.number)
-              ORDER BY e.season, e.number LIMIT 1""", (r["id"], t, uid)).fetchone()
+            nxt = _next_episode(con, uid, r["id"], t)
             item = {
                 "id": r["id"], "title": r["title"], "poster": r["poster"], "year": r["year"],
                 "status": r["status"], "rating": r["rating"], "avg_runtime": r["avg_runtime"],
-                # progress counts only watches of aired episodes — a watch of a
-                # since-renumbered or unaired episode used to eat into "remaining"
+                # only watches of aired episodes: renumbered/unaired ones don't eat into "remaining"
                 "aired": r["aired"], "watched": r["watched_aired"],
                 "remaining": max(r["aired"] - r["watched_aired"], 0),
                 "last_watched": r["last_watched"], "next_air": r["next_air"],
-                "next_ep": dict(nxt) if nxt else None,
+                "next_ep": nxt,
                 "added_at": r["added_at"], "seasons": r["seasons"],
             }
             if r["archived"]:
@@ -2857,12 +2811,12 @@ def shows_library(user=Depends(current_user)):
 @app.get("/api/dashboard")
 def dashboard(user=Depends(current_user)):
     """Trakt-inspired home: on-deck, calendar, recommended, recent, household activity."""
-    uid, t = user["id"], today()
+    uid = user["id"]
     home_data = home(user)
     up = upcoming(user)
     calendar = up["episodes"][:16]
     with db() as con:
-        # recently watched by me (collapse same show/day handled client-side; send raw recents)
+        # recently watched by me (collapse() below folds these by show and day)
         recent = con.execute("""
           SELECT w.show_id, w.season, w.number, w.watched_at, s.title, s.poster, e.title AS ep_title
           FROM watches w JOIN shows s ON s.id=w.show_id
@@ -2883,7 +2837,7 @@ def dashboard(user=Depends(current_user)):
           SELECT r.item_type, r.item_id, r.rating, r.body, r.updated_at,
                  u.username, u.display_name, u.avatar
           FROM reviews r JOIN users u ON u.id=r.user_id
-          WHERE r.item_type NOT IN ({",".join("?" * len(hidden))})
+          WHERE r.item_type NOT IN ({_ph(hidden)})
           ORDER BY r.updated_at DESC LIMIT 8""", hidden).fetchall()
 
     def collapse(rows):
@@ -2903,14 +2857,13 @@ def dashboard(user=Depends(current_user)):
             out.append(item)
         return out
 
-    # every review type resolves against its own catalog — a book review used to be
-    # looked up in movies, showing whatever film shared its id (or vanishing)
+    # every review type resolves against its own catalog (ids collide across catalogs)
     rev_out = []
     with db() as con:
         for r in reviews:
             t, iid = r["item_type"], r["item_id"]
             if t == "episode":
-                sid, se, nu = iid // 1000000, (iid % 1000000) // 1000, iid % 1000
+                sid, se, nu = split_episode_id(iid)
                 row = con.execute("SELECT title, poster FROM shows WHERE id=?", (sid,)).fetchone()
                 title = row and f'{row["title"]} · S{se} E{nu}'
             else:
@@ -2931,7 +2884,6 @@ def dashboard(user=Depends(current_user)):
     wl_rail = sorted(home_data["not_started"], key=lambda x: x["added_at"] or "", reverse=True)[:16]
     # Continue reading — books and manga in progress sit on Home next to TV, most
     # recently touched first, when the person tracks reading at all
-    feats = _feats(user)
     reading_now = []
     if feats.get("books") or feats.get("manga"):
         rd = reading(user)
@@ -2985,7 +2937,7 @@ def upcoming(user=Depends(current_user)):
           WHERE m.release_date>? AND m.release_date<=?
           ORDER BY m.release_date""", (uid, t, horizon)).fetchall()
         chapters = []
-        if _feats(user).get("manga"):
+        if user_feats(user).get("manga"):
             # manga doesn't publish dates ahead, so the reading side of Upcoming is
             # "out now and you haven't read it": chapters from the last fortnight
             recent = (date.today() - timedelta(days=14)).isoformat()
@@ -3020,21 +2972,20 @@ def show_detail(show_id: int, user=Depends(current_user)):
             seasons.setdefault(e["season"], []).append({
                 "season": e["season"], "number": e["number"], "title": e["title"],
                 "air_date": e["air_date"], "runtime": e["runtime"],
-                "still": e["still"] if "still" in e.keys() else None,
-                "custom": (e["source"] if "source" in e.keys() else "tmdb") == "custom",
+                "still": e["still"], "custom": e["source"] == "custom",
                 "watched": bool(e["watched"]), "watched_at": e["watched_at"]})
         info = {}
         try:
             info = json.loads(s["details"] or "{}")
         except (json.JSONDecodeError, TypeError):
             pass
-        if "imdb_rating" in s.keys() and s["imdb_rating"]:
+        if s["imdb_rating"]:
             info["imdb"] = {"rating": s["imdb_rating"], "votes": s["imdb_votes"],
                             "id": s["imdb_id"]}
         return {**{k: s[k] for k in s.keys() if k != "details"}, "info": info,
                 "followed": bool(f), "archived": bool(f and f["archived"]),
                 "rating": f["rating"] if f else None,
-                "added_at": f["added_at"] if f and "added_at" in f.keys() else None,
+                "added_at": f["added_at"] if f else None,
                 "seasons": [{"season": k, "episodes": v} for k, v in sorted(seasons.items())]}
 
 
@@ -3056,18 +3007,12 @@ def show_summary(con, uid, show_id):
       WHERE s.id=?""", (t, uid, t, uid, t, uid, show_id)).fetchone()
     if not r:
         return None
-    nxt = con.execute("""
-      SELECT e.season, e.number, e.title, e.air_date FROM episodes e
-      WHERE e.show_id=? AND e.season>0 AND e.air_date IS NOT NULL AND e.air_date<=?
-        AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.user_id=? AND w.show_id=e.show_id
-                        AND w.season=e.season AND w.number=e.number)
-      ORDER BY e.season, e.number LIMIT 1""", (show_id, t, uid)).fetchone()
     return {"id": r["id"], "title": r["title"], "poster": r["poster"], "year": r["year"],
             "status": r["status"], "rating": r["rating"], "avg_runtime": r["avg_runtime"],
             "aired": r["aired"], "watched": min(r["watched"], r["aired"]),
             "remaining": max(r["aired"] - r["watched"], 0),
             "last_watched": r["last_watched"], "next_air": r["next_air"],
-            "next_ep": dict(nxt) if nxt else None}
+            "next_ep": _next_episode(con, uid, show_id, t)}
 
 
 # ------------------------------------------------- milestones (finishing something!)
@@ -3286,13 +3231,12 @@ TV_MILESTONES = ("season", "show")
 def pending_celebrations(con, uid, ids=None, limit=3, kinds=None):
     # `kinds` narrows the queue in SQL (not after the LIMIT) so a client that only
     # understands TV moments never has them starved by unread book ones
-    kq = f" AND kind IN ({','.join('?' * len(kinds))})" if kinds else ""
+    kq = f" AND kind IN ({_ph(kinds)})" if kinds else ""
     q = f"""SELECT * FROM milestones WHERE user_id=? AND seen_at IS NULL{kq}
            ORDER BY created_at, id LIMIT ?"""
     args = (uid, *(kinds or ()), limit)
     if ids:
-        marks = ",".join("?" * len(ids))
-        q = f"SELECT * FROM milestones WHERE user_id=? AND id IN ({marks}) ORDER BY id"
+        q = f"SELECT * FROM milestones WHERE user_id=? AND id IN ({_ph(ids)}) ORDER BY id"
         args = (uid, *ids)
     out = []
     for m in con.execute(q, args).fetchall():
@@ -3333,7 +3277,7 @@ async def celebrations_seen(request: Request, user=Depends(current_user)):
     with db() as con:
         if ids:
             con.execute(f"""UPDATE milestones SET seen_at=? WHERE user_id=? AND seen_at IS NULL
-                AND id IN ({",".join("?" * len(ids))})""", (now, user["id"], *ids))
+                AND id IN ({_ph(ids)})""", (now, user["id"], *ids))
         else:                       # "clear the queue" — never leave a stuck celebration
             con.execute("UPDATE milestones SET seen_at=? WHERE user_id=? AND seen_at IS NULL",
                         (now, user["id"]))
@@ -3444,8 +3388,7 @@ async def sync_custom_episodes(show_id: int, request: Request):
                 new_watches += [(uid, show_id, season, n, at) for n, at in mine.items()]
             con.execute("DELETE FROM episodes WHERE show_id=? AND season=?", (show_id, season))
             for e in eps:
-                base = old.get(int(e["from"])) if e.get("from") is not None else {}
-                base = base or {}
+                base = old[int(e["from"])] if e.get("from") is not None else {}
                 con.execute("""INSERT INTO episodes(show_id,season,number,title,air_date,runtime,
                     overview,still,source,details,rating,imdb_rating,imdb_votes)
                     VALUES(?,?,?,?,?,?,?,?,'custom',?,?,?,?)""",
@@ -3603,7 +3546,7 @@ def episode_detail(show_id: int, season: int, number: int, user=Depends(current_
             extra = json.loads(e["details"] or "{}")
         except (json.JSONDecodeError, TypeError):
             pass
-        if not extra and (e["source"] if "source" in e.keys() else "tmdb") == "tmdb":
+        if not extra and e["source"] == "tmdb":
             d = tmdb(f"/tv/{show_id}/season/{season}/episode/{number}",
                      append_to_response="credits")
             if d:
@@ -3737,7 +3680,7 @@ def movie_detail(movie_id: int, user=Depends(current_user)):
     uid = user["id"]
     with db() as con:
         m = con.execute("SELECT * FROM movies WHERE id=?", (movie_id,)).fetchone()
-        need_details = (not m or "details" not in m.keys() or not m["details"]
+        need_details = (not m or not m["details"]
                         or '"overview"' not in m["details"] or '"companies"' not in m["details"])
     if need_details:
         with db() as con:
@@ -3749,10 +3692,10 @@ def movie_detail(movie_id: int, user=Depends(current_user)):
         info = json.loads(m["details"] or "{}")
     except (json.JSONDecodeError, TypeError):
         pass
-    if "imdb_rating" in m.keys() and m["imdb_rating"]:
+    if m["imdb_rating"]:
         info["imdb"] = {"rating": m["imdb_rating"], "votes": m["imdb_votes"],
                         "id": m["imdb_id"]}
-    elif info.get("imdb_id") and not ("imdb_id" in m.keys() and m["imdb_id"]):
+    elif info.get("imdb_id") and not m["imdb_id"]:
         with db() as con:          # a film added since the last pull — adopt its id now
             con.execute("UPDATE movies SET imdb_id=? WHERE id=?", (info["imdb_id"], movie_id))
         imdb_sync_bg()
@@ -3863,11 +3806,7 @@ async def movie_state(movie_id: int, request: Request, user=Depends(current_user
 async def set_features(request: Request, user=Depends(current_user)):
     body = await request.json()
     with db() as con:
-        u = con.execute("SELECT features FROM users WHERE id=?", (user["id"],)).fetchone()
-        try:
-            feats = json.loads(u["features"]) if u and u["features"] else {}
-        except ValueError:
-            feats = {}
+        feats = user_feats(con.execute("SELECT features FROM users WHERE id=?", (user["id"],)).fetchone())
         for k in ("books", "manga", "games"):
             if k in body:
                 feats[k] = 1 if body[k] else 0
@@ -3875,24 +3814,26 @@ async def set_features(request: Request, user=Depends(current_user)):
     return {"ok": True, "features": feats}
 
 
+# books.rating (community score) shadows book_states.rating in `SELECT b.*, s.rating`
+# — sqlite3.Row resolves a duplicate name to the FIRST column — so the user's own score
+# is aliased as user_rating
+BOOK_SHELF_SQL = """
+    SELECT b.*, b.rating AS community_rating, s.state, s.progress,
+           s.rating AS user_rating, s.started_at, s.finished_at, s.mode
+    FROM book_states s JOIN books b ON b.id=s.book_id WHERE s.user_id=?
+    ORDER BY s.updated_at DESC"""
+
+
 def _state_row(r, kind):
-    # books.rating (community score) shadows book_states.rating in `SELECT b.*, s.rating`
-    # — sqlite3.Row resolves a duplicate name to the FIRST column — so the shelf queries
-    # alias the user's own score as user_rating
     rating = r["user_rating"] if "user_rating" in r.keys() else r["rating"]
     out = {"id": r["id"], "title": r["title"], "cover": r["cover"], "year": r["year"],
            "state": r["state"], "progress": r["progress"] or 0, "rating": rating,
-           "started_at": r["started_at"], "finished_at": r["finished_at"]}
-    out["mode"] = r["mode"] if "mode" in r.keys() else None
+           "started_at": r["started_at"], "finished_at": r["finished_at"], "mode": r["mode"]}
     if kind == "book":
-        out.update({"author": r["author"], "pages": r["pages"], "olid": r["olid"],
-                    "hc_id": r["hardcover_id"] if "hardcover_id" in r.keys() else None,
-                    "community_rating": r["community_rating"] if "community_rating" in r.keys() else None,
-                    "chapters": r["chapters"] if "chapters" in r.keys() else None,
-                    "series": (r["series"] if "series" in r.keys() else None) or "",
-                    "series_pos": r["series_pos"] if "series_pos" in r.keys() else None,
-                    "genres": (r["genres"] if "genres" in r.keys() else None) or "",
-                    **story_end_fields(r)})
+        out.update({"author": r["author"], "pages": r["pages"], "hc_id": r["hardcover_id"],
+                    "community_rating": r["community_rating"], "chapters": r["chapters"],
+                    "series": r["series"] or "", "series_pos": r["series_pos"],
+                    "genres": r["genres"] or "", **story_end_fields(r)})
     else:
         try:
             g = json.loads(r["details"] or "{}").get("genres") or []
@@ -3900,8 +3841,7 @@ def _state_row(r, kind):
             g = []
         out.update({"chapters": r["chapters"], "volumes": r["volumes"],
                     "status": r["status"], "origin": r["origin"], "genres": ",".join(g[:4]),
-                    "latest_ch": r["latest_ch"] if "latest_ch" in r.keys() else None,
-                    "latest_at": r["latest_at"] if "latest_at" in r.keys() else None})
+                    "latest_ch": r["latest_ch"], "latest_at": r["latest_at"]})
     return out
 
 
@@ -3909,20 +3849,15 @@ def _state_row(r, kind):
 def reading(user=Depends(current_user)):
     uid = user["id"]
     with db() as con:
-        rows = con.execute("""
-            SELECT b.*, b.rating AS community_rating, s.state, s.progress,
-                   s.rating AS user_rating, s.started_at, s.finished_at, s.mode
-            FROM book_states s JOIN books b ON b.id=s.book_id WHERE s.user_id=?
-            ORDER BY s.updated_at DESC""", (uid,)).fetchall()
+        rows = con.execute(BOOK_SHELF_SQL, (uid,)).fetchall()
         # instant title-suffix series backfill (no network) so grouping has some data;
         # the full OL-resolved backfill runs once in the background below
         need_bg = False
         patched = []
         for r in rows:
             if not r["series"]:
-                m = re.search(r"\(([^,()#]+?),? *#?\d+\)\s*$", r["title"] or "")
-                if m:
-                    sn = m.group(1).strip()
+                sn = _series_from_title(r["title"])
+                if sn is not None:
                     con.execute("UPDATE books SET series=? WHERE id=?", (sn, r["id"]))
                     r = {**dict(r), "series": sn}
                 elif r["olid"] and r["series"] is None:     # '' = looked up, has none
@@ -4089,30 +4024,6 @@ def add_reading_pace(con, uid, items, kind):
         if total and per_day > 0 and (it["progress"] or 0) < total:
             it["finish_days"] = max(1, round((total - (it["progress"] or 0)) / per_day))
     return items
-    cut = (datetime.now() - timedelta(days=PACE_DAYS)).isoformat()
-    rows = {r["item_id"]: r for r in con.execute(f"""
-        SELECT item_id, SUM(MAX(0, COALESCE(end_pos,0) - COALESCE(start_pos,0))) AS units,
-               MIN(started_at) AS first_at, MAX(COALESCE(ended_at, started_at)) AS last_at
-        FROM reading_sessions WHERE user_id=? AND kind=? AND item_id IN ({_ph(ids)})
-          AND started_at >= ? GROUP BY item_id""", (uid, kind, *ids, cut))}
-    last = {r["item_id"]: r["last_at"] for r in con.execute(f"""
-        SELECT item_id, MAX(COALESCE(ended_at, started_at)) AS last_at FROM reading_sessions
-        WHERE user_id=? AND kind=? AND item_id IN ({_ph(ids)}) GROUP BY item_id""", (uid, kind, *ids))}
-    for it in items:
-        it["last_read_at"] = last.get(it["id"])
-        r = rows.get(it["id"])
-        if it["state"] != "reading" or not r or not r["units"]:
-            continue
-        try:
-            span = max(1, (datetime.now() - datetime.fromisoformat(r["first_at"])).days + 1)
-        except (TypeError, ValueError):
-            continue
-        per_day = r["units"] / span
-        total = it.get("pages") if kind == "book" else it.get("chapters")
-        it["pace"] = round(per_day, 1)
-        if total and per_day > 0 and (it["progress"] or 0) < total:
-            it["finish_days"] = max(1, round((total - (it["progress"] or 0)) / per_day))
-    return items
 
 
 def _norm_txt(s):
@@ -4164,7 +4075,7 @@ def books_search(q: str, user=Depends(current_user)):
     if not hits and failed:
         # say so, rather than an empty list that reads as "no such book"
         return {"results": [], "unavailable": True}
-    docs = [h["document"] for h in hits if h.get("document", {}).get("id")]
+    docs = [h["document"] for h in hits]
     # readership (users_count) cleanly separates real books from the long tail of
     # summaries, workbooks and micro-editions — a real book, even a niche one, has
     # readers; a cash-grab "Summary of X" has ~1. Keep books that clear a low bar…
@@ -4192,11 +4103,7 @@ def books_browse(by: str, name: str, user=Depends(current_user)):
         raise HTTPException(400, "by must be author or series")
     uid = user["id"]
     with db() as con:
-        rows = con.execute("""
-            SELECT b.*, b.rating AS community_rating, s.state, s.progress,
-                   s.rating AS user_rating, s.started_at, s.finished_at, s.mode
-            FROM book_states s JOIN books b ON b.id=s.book_id WHERE s.user_id=?
-            ORDER BY s.updated_at DESC""", (uid,)).fetchall()
+        rows = con.execute(BOOK_SHELF_SQL, (uid,)).fetchall()
     owned = {r["hardcover_id"] for r in rows if r["hardcover_id"]}
     want = _norm_txt(name)
     if by == "author":
@@ -4477,32 +4384,24 @@ def resolve_book_cover(olid, title="", author="", ol_cover=None):
 
 
 def upsert_book(con, item):
-    """Insert/update a book keyed by Hardcover id (legacy rows have olid only).
-    `item` is a Hardcover row (_hc_row) or a legacy shape."""
+    """Insert/update a book keyed by Hardcover id. `item` is our book shape, from
+    Hardcover (_hc_row, _hc_gql_row) or _scrub_book_item."""
     hc = item.get("hc_id")
-    if hc:
-        row = con.execute("SELECT id FROM books WHERE hardcover_id=?", (hc,)).fetchone()
-        con.execute("""INSERT INTO books(hardcover_id,title,author,cover,year,pages,series,
-            rating,genres,slug,olid,details,series_pos) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(hardcover_id) DO UPDATE SET title=excluded.title, author=excluded.author,
-              cover=COALESCE(excluded.cover, books.cover), year=COALESCE(excluded.year, books.year),
-              pages=COALESCE(excluded.pages, books.pages), series=COALESCE(excluded.series, books.series),
-              series_pos=COALESCE(excluded.series_pos, books.series_pos),
-              rating=COALESCE(excluded.rating, books.rating), genres=COALESCE(excluded.genres, books.genres),
-              slug=COALESCE(excluded.slug, books.slug)""",
-            (hc, item.get("title"), item.get("author"), item.get("cover"), item.get("year"),
-             item.get("pages"), item.get("series") or None, item.get("rating"),
-             item.get("genres") or None, item.get("slug"), item.get("olid"),
-             json.dumps({"desc": item["desc"]}) if item.get("desc") else None, _num_or_none(item.get("series_pos"))))
-        return con.execute("SELECT id FROM books WHERE hardcover_id=?", (hc,)).fetchone()["id"]
-    # legacy path (Goodreads rows that only matched Open Library)
-    con.execute("""INSERT INTO books(olid,title,author,cover,year,pages,genres,details)
-        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(olid) DO UPDATE SET title=excluded.title,
-          author=excluded.author, cover=COALESCE(excluded.cover, books.cover),
-          year=COALESCE(excluded.year, books.year), pages=COALESCE(excluded.pages, books.pages)""",
-        (item["olid"], item.get("title"), item.get("author"), item.get("cover"),
-         item.get("year"), item.get("pages"), item.get("genres") or None, None))
-    return con.execute("SELECT id FROM books WHERE olid=?", (item["olid"],)).fetchone()["id"]
+    if not hc:
+        raise HTTPException(400, "missing book id")
+    con.execute("""INSERT INTO books(hardcover_id,title,author,cover,year,pages,series,
+        rating,genres,slug,details,series_pos) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(hardcover_id) DO UPDATE SET title=excluded.title, author=excluded.author,
+          cover=COALESCE(excluded.cover, books.cover), year=COALESCE(excluded.year, books.year),
+          pages=COALESCE(excluded.pages, books.pages), series=COALESCE(excluded.series, books.series),
+          series_pos=COALESCE(excluded.series_pos, books.series_pos),
+          rating=COALESCE(excluded.rating, books.rating), genres=COALESCE(excluded.genres, books.genres),
+          slug=COALESCE(excluded.slug, books.slug)""",
+        (hc, item.get("title"), item.get("author"), item.get("cover"), item.get("year"),
+         item.get("pages"), item.get("series") or None, item.get("rating"),
+         item.get("genres") or None, item.get("slug"),
+         json.dumps({"desc": item["desc"]}) if item.get("desc") else None, _num_or_none(item.get("series_pos"))))
+    return con.execute("SELECT id FROM books WHERE hardcover_id=?", (hc,)).fetchone()["id"]
 
 
 def _scrub_book_item(body):
@@ -4512,7 +4411,7 @@ def _scrub_book_item(body):
     url = lambda v: v if isinstance(v, str) and v.startswith("https://") and '"' not in v and "<" not in v else None
     txt = lambda v, n=300: str(v)[:n] if v else None
     slug = body.get("slug")
-    return {"hc_id": num(body.get("hc_id")), "olid": txt(body.get("olid"), 40),
+    return {"hc_id": num(body.get("hc_id")),
             "title": txt(body.get("title")) or "Untitled", "author": txt(body.get("author")),
             "cover": url(body.get("cover")), "year": num(body.get("year")),
             "pages": num(body.get("pages")), "series": txt(body.get("series")),
@@ -4522,38 +4421,33 @@ def _scrub_book_item(body):
             "desc": txt(body.get("desc"), 4000)}
 
 
-@app.post("/api/books/migrate_hardcover")
-def migrate_hardcover(user=Depends(admin_user)):
-    """One-time: match every existing (Open Library) book to Hardcover and adopt its
-    id, series, community rating, cover, pages. Keeps the internal book id (states
-    stay linked). Paced for Hardcover's rate limit."""
-    with db() as con:
-        rows = con.execute("SELECT id, title, author, hardcover_id FROM books").fetchall()
-    matched = missed = 0
-    misses = []
-    for r in rows:
-        if r["hardcover_id"]:
-            continue
-        doc = hc_best(_clean_title(r["title"] or ""), r["author"] or "")
-        if not doc:
-            missed += 1; misses.append(r["title"]); continue
-        it = _hc_row(doc)
-        with db() as con:
-            # don't collide if this HC id already got adopted by another row
-            dup = con.execute("SELECT id FROM books WHERE hardcover_id=? AND id<>?",
-                              (it["hc_id"], r["id"])).fetchone()
-            if dup:
-                missed += 1; misses.append(r["title"] + " (dup)"); continue
-            con.execute("""UPDATE books SET hardcover_id=?, series=?, rating=?, slug=?,
-                cover=COALESCE(?,cover), pages=COALESCE(?,pages), year=COALESCE(?,year),
-                genres=COALESCE(?,genres), series_pos=?,
-                details=json_set(COALESCE(details,'{}'),'$.desc',?) WHERE id=?""",
-                (it["hc_id"], it["series"] or None, it["rating"], it["slug"],
-                 it["cover"], it["pages"], it["year"], it["genres"] or None,
-                 _num_or_none(it.get("series_pos")), it["desc"] or "", r["id"]))
-        matched += 1
-        time.sleep(0.25)
-    return {"matched": matched, "missed": missed, "misses": misses}
+def _hc_item_or_scrubbed(body, **scope):
+    """The book a request names by `hc_id`. The books row is shared by the whole
+    household, so its metadata comes from Hardcover itself; what the body claims is
+    only used, scrubbed, when Hardcover can't answer. `scope` goes to hc_scope."""
+    hc_id = int_or_400(body["hc_id"], "hc_id")
+    item = None
+    try:
+        with hc_scope(**scope):
+            item = hc_book_by_id(hc_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("hardcover book %s: %s", hc_id, e)
+    return item or _scrub_book_item(body)
+
+
+def _add_to_shelf(con, kind, uid, item_id, state, progress):
+    """Put a title on a shelf. "I've read this" is a finish: it gets dates (else it never
+    counts in a year) and progress, including when the title was already on the shelf."""
+    tbl, col = f"{kind}_states", f"{kind}_id"
+    now = datetime.now().isoformat()
+    con.execute(f"""INSERT INTO {tbl}(user_id,{col},state,progress,updated_at,
+          started_at,finished_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,{col}) DO UPDATE SET
+          state=excluded.state, updated_at=excluded.updated_at,
+          progress=MAX(COALESCE({tbl}.progress,0), excluded.progress),
+          started_at=COALESCE({tbl}.started_at, excluded.started_at),
+          finished_at=COALESCE(excluded.finished_at, {tbl}.finished_at)""",
+        (uid, item_id, state, progress, now, now if state in ("reading", "finished") else None,
+         now if state == "finished" else None))
 
 
 @app.post("/api/books/add")
@@ -4564,34 +4458,20 @@ async def books_add(request: Request, user=Depends(current_user)):
     state = body.get("state") or "want"
     if state not in ("want", "reading", "finished"):
         raise HTTPException(400, "unknown reading state")
-    # the books row is shared by the whole household, so its metadata comes from
-    # Hardcover itself — never from whatever this request body claims the cover is
-    item = None
-    if body.get("hc_id"):
-        try:
-            item = hc_book_by_id(int_or_400(body["hc_id"], "hc_id"))
-        except HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 — Hardcover down: fall back to a scrubbed body
-            item = None
-    item = item or _scrub_book_item(body)
-    now = datetime.now().isoformat()
+    item = _hc_item_or_scrubbed(body) if body.get("hc_id") else None
     with db() as con:
-        bid = upsert_book(con, item)
+        if item:
+            bid = upsert_book(con, item)
+        else:       # an old Open Library book, already in the catalogue but never matched on Hardcover
+            row = con.execute("SELECT id FROM books WHERE olid=?", (str(body["olid"]),)).fetchone()
+            if not row:
+                raise HTTPException(404, "unknown book")
+            bid = row["id"]
         prog = 0
         if state == "finished":
             prog = book_end(con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()) \
-                or item.get("pages") or _scrub_book_item(body)["pages"] or 0
-        # "I've read this" is a finish: it gets dates (else it never counts in a year)
-        # and progress, including when the book was already on the shelf
-        con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,updated_at,
-              started_at,finished_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,book_id) DO UPDATE SET
-              state=excluded.state, updated_at=excluded.updated_at,
-              progress=MAX(COALESCE(book_states.progress,0), excluded.progress),
-              started_at=COALESCE(book_states.started_at, excluded.started_at),
-              finished_at=COALESCE(excluded.finished_at, book_states.finished_at)""",
-            (user["id"], bid, state, prog, now, now if state in ("reading", "finished") else None,
-             now if state == "finished" else None))
+                or _scrub_book_item(body)["pages"] or 0
+        _add_to_shelf(con, "book", user["id"], bid, state, prog)
     return {"ok": True, "id": bid}
 
 
@@ -4651,20 +4531,12 @@ async def manga_add(request: Request, user=Depends(current_user)):
     state = body.get("state") or "want"
     if state not in ("want", "reading", "finished"):
         raise HTTPException(400, "unknown reading state")
-    now = datetime.now().isoformat()
     with db() as con:
         row = upsert_manga(con, mid)
         if not row:
             raise HTTPException(404, "not found on AniList")
         prog = (row["chapters"] or 0) if state == "finished" else 0
-        con.execute("""INSERT INTO manga_states(user_id,manga_id,state,progress,updated_at,
-              started_at,finished_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,manga_id) DO UPDATE SET
-              state=excluded.state, updated_at=excluded.updated_at,
-              progress=MAX(COALESCE(manga_states.progress,0), excluded.progress),
-              started_at=COALESCE(manga_states.started_at, excluded.started_at),
-              finished_at=COALESCE(excluded.finished_at, manga_states.finished_at)""",
-            (user["id"], mid, state, prog, now, now if state in ("reading", "finished") else None,
-             now if state == "finished" else None))
+        _add_to_shelf(con, "manga", user["id"], mid, state, prog)
     return {"ok": True, "id": mid}
 
 
@@ -4850,19 +4722,28 @@ def _household_states(uid, kind, item_id):
     return [dict(r) for r in rows]
 
 
+def _mangadex_uuid(al_id, title, loose=False):
+    """MangaDex's id for an AniList title, by the AniList link it keeps. `loose` also takes
+    a title match: fine for showing chapter names, too weak to store or notify from."""
+    r = httpx.get("https://api.mangadex.org/manga", timeout=20, headers=OL_UA,
+                  params={"title": _clean_title(title), "limit": 10})
+    r.raise_for_status()
+    cands = r.json().get("data") or []
+    uuid = next((m["id"] for m in cands
+                 if ((m["attributes"].get("links") or {}).get("al")) == str(al_id)), None)
+    if not uuid and loose:
+        uuid = next((m["id"] for m in cands if _title_matches(_clean_title(title),
+                     ((m["attributes"].get("title") or {}).get("en") or ""))), None)
+    return uuid
+
+
 def mangadex_latest(al_id, title, uuid=None):
     """(uuid, newest chapter number, when it was published) — one cheap feed call,
     newest first. None when MangaDex can't be matched or doesn't answer."""
     try:
+        uuid = uuid or _mangadex_uuid(al_id, title)
         if not uuid:
-            r = httpx.get("https://api.mangadex.org/manga", timeout=20, headers=OL_UA,
-                          params={"title": _clean_title(title), "limit": 10})
-            r.raise_for_status()
-            cands = r.json().get("data") or []
-            uuid = next((m["id"] for m in cands
-                         if ((m["attributes"].get("links") or {}).get("al")) == str(al_id)), None)
-            if not uuid:
-                return None
+            return None
         f = httpx.get(f"https://api.mangadex.org/manga/{uuid}/feed", timeout=20, headers=OL_UA,
                       params={"order[chapter]": "desc", "limit": 5, "translatedLanguage[]": "en"})
         f.raise_for_status()
@@ -4913,31 +4794,13 @@ def refresh_manga_releases():
         time.sleep(1.2)          # MangaDex asks for gentle clients
 
 
-def manga_release_loop():
-    time.sleep(240)
-    while True:
-        try:
-            refresh_manga_releases()
-        except Exception:  # noqa: BLE001
-            log.exception("manga release refresh failed")
-        time.sleep(3600 * 3)
-
-
 def mangadex_chlist(al_id, title, expect=None):
     """Chapter numbers + titles from MangaDex (matched by its AniList link, title
     fallback). Licensed series may be partially delisted there — rows without a
     known title render as 'Chapter N' client-side."""
     def fetch():
         try:
-            r = httpx.get("https://api.mangadex.org/manga", timeout=20, headers=OL_UA,
-                          params={"title": _clean_title(title), "limit": 10})
-            r.raise_for_status()
-            cands = r.json().get("data") or []
-            uuid = next((m["id"] for m in cands
-                         if ((m["attributes"].get("links") or {}).get("al")) == str(al_id)), None)
-            if not uuid:
-                uuid = next((m["id"] for m in cands if _title_matches(_clean_title(title),
-                             ((m["attributes"].get("title") or {}).get("en") or ""))), None)
+            uuid = _mangadex_uuid(al_id, title, loose=True)
             if not uuid:
                 return []
             by_lang = {}          # lang -> {chapter n: title}
@@ -5049,6 +4912,12 @@ def _editions_series(olid):
     return max(good, key=lambda n: (good[n], len(n)))
 
 
+def _series_from_title(title):
+    """'Leviathan Wakes (The Expanse, #1)' → 'The Expanse'; None without such a suffix."""
+    m = re.search(r"\(([^,()#]+?),? *#?\d+\)\s*$", title or "")
+    return m.group(1).strip() if m else None
+
+
 def _series_name(w, title, olid=None):
     """Canonical series name for a work: OL work-level series record (shared across
     volumes) → '(Series, #N)' title suffix → most-common edition series name."""
@@ -5062,9 +4931,9 @@ def _series_name(w, title, olid=None):
             s = openlibrary(f"{key}.json")
             if s and s.get("name"):
                 return s["name"].strip()
-    m = re.search(r"\(([^,()#]+?),? *#?\d+\)\s*$", title or "")
-    if m:
-        return m.group(1).strip()
+    suffix = _series_from_title(title)
+    if suffix is not None:
+        return suffix
     return _editions_series(olid or (w.get("key") or "").rsplit("/", 1)[-1])
 
 
@@ -5118,10 +4987,6 @@ def book_detail(book_id: int, user=Depends(current_user)):
             raise HTTPException(404, "unknown book")
         st = con.execute("SELECT * FROM book_states WHERE user_id=? AND book_id=?",
                          (uid, book_id)).fetchone()
-    try:
-        det = json.loads(b["details"] or "{}")
-    except ValueError:
-        det = {}
     # chapter TOC is the one thing Hardcover lacks — lazily pull it from OL and cache
     toc, det = _ol_chapters_for(b)
     with db() as con:
@@ -5377,8 +5242,7 @@ def reading_stats_public(username: str, user=Depends(current_user)):
     stats, but only the shelves they keep (404 when they don't read in Marquee)."""
     with db() as con:
         u = resolve_member(con, username)
-    feats = user_feats(u)
-    kinds = [k for k, f in READ_FEATURE.items() if feats.get(f)]
+    kinds = reading_kinds(u)
     if not kinds:
         raise HTTPException(404, "no reading shelf")
     return compute_reading_stats(u["id"], kinds)
@@ -5390,16 +5254,10 @@ def compute_reading_stats(uid, kinds=("book", "manga")):
     out of `kinds` come back as None."""
     t = date.today()
 
-    def mins(a, b):
-        try:
-            return max(0.0, (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() / 60)
-        except (ValueError, TypeError):
-            return 0.0
-
     def crunch(kind, states_tbl, items_tbl, id_col, total_col):
         with db() as con:
             ses = con.execute("""SELECT item_id, started_at, ended_at, start_pos, end_pos,
-                active_seconds FROM reading_sessions WHERE user_id=? AND kind=?
+                active_seconds, source FROM reading_sessions WHERE user_id=? AND kind=?
                 AND ended_at IS NOT NULL ORDER BY item_id, started_at""", (uid, kind)).fetchall()
             st = con.execute(f"""SELECT s.*, i.title, {total_col} AS total
                 FROM {states_tbl} s JOIN {items_tbl} i ON i.id=s.{id_col}
@@ -5444,12 +5302,11 @@ def compute_reading_stats(uid, kinds=("book", "manga")):
             real[day] = real.get(day, 0) + delta
             total_units += delta; total_min += m
             daily.setdefault(day, {"units": 0.0, "min": 0.0})["min"] += m
-            if m >= 3:                                   # a real timed session → its day
-                daily[day]["units"] += delta
+            if m >= 3:                       # long enough to say something about pace and hours
                 timed.append((m, delta)); timed_units += delta
                 dt0 = datetime.fromisoformat(s["started_at"])
                 clock[dt0.hour] += m; wd[dt0.weekday()] += m
-            elif delta and prev and (d_obj - prev).days > 1:
+            if delta and _is_checkin(s) and prev and (d_obj - prev).days > 1:
                 # ad-hoc catch-up after a gap: level the pages across the gap days
                 spread(delta, prev + timedelta(days=1), d_obj)
             else:
@@ -5675,10 +5532,7 @@ def _folio_register(con, uid, tok, name=None, platform=None, version=None):
              (s and s["created_at"]) or datetime.now().isoformat()))
         did = cur.lastrowid
     if name:
-        try:
-            con.execute("UPDATE sessions SET device_name=? WHERE token=?", (name, tok))
-        except sqlite3.OperationalError:
-            pass
+        con.execute("UPDATE sessions SET device_name=? WHERE token=?", (name, tok))
     return did
 
 
@@ -6001,7 +5855,7 @@ def _frac(v):
         f = float(v)
     except (TypeError, ValueError):
         return None
-    return None if f != f or f in (float("inf"), float("-inf")) else round(min(1.0, max(0.0, f)), 5)
+    return None if not math.isfinite(f) else round(min(1.0, max(0.0, f)), 5)
 
 
 def _nonneg_int(v):
@@ -6233,16 +6087,10 @@ def folio_heal_soon(uid):
     threading.Thread(target=folio_heal, kwargs={"uid": uid}, daemon=True).start()
 
 
-def folio_heal_loop():
+def folio_heal_tick():
     """The background half of self-healing: parked identities are re-asked on their
     backoff schedule, so a Hardcover outage clears without anyone touching anything."""
-    time.sleep(40)
-    while True:
-        try:
-            folio_heal(limit=FOLIO_HEAL_PER_TICK, budget=45)
-        except Exception:  # noqa: BLE001
-            log.exception("folio heal loop failed")
-        time.sleep(FOLIO_HEAL_INTERVAL)
+    folio_heal(limit=FOLIO_HEAL_PER_TICK, budget=45)
 
 
 @app.post("/api/reading/sessions/batch")
@@ -6401,7 +6249,7 @@ def _folio_group_identities(con, uid, key):
 def _folio_waiting_identity(con, uid, key):
     r = con.execute("""SELECT MAX(identity) AS identity, COUNT(*) AS n FROM folio_unmatched
         WHERE user_id=? AND identity_key=?""", (uid, key)).fetchone()
-    if not r or not r["n"]:
+    if not r["n"]:
         return None
     try:
         return json.loads(r["identity"])
@@ -6430,17 +6278,7 @@ def _folio_match_work(uid, body):
             r = con.execute("SELECT id FROM books WHERE id=?", (body["book_id"],)).fetchone()
         bid = r["id"] if r else None
     elif body.get("hc_id"):
-        # same rule as /api/books/add: the shared catalogue row comes from Hardcover,
-        # falling back to a scrubbed copy of the search result if it's unreachable
-        item = None
-        try:
-            with hc_scope(budget=FOLIO_HC_BUDGET, fast=True):
-                item = hc_book_by_id(int_or_400(body["hc_id"], "hc_id"))
-        except HTTPException:
-            raise
-        except Exception:  # noqa: BLE001
-            item = None
-        item = item or _scrub_book_item(body)
+        item = _hc_item_or_scrubbed(body, budget=FOLIO_HC_BUDGET, fast=True)
         with db() as con:
             bid = upsert_book(con, item)
     if not bid:
@@ -6688,7 +6526,7 @@ def book_stats(book_id: int, user=Depends(current_user)):
         ch_rows.append(c)
     return {
         "book": {"id": b["id"], "title": b["title"], "author": b["author"], "cover": b["cover"],
-                 "pages": pages, "chapters": b["chapters"] if "chapters" in b.keys() else None,
+                 "pages": pages, "chapters": b["chapters"],
                  "toc_count": len(toc), **story_end_fields(b)},
         "tracked": bool(st),
         "state": {"state": st["state"], "progress": progress, "mode": st["mode"],
@@ -6811,14 +6649,12 @@ async def add(request: Request, user=Depends(current_user)):
 
 # ---------------------------------------------------------------- people
 
-_person_cache = {}
-
-
 @app.get("/api/person/{person_id}")
 def person_detail(person_id: int, user=Depends(current_user)):
-    hit = _person_cache.get(person_id)
-    if hit and time.time() - hit[0] < 86400:
-        return hit[1]
+    return _cached_get(f"person:{person_id}", lambda: fetch_person(person_id), ttl=86400)
+
+
+def fetch_person(person_id):
     d = tmdb(f"/person/{person_id}", append_to_response="combined_credits")
     if not d:
         raise HTTPException(404, "person not found")
@@ -6828,19 +6664,19 @@ def person_detail(person_id: int, user=Depends(current_user)):
         if mt not in ("movie", "tv"):
             continue
         key = (mt, c["id"])
-        date = c.get("release_date") or c.get("first_air_date") or ""
+        released = c.get("release_date") or c.get("first_air_date") or ""
         if key not in seen or (c.get("vote_count", 0) > seen[key]["_vc"]):
             seen[key] = {
                 "type": "show" if mt == "tv" else "movie", "id": c["id"],
                 "title": c.get("title") or c.get("name"),
-                "year": (date or "")[:4], "poster": img(c.get("poster_path")),
+                "year": released[:4], "poster": img(c.get("poster_path")),
                 "character": c.get("character"), "vote": round(c.get("vote_average") or 0, 1),
-                "_vc": c.get("vote_count", 0), "_date": date}
+                "_vc": c.get("vote_count", 0), "_date": released}
     # rank by how widely-seen the title is (vote count), so signature roles lead
     credits = sorted(seen.values(), key=lambda x: (-x["_vc"], x["_date"] or "0"))
     for c in credits:
-        c.pop("_vc", None)
-    data = {
+        del c["_vc"], c["_date"]
+    return {
         "id": d["id"], "name": d.get("name"),
         "bio": d.get("biography"), "birthday": d.get("birthday"),
         "deathday": d.get("deathday"), "place": d.get("place_of_birth"),
@@ -6849,21 +6685,16 @@ def person_detail(person_id: int, user=Depends(current_user)):
         "imdb_id": d.get("imdb_id"),
         "credits": credits,
     }
-    _person_cache[person_id] = (time.time(), data)
-    return data
 
 
 # ---------------------------------------------------------------- discover
 
-_discover_cache = {}
-
-
 @app.get("/api/discover")
 def discover(user=Depends(current_user)):
-    uid = user["id"]
-    hit = _discover_cache.get(uid)
-    if hit and time.time() - hit[0] < 21600:
-        return hit[1]
+    return _cached_get(f"discover:{user['id']}", lambda: build_discover(user["id"]))
+
+
+def build_discover(uid):
     with db() as con:
         followed = {r["show_id"] for r in con.execute(
             "SELECT show_id FROM follows WHERE user_id=?", (uid,))}
@@ -6908,9 +6739,7 @@ def discover(user=Depends(current_user)):
         without_genres="10767,10763"))})
     sections.append({"title": "Critically adored films", "items": movie_items(tmdb(
         "/discover/movie", sort_by="vote_average.desc", **{"vote_count.gte": 4000}))})
-    data = {"sections": [s for s in sections if s["items"]]}
-    _discover_cache[uid] = (time.time(), data)
-    return data
+    return {"sections": [s for s in sections if s["items"]]}
 
 
 # ---------------------------------------------------------------- stats
@@ -6919,12 +6748,35 @@ def discover(user=Depends(current_user)):
 # "mark whole season"), not real-time viewing — exclude it from binge/biggest-day
 # stats so an import doesn't masquerade as a 1,300-episode "day".
 BULK_MARK = 5
+# binds the user id, then BULK_MARK
+NOT_BULK = "watched_at NOT IN (SELECT watched_at FROM watches WHERE user_id=? GROUP BY watched_at HAVING COUNT(*)>=?)"
+
+
+def top_genres(con, uid, limit, lo=None, hi=None):
+    """The genres of the episodes watched, most watched first, over all time or between
+    two timestamps."""
+    when, args = (" AND w.watched_at>=? AND w.watched_at<=?", (uid, lo, hi)) if lo else ("", (uid,))
+    rows = con.execute(f"""SELECT s.genres FROM watches w JOIN shows s ON s.id=w.show_id
+        WHERE w.user_id=? AND s.genres!=''{when}""", args)
+    counts = Counter(g for r in rows for g in r["genres"].split(","))
+    return [{"name": k, "count": v} for k, v in counts.most_common(limit)]
+
+
+def longest_run(days):
+    """The longest run of consecutive days in an ordered list of dates, as (length,
+    first day, last day). The earliest run wins a tie."""
+    best, run, prev = (0, None, None), 0, None
+    for d in days:
+        run = run + 1 if prev and (d - prev).days == 1 else 1
+        if run > best[0]:
+            best = (run, d - timedelta(days=run - 1), d)
+        prev = d
+    return best
 
 
 def biggest_binge(con, uid, lo=None, hi=None):
     """Biggest genuine single-day binge (date, episode count, top show), ignoring
     bulk import/season-mark timestamps. Returns None if there's no real viewing."""
-    bulk = "w.watched_at NOT IN (SELECT watched_at FROM watches WHERE user_id=? GROUP BY watched_at HAVING COUNT(*)>=?)"
     where, args = "w.user_id=?", [uid]
     if lo:
         where += " AND w.watched_at>=?"; args.append(lo)
@@ -6932,13 +6784,13 @@ def biggest_binge(con, uid, lo=None, hi=None):
         where += " AND w.watched_at<=?"; args.append(hi)
     row = con.execute(
         f"""SELECT substr(w.watched_at,1,10) d, COUNT(*) c FROM watches w
-            WHERE {where} AND {bulk} GROUP BY d ORDER BY c DESC LIMIT 1""",
+            WHERE {where} AND {NOT_BULK} GROUP BY d ORDER BY c DESC LIMIT 1""",
         (*args, uid, BULK_MARK)).fetchone()
     if not row:
         return None
     top = con.execute(
         f"""SELECT s.title FROM watches w JOIN shows s ON s.id=w.show_id
-            WHERE w.user_id=? AND substr(w.watched_at,1,10)=? AND {bulk}
+            WHERE w.user_id=? AND substr(w.watched_at,1,10)=? AND {NOT_BULK}
             GROUP BY s.id ORDER BY COUNT(*) DESC LIMIT 1""",
         (uid, row["d"], uid, BULK_MARK)).fetchone()
     return {"date": row["d"], "count": row["c"], "top": top["title"] if top else None}
@@ -6963,13 +6815,7 @@ def _heat_by_year(rows):
 def compute_stats(uid):
     with db() as con:
         eps_total = con.execute("SELECT COUNT(*) c FROM watches WHERE user_id=?", (uid,)).fetchone()["c"]
-        minutes = con.execute("""SELECT COALESCE(SUM(COALESCE(e.runtime, s.avg_runtime, 30)),0) m
-            FROM watches w JOIN shows s ON s.id=w.show_id
-            LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
-            WHERE w.user_id=?""", (uid,)).fetchone()["m"]
-        mov = con.execute("""SELECT COUNT(*) c, COALESCE(SUM(COALESCE(m.runtime,110)),0) m
-            FROM movie_states ms JOIN movies m ON m.id=ms.movie_id
-            WHERE ms.user_id=? AND ms.state='watched'""", (uid,)).fetchone()
+        tv, mov = watch_totals(con, uid)
         shows_n = con.execute("SELECT COUNT(*) c FROM follows WHERE user_id=?", (uid,)).fetchone()["c"]
         monthly = con.execute("""
           SELECT substr(watched_at,1,7) ym, COUNT(*) c FROM watches WHERE user_id=?
@@ -6988,12 +6834,7 @@ def compute_stats(uid):
             FROM watches w JOIN shows s ON s.id=w.show_id
             LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
             WHERE w.user_id=? GROUP BY s.id ORDER BY mins DESC LIMIT 10""", (uid,)).fetchall()
-        genres = con.execute("""SELECT s.genres FROM watches w JOIN shows s ON s.id=w.show_id
-            WHERE w.user_id=? AND s.genres!=''""", (uid,)).fetchall()
-        gcount = {}
-        for r in genres:
-            for g in r["genres"].split(","):
-                gcount[g] = gcount.get(g, 0) + 1
+        genres = top_genres(con, uid, 8)
         yr = date.today().year
         this_year = con.execute("""SELECT COUNT(*) c FROM watches WHERE user_id=?
             AND watched_at>=?""", (uid, f"{yr}-01-01")).fetchone()["c"]
@@ -7012,17 +6853,7 @@ def compute_stats(uid):
             UNION SELECT DISTINCT substr(watched_at,1,10) FROM movie_states
               WHERE user_id=? AND state='watched' AND watched_at IS NOT NULL
             ORDER BY d""", (uid, uid)) if r["d"]]
-        longest = cur = 0
-        longest_end = None
-        prev = None
-        for d0 in dates:
-            if prev and (date.fromisoformat(d0) - date.fromisoformat(prev)).days == 1:
-                cur += 1
-            else:
-                cur = 1
-            if cur > longest:
-                longest, longest_end = cur, d0
-            prev = d0
+        longest, _, longest_end = longest_run([date.fromisoformat(d) for d in dates])
         current_streak = 0
         if dates:
             t = date.today()
@@ -7077,18 +6908,18 @@ def compute_stats(uid):
     days_active = max((date.today() - date.fromisoformat(dates[0])).days, 1) if dates else 1
     heat_years = _heat_by_year(heat)
     return {
-        "episodes": eps_total, "tv_minutes": minutes, "movies": mov["c"],
+        "episodes": eps_total, "tv_minutes": tv["m"], "movies": mov["c"],
         "movie_minutes": mov["m"], "shows": shows_n,
         "this_year": {"episodes": this_year, "movies": movies_this_year,
                       "top": [dict(r) for r in top_this_year]},
         "monthly": [{"ym": k, "count": v} for k, v in sorted(agg.items())],
         "yearly": [{"y": r["y"], "c": r["c"]} for r in yearly if r["y"]],
         "top_shows": [dict(r) for r in top],
-        "genres": sorted(({"name": k, "count": v} for k, v in gcount.items()),
-                         key=lambda x: -x["count"])[:8],
+        "genres": genres,
         "heatmap": heat_years.get("all", []),
         "heat_years": heat_years,
-        "streak": {"current": current_streak, "longest": longest, "longest_end": longest_end},
+        "streak": {"current": current_streak, "longest": longest,
+                   "longest_end": longest_end.isoformat() if longest_end else None},
         "big_day": big_day,
         "first_watch": dict(first) if first else None,
         "per_day": round((eps_total + mov["c"]) / days_active, 2),
@@ -7128,15 +6959,14 @@ COUNTRY_NAMES = {
 }
 
 
-def compute_advanced(con, uid):
+def compute_advanced(con, uid, backfill=False):
     show_eps = {r["show_id"]: r["c"] for r in con.execute(
         "SELECT show_id, COUNT(*) c FROM watches WHERE user_id=? GROUP BY show_id", (uid,))}
     networks, countries = {}, {}
     actors, directors = {}, {}
     if show_eps:
         ids = list(show_eps)
-        rows = con.execute("SELECT id,title,details FROM shows WHERE id IN (%s)"
-                           % ",".join("?" * len(ids)), ids).fetchall()
+        rows = con.execute(f"SELECT id,title,details FROM shows WHERE id IN ({_ph(ids)})", ids).fetchall()
         for r in rows:
             eps = show_eps.get(r["id"], 0)
             det = json.loads(r["details"]) if r["details"] else {}
@@ -7155,10 +6985,12 @@ def compute_advanced(con, uid):
 
     mov_ids = [r["movie_id"] for r in con.execute(
         "SELECT movie_id FROM movie_states WHERE user_id=? AND state='watched'", (uid,))]
+    if backfill:
+        backfill_movie_details(con, mov_ids, cap=8)
     studios = {}
     if mov_ids:
-        rows = con.execute("SELECT id,title,details FROM movies WHERE id IN (%s)"
-                           % ",".join("?" * len(mov_ids)), mov_ids).fetchall()
+        rows = con.execute(f"SELECT id,title,details FROM movies WHERE id IN ({_ph(mov_ids)})",
+                           mov_ids).fetchall()
         for r in rows:
             det = json.loads(r["details"]) if r["details"] else {}
             for n in (det.get("companies") or []):
@@ -7172,12 +7004,11 @@ def compute_advanced(con, uid):
             for name in (det.get("directors") or []):
                 directors[name] = directors.get(name, 0) + 1
 
-    def top(d, key=lambda kv: -kv[1], n=10):
-        return sorted(d.items(), key=key)[:n]
+    def top(d, n=10):
+        return sorted(d.items(), key=lambda kv: -kv[1])[:n]
 
     people = sorted(actors.values(), key=lambda a: -(a["shows"] + a["movies"]))
-    people = [a for a in people if (a["shows"] + a["movies"]) > 1][:12] or \
-        sorted(actors.values(), key=lambda a: -(a["shows"] + a["movies"]))[:12]
+    people = [a for a in people if (a["shows"] + a["movies"]) > 1][:12] or people[:12]
     return {
         "networks": [{"name": k, "count": v} for k, v in top(networks)],
         "studios": [{"name": k, "count": v} for k, v in top(studios)],
@@ -7187,8 +7018,8 @@ def compute_advanced(con, uid):
                     "shows": a["shows"], "movies": a["movies"]} for a in people],
         "directors": [{"name": k, "count": v} for k, v in top(directors)],
         "movies_enriched": con.execute(
-            "SELECT COUNT(*) c FROM movies WHERE id IN (%s) AND details IS NOT NULL"
-            % (",".join("?" * len(mov_ids)) or "NULL"), mov_ids).fetchone()["c"] if mov_ids else 0,
+            f"SELECT COUNT(*) c FROM movies WHERE id IN ({_ph(mov_ids)}) AND details IS NOT NULL",
+            mov_ids).fetchone()["c"] if mov_ids else 0,
         "movies_total": len(mov_ids),
     }
 
@@ -7196,10 +7027,7 @@ def compute_advanced(con, uid):
 @app.get("/api/stats/advanced")
 def stats_advanced(user=Depends(current_user)):
     with db() as con:
-        mov_ids = [r["movie_id"] for r in con.execute(
-            "SELECT movie_id FROM movie_states WHERE user_id=? AND state='watched'", (user["id"],))]
-        backfill_movie_details(con, mov_ids, cap=8)
-        return compute_advanced(con, user["id"])
+        return compute_advanced(con, user["id"], backfill=True)
 
 
 @app.get("/api/profile/{username}/stats/advanced")
@@ -7212,13 +7040,7 @@ def stats_advanced_public(username: str, user=Depends(current_user)):
 # ------------------------------------------------- year in review (shareable recap)
 
 def _reading_kinds(con, uid):
-    """Which reading shelves this member has switched on — their flags, not the viewer's."""
-    u = con.execute("SELECT features FROM users WHERE id=?", (uid,)).fetchone()
-    try:
-        f = json.loads(u["features"]) if u and u["features"] else {}
-    except (ValueError, TypeError):
-        f = {}
-    return [k for k, flag in (("book", "books"), ("manga", "manga")) if f.get(flag)]
+    return reading_kinds(con.execute("SELECT features FROM users WHERE id=?", (uid,)).fetchone())
 
 
 def recap_reading(con, uid, year):
@@ -7230,7 +7052,6 @@ def recap_reading(con, uid, year):
         return None
     y = str(year)
     lo, hi = f"{y}-01-01", f"{y}-12-31T23:59:59.999999"
-    mo_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     out = {"books": None, "manga": None, "pages": None, "chapters": None}
     fins_all, minutes, units_by_kind = [], 0.0, {}
     for kind in kinds:
@@ -7301,7 +7122,7 @@ def recap_reading(con, uid, year):
         "fastest": fastest,
         "favourite": pick(fav, rating=fav["user_rating"]) if fav else None,
         "months": months, "unit": "pages" if unit_kind == "book" else "chapters",
-        "busiest_month": mo_names[busiest] if busiest is not None else None,
+        "busiest_month": MONTH_ABBR[busiest] if busiest is not None else None,
         "busiest_month_units": months[busiest] if busiest is not None else 0,
         "goal": goal if goal and goal.get("target") else None,
     })
@@ -7310,6 +7131,7 @@ def recap_reading(con, uid, year):
 
 RECAP_RELEASE_DEFAULT = "12-26"
 RECAP_AUTOSHOW_UNTIL = (2, 1)      # (month, day) of the following year
+MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -7318,8 +7140,7 @@ def recap_rhythm(con, uid, lo, hi):
     any, and the longest run of consecutive days. Bulk marks (a season ticked off at
     once, an import) carry no real time of day, so they're left out."""
     rows = con.execute(f"""SELECT watched_at FROM watches WHERE user_id=? AND watched_at>=? AND watched_at<=?
-          AND watched_at NOT IN (SELECT watched_at FROM watches WHERE user_id=?
-                                 GROUP BY watched_at HAVING COUNT(*)>=?)
+          AND {NOT_BULK}
         UNION ALL SELECT watched_at FROM movie_states WHERE user_id=? AND state='watched'
           AND watched_at>=? AND watched_at<=?""",
         (uid, lo, hi, uid, BULK_MARK, uid, lo, hi)).fetchall()
@@ -7332,19 +7153,11 @@ def recap_rhythm(con, uid, lo, hi):
         hours[t.hour] += 1
         weekdays[t.weekday()] += 1
         days.add(t.date())
-    streak, run, prev, run_start = None, 0, None, None
-    for d in sorted(days):
-        if prev and (d - prev).days == 1:
-            run += 1
-        else:
-            run, run_start = 1, d
-        if not streak or run > streak["days"]:
-            streak = {"days": run, "start": run_start.isoformat(), "end": d.isoformat()}
-        prev = d
+    streak, start, end = longest_run(sorted(days))
     total = sum(hours)
     return {
         "hours": hours, "weekdays": weekdays, "days_watched": len(days),
-        "streak": streak if streak and streak["days"] > 1 else None,
+        "streak": {"days": streak, "start": start.isoformat(), "end": end.isoformat()} if streak > 1 else None,
         "peak_hour": max(range(24), key=lambda h: hours[h]) if total else None,
         "peak_weekday": WEEKDAY_NAMES[max(range(7), key=lambda i: weekdays[i])] if total else None,
         "_total": total,
@@ -7396,8 +7209,6 @@ def recap_persona(d, rhythm):
 
 
 def _hour_label(h):
-    if h is None:
-        return None
     return "midnight" if h == 0 else "noon" if h == 12 else f"{h % 12} {'am' if h < 12 else 'pm'}"
 
 
@@ -7405,13 +7216,7 @@ def recap_household(con, uid, lo, hi):
     """Where this member's hours sit in the household, when there's a household."""
     totals = []
     for u in con.execute("SELECT id FROM users"):
-        m = con.execute("""SELECT COALESCE(SUM(COALESCE(e.runtime,s.avg_runtime,30)),0) m
-            FROM watches w JOIN shows s ON s.id=w.show_id
-            LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
-            WHERE w.user_id=? AND w.watched_at>=? AND w.watched_at<=?""", (u["id"], lo, hi)).fetchone()["m"]
-        m += con.execute("""SELECT COALESCE(SUM(COALESCE(m.runtime,110)),0) m FROM movie_states ms
-            JOIN movies m ON m.id=ms.movie_id WHERE ms.user_id=? AND ms.state='watched'
-            AND ms.watched_at>=? AND ms.watched_at<=?""", (u["id"], lo, hi)).fetchone()["m"]
+        m = sum(r["m"] for r in watch_totals(con, u["id"], lo, hi))
         if m:
             totals.append((m, u["id"]))
     if len(totals) < 2 or uid not in {i for _, i in totals}:
@@ -7423,14 +7228,7 @@ def recap_household(con, uid, lo, hi):
 def compute_recap(con, uid, year):
     y = str(year)
     lo, hi = f"{y}-01-01", f"{y}-12-31T23:59:59.999999"
-    eps = con.execute("""SELECT COUNT(*) c, COALESCE(SUM(COALESCE(e.runtime,s.avg_runtime,30)),0) m
-        FROM watches w JOIN shows s ON s.id=w.show_id
-        LEFT JOIN episodes e ON e.show_id=w.show_id AND e.season=w.season AND e.number=w.number
-        WHERE w.user_id=? AND w.watched_at>=? AND w.watched_at<=?""", (uid, lo, hi)).fetchone()
-    mov = con.execute("""SELECT COUNT(*) c, COALESCE(SUM(COALESCE(m.runtime,110)),0) m
-        FROM movie_states ms JOIN movies m ON m.id=ms.movie_id
-        WHERE ms.user_id=? AND ms.state='watched' AND ms.watched_at>=? AND ms.watched_at<=?""",
-        (uid, lo, hi)).fetchone()
+    eps, mov = watch_totals(con, uid, lo, hi)
     top_shows = con.execute("""SELECT s.id, s.title, s.poster, COUNT(*) eps,
           SUM(COALESCE(e.runtime, s.avg_runtime, 30)) mins
         FROM watches w JOIN shows s ON s.id=w.show_id
@@ -7442,13 +7240,6 @@ def compute_recap(con, uid, year):
         WHERE ms.user_id=? AND ms.state='watched' AND ms.watched_at>=? AND ms.watched_at<=?
         ORDER BY ms.rating IS NULL, ms.rating DESC, ms.watched_at DESC LIMIT 5""",
         (uid, lo, hi)).fetchall()
-    grows = con.execute("""SELECT s.genres FROM watches w JOIN shows s ON s.id=w.show_id
-        WHERE w.user_id=? AND s.genres!='' AND w.watched_at>=? AND w.watched_at<=?""",
-        (uid, lo, hi)).fetchall()
-    gcount = {}
-    for r in grows:
-        for g in r["genres"].split(","):
-            gcount[g] = gcount.get(g, 0) + 1
     monthly = con.execute("""SELECT substr(watched_at,6,2) mo, COUNT(*) c FROM watches
         WHERE user_id=? AND watched_at>=? AND watched_at<=? GROUP BY mo""", (uid, lo, hi)).fetchall()
     months = [0] * 12
@@ -7465,9 +7256,7 @@ def compute_recap(con, uid, year):
     new_shows = con.execute("""SELECT COUNT(*) c FROM (
         SELECT show_id, MIN(watched_at) f FROM watches WHERE user_id=? GROUP BY show_id
         HAVING f>=? AND f<=?)""", (uid, lo, hi)).fetchone()["c"]
-    mo_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     busiest = max(range(12), key=lambda i: months[i]) if any(months) else None
-    genres = sorted(({"name": k, "count": v} for k, v in gcount.items()), key=lambda x: -x["count"])[:5]
     reading = recap_reading(con, uid, year)
     rhythm = recap_rhythm(con, uid, lo, hi)
     d = {
@@ -7479,9 +7268,9 @@ def compute_recap(con, uid, year):
         "minutes": eps["m"] + mov["m"], "tv_minutes": eps["m"], "movie_minutes": mov["m"],
         "top_shows": [dict(r) for r in top_shows],
         "top_movies": [dict(r) for r in top_movies],
-        "genres": genres,
+        "genres": top_genres(con, uid, 5, lo, hi),
         "months": months,
-        "busiest_month": mo_names[busiest] if busiest is not None else None,
+        "busiest_month": MONTH_ABBR[busiest] if busiest is not None else None,
         "busiest_month_count": months[busiest] if busiest is not None else 0,
         "binge": binge,
         "first_watch": dict(first) if first else None,
@@ -7496,32 +7285,30 @@ def compute_recap(con, uid, year):
     return d
 
 
-def recap_release_md(con=None):
+def _parse_release_md(md):
+    """(month, day) from "MM-DD"; ValueError when it isn't a day a recap can open on."""
+    m, dd = (int(x) for x in md.split("-"))
+    date(2000, m, dd)
+    if m < 10:                 # it has to fall late in the year it reviews
+        raise ValueError
+    return m, dd
+
+
+def recap_release_md(con):
     """The month and day each year's recap goes live, from the admin setting ("MM-DD").
     Boxing Day by default: late enough that the year is nearly all in, early enough to
     land in the quiet days between Christmas and New Year."""
-    raw = None
-    if con is not None:
-        raw = setting(con, "recap_release")
-    else:
-        with db() as c:
-            raw = setting(c, "recap_release")
     try:
-        m, dd = (int(x) for x in (raw or RECAP_RELEASE_DEFAULT).split("-"))
-        date(2000, m, dd)
-        if m < 10:                 # it has to fall late in the year it reviews
-            raise ValueError
-        return m, dd
-    except (ValueError, TypeError):
-        m, dd = (int(x) for x in RECAP_RELEASE_DEFAULT.split("-"))
-        return m, dd
+        return _parse_release_md(setting(con, "recap_release") or RECAP_RELEASE_DEFAULT)
+    except ValueError:
+        return _parse_release_md(RECAP_RELEASE_DEFAULT)
 
 
-def recap_release_at(year, con=None):
+def recap_release_at(year, con):
     return datetime(year, *recap_release_md(con))
 
 
-def recap_year_unlocked(year, con=None):
+def recap_year_unlocked(year, con):
     """A year's recap opens on its release day (see recap_release_md) and stays open —
     any past year, or the current one once the day has come. The numbers keep counting
     until the year ends; `final` on the recap says when they've stopped."""
@@ -7557,7 +7344,7 @@ def recap_current_pending(con, uid):
     now = datetime.now()
     years = available_recap_years(con, uid)
     for y in (now.year, now.year - 1):
-        if y not in years or not recap_year_unlocked(y, con):
+        if y not in years:
             continue
         if now >= datetime(y + 1, *RECAP_AUTOSHOW_UNTIL):
             continue
@@ -7567,10 +7354,7 @@ def recap_current_pending(con, uid):
 
 
 def recap_schedule(con):
-    now = datetime.now()
-    this = recap_release_at(now.year, con)
-    nxt = this if now < this else recap_release_at(now.year + 1, con)
-    return {"release": this.date().isoformat(), "next_release": nxt.date().isoformat(),
+    return {"release": recap_release_at(datetime.now().year, con).date().isoformat(),
             "release_md": "%02d-%02d" % recap_release_md(con)}
 
 
@@ -7628,11 +7412,8 @@ async def admin_recap_set(request: Request, _=Depends(admin_user)):
     body = await request.json()
     md = str(body.get("release_md") or "").strip()
     try:
-        m, dd = (int(x) for x in md.split("-"))
-        date(2000, m, dd)
-        if m < 10:
-            raise ValueError
-    except (ValueError, TypeError):
+        m, dd = _parse_release_md(md)
+    except ValueError:
         raise HTTPException(400, "pick a day between October 1 and December 31")
     with db() as con:
         con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('recap_release',?)", ("%02d-%02d" % (m, dd),))
@@ -7650,8 +7431,7 @@ def reading_history(con, user, cursor=""):
     latest end position, minutes summed. Cursor is "started_at|session id", so a
     burst of checkpoints stamped in the same instant can't straddle a page edge;
     a day+item split across pages comes back as two groups the client merges."""
-    feats = user_feats(user)
-    kinds = [k for k, f in READ_FEATURE.items() if feats.get(f)]
+    kinds = reading_kinds(user)
     if not kinds:
         return {"items": [], "cursor": None}
     q = f"""SELECT rs.id, rs.kind, rs.item_id, rs.started_at, rs.ended_at, rs.start_pos, rs.end_pos,
@@ -7661,7 +7441,7 @@ def reading_history(con, user, cursor=""):
             LEFT JOIN books b ON rs.kind='book' AND b.id=rs.item_id
             LEFT JOIN manga m ON rs.kind='manga' AND m.id=rs.item_id
             WHERE rs.user_id=? AND rs.ended_at IS NOT NULL
-              AND rs.kind IN ({",".join("?" * len(kinds))})
+              AND rs.kind IN ({_ph(kinds)})
               AND COALESCE(b.id, m.id) IS NOT NULL"""
     params = [user["id"], *kinds]
     at, _, sid = cursor.partition("|")
@@ -7779,8 +7559,7 @@ def _import_tvtime(uid, zbytes):
         shows_j = json.loads(zf.read(names["shows.json"])) if "shows.json" in names else []
         acts = {}
         if "activity_history.csv" in names:
-            import csv as _csv
-            for r in _csv.DictReader(zf.read(names["activity_history.csv"]).decode().splitlines()):
+            for r in csv.DictReader(zf.read(names["activity_history.csv"]).decode().splitlines()):
                 if r["type"] == "show" and r["tvdb_id"]:
                     acts[int(r["tvdb_id"])] = r
         st["total"] = len(movies_j) + len(shows_j)
@@ -7838,8 +7617,8 @@ def _import_tvtime(uid, zbytes):
             con.executemany("""INSERT OR IGNORE INTO watches(user_id,show_id,season,number,watched_at)
                 VALUES(?,?,?,?,?)""", rows)
 
-        # one item at a time, each committed: a single unmatched title or TMDB hiccup
-        # 20 minutes in used to roll back the entire import
+        # each item commits on its own, so one unmatched title or TMDB hiccup can't roll
+        # back everything already imported
         for fn_, items in ((import_movie, movies_j), (import_show, shows_j)):
             for it in items:
                 st["done"] += 1
@@ -7856,13 +7635,17 @@ def _import_tvtime(uid, zbytes):
         st["errors"].append(str(e))
 
 
-@app.post("/api/import/tvtime")
-async def import_tvtime(file: UploadFile, user=Depends(current_user)):
+async def _start_import(worker, file, user):
     data = await file.read()
     if IMPORT_STATUS.get(user["id"], {}).get("state") == "running":
         raise HTTPException(409, "an import is already running")
-    threading.Thread(target=_import_tvtime, args=(user["id"], data), daemon=True).start()
+    threading.Thread(target=worker, args=(user["id"], data), daemon=True).start()
     return {"ok": True}
+
+
+@app.post("/api/import/tvtime")
+async def import_tvtime(file: UploadFile, user=Depends(current_user)):
+    return await _start_import(_import_tvtime, file, user)
 
 
 @app.get("/api/import/status")
@@ -7944,11 +7727,7 @@ def _import_goodreads(uid, raw):
 
 @app.post("/api/import/goodreads")
 async def import_goodreads(file: UploadFile, user=Depends(current_user)):
-    data = await file.read()
-    if IMPORT_STATUS.get(user["id"], {}).get("state") == "running":
-        raise HTTPException(409, "an import is already running")
-    threading.Thread(target=_import_goodreads, args=(user["id"], data), daemon=True).start()
-    return {"ok": True}
+    return await _start_import(_import_goodreads, file, user)
 
 
 # ---------------------------------------------------------------- plex account linking (PIN flow)
@@ -8137,6 +7916,19 @@ def record_webhook_watch(con, uid, mtype, tmdb_id, season=None, number=None):
     return new
 
 
+def check_webhook_secret(request):
+    with db() as con:
+        secret = setting(con, "webhook_secret")
+    if not secret or not hmac.compare_digest(request.query_params.get("secret") or "", secret):
+        raise HTTPException(403, "bad secret")
+
+
+def mark_webhook(con, who):
+    """When Plex last told us something, and for whom (the admin page shows it)."""
+    for k, v in (("webhook_last", datetime.now().isoformat()), ("webhook_last_user", who)):
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
+
+
 def plex_poll_once():
     with db() as con:
         token = plex_owner_token(con)
@@ -8162,6 +7954,8 @@ def plex_poll_once():
                 newest = max(newest, int(e.get("viewedAt") or 0))
                 continue
             when = datetime.fromtimestamp(int(e["viewedAt"])).isoformat() if e.get("viewedAt") else None
+            # history entries carry grandparentKey (a path) but NOT grandparentRatingKey,
+            # so derive the show's ratingKey from the path when the field is absent
             key = e.get("ratingKey") if e.get("type") == "movie" else (
                 e.get("grandparentRatingKey") or (e.get("grandparentKey") or "").rsplit("/", 1)[-1])
             if key and e.get("type") in ("movie", "episode") \
@@ -8169,15 +7963,12 @@ def plex_poll_once():
                 break     # Plex didn't answer for this one — stop here, retry it next poll
             newest = max(newest, int(e.get("viewedAt") or 0))
             if e.get("type") == "movie":
-                tid = plex_tmdb_id(e.get("ratingKey"), token)
+                tid = plex_tmdb_id(key, token)
                 if record_plex_watch(con, uid, "movie", tid, None, None, when):
                     marked += 1
                     new_watches.append((uid, "movie", tid, None, None))
             elif e.get("type") == "episode":
-                # history entries carry grandparentKey (a path) but NOT grandparentRatingKey,
-                # so derive the show's ratingKey from the path when the field is absent
-                gk = e.get("grandparentRatingKey") or (e.get("grandparentKey") or "").rsplit("/", 1)[-1]
-                tid = plex_tmdb_id(gk, token)
+                tid = show_alias(con, plex_tmdb_id(key, token))
                 s, n = int(e.get("parentIndex") or 0), int(e.get("index") or 0)
                 if record_plex_watch(con, uid, "episode", tid, s, n, when):
                     marked += 1
@@ -8193,22 +7984,12 @@ def plex_poll_once():
         con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('plex_last_poll',?)",
                     (datetime.now().isoformat(),))
         if marked:
-            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last',?)",
-                        (datetime.now().isoformat(),))
-            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last_user',?)",
-                        ("plex history",))
+            mark_webhook(con, "plex history")
     return f"marked {marked} of {len(entries)} new history entries"
 
 
-def plex_poll_loop():
-    time.sleep(90)
-    while True:
-        try:
-            msg = plex_poll_once()
-            log.debug("plex poll: %s", msg)
-        except Exception:  # noqa: BLE001
-            log.exception("plex poll failed")
-        time.sleep(75)
+def plex_poll_tick():
+    log.debug("plex poll: %s", plex_poll_once())
 
 
 @app.post("/api/webhook/plex")
@@ -8216,10 +7997,7 @@ async def plex_native_webhook(request: Request):
     """Native Plex webhook (Plex Pass): multipart form with a `payload` JSON field.
     Same shared secret as the Tautulli hook (`?secret=`) — without it anyone who can
     reach the server could mark anything watched for any mapped user."""
-    with db() as con:
-        secret = setting(con, "webhook_secret")
-    if not secret or not hmac.compare_digest(request.query_params.get("secret") or "", secret):
-        raise HTTPException(403, "bad secret")
+    check_webhook_secret(request)
     form = await request.form()
     try:
         p = json.loads(form.get("payload", "{}"))
@@ -8235,10 +8013,7 @@ async def plex_native_webhook(request: Request):
         if not u:
             return {"ok": False, "reason": f"no user mapped to plex account {account}"}
         token = plex_owner_token(con)
-        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last',?)",
-                    (datetime.now().isoformat(),))
-        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last_user',?)",
-                    (account,))
+        mark_webhook(con, account)
         if md.get("type") == "movie":
             tid = None
             for g in (md.get("Guid") or []):
@@ -8264,18 +8039,12 @@ async def plex_native_webhook(request: Request):
 
 @app.post("/api/webhook/tautulli")
 async def tautulli(request: Request):
-    with db() as con:
-        secret = setting(con, "webhook_secret")
-    if not secret or not hmac.compare_digest(request.query_params.get("secret") or "", secret):
-        raise HTTPException(403, "bad secret")
+    check_webhook_secret(request)
     body = await request.json()
     account = (body.get("user") or "").strip()
     mtype = body.get("media_type")
     with db() as con:
-        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last',?)",
-                    (datetime.now().isoformat(),))
-        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('webhook_last_user',?)",
-                    (account,))
+        mark_webhook(con, account)
     guids = " ".join(str(body.get(k) or "") for k in ("guids", "guid", "grandparent_guid", "grandparent_guids"))
     m = re.search(r"tmdb://(\d+)", guids)
     tmdb_id = int(m.group(1)) if m else None
@@ -8348,6 +8117,17 @@ def overseerr_me(user=Depends(current_user)):
     return {"enabled": True, "linked": True, "account": u["plex_username"]}
 
 
+def _dl_progress(items):
+    """(average percent, first ETA) over some in-flight downloads."""
+    ps, eta = [], None
+    for x in items:
+        sz, left = x.get("size") or 0, x.get("sizeLeft") or 0
+        if sz:
+            ps.append(100 * (sz - left) / sz)
+        eta = eta or x.get("timeLeft")
+    return round(sum(ps) / len(ps)) if ps else 0, eta
+
+
 @app.get("/api/request/status/{item_type}/{tmdb_id}")
 def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
     with db() as con:
@@ -8368,14 +8148,8 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
         dl = info.get("downloadStatus") or []
         active = [x for x in dl if x.get("status") == "downloading" and (x.get("sizeLeft") or 0) > 0]
         if active:
-            ps, eta = [], None
-            for x in active:
-                sz, left = x.get("size") or 0, x.get("sizeLeft") or 0
-                if sz:
-                    ps.append(100 * (sz - left) / sz)
-                eta = eta or x.get("timeLeft")
-            out["download"] = {"active": len(active),
-                               "progress": round(sum(ps) / len(ps)) if ps else 0, "eta": eta}
+            progress, eta = _dl_progress(active)
+            out["download"] = {"active": len(active), "progress": progress, "eta": eta}
         if kind == "tv":
             season_status = {s["seasonNumber"]: OVERSEERR_STATUS.get(s.get("status", 1), "none")
                              for s in (info.get("seasons") or [])}
@@ -8395,13 +8169,8 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
             dl_by_season = {}
             for x in active:
                 sn = (x.get("episode") or {}).get("seasonNumber")
-                if sn is None:
-                    continue
-                sz, left = x.get("size") or 0, x.get("sizeLeft") or 0
-                b = dl_by_season.setdefault(sn, {"ps": [], "eta": None})
-                if sz:
-                    b["ps"].append(100 * (sz - left) / sz)
-                b["eta"] = b["eta"] or x.get("timeLeft")
+                if sn is not None:
+                    dl_by_season.setdefault(sn, []).append(x)
             seasons = []
             for s in d.get("seasons", []):
                 sn = s.get("seasonNumber", 0)
@@ -8410,11 +8179,10 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
                 row = {"number": sn, "episodes": s.get("episodeCount", 0),
                        "status": season_status.get(sn, "none")}
                 if sn in dl_by_season:
-                    b = dl_by_season[sn]
                     row["status"] = "downloading"
-                    row["progress"] = round(sum(b["ps"]) / len(b["ps"])) if b["ps"] else 0
-                    if b["eta"]:
-                        row["eta"] = b["eta"]
+                    row["progress"], eta = _dl_progress(dl_by_season[sn])
+                    if eta:
+                        row["eta"] = eta
                 seasons.append(row)
             out["seasons"] = seasons
         return out
@@ -8535,12 +8303,12 @@ def request_detail(item_type: str, tmdb_id: int, user=Depends(current_user)):
     reqs = []
     for rq in info.get("requests") or []:
         by = rq.get("requestedBy") or {}
+        is_mine = bool(mine) and (by.get("plexUsername") or "").lower() == mine
         reqs.append({"id": rq.get("id"), "status": REQ_STATUS_LABEL.get(rq.get("status"), "Requested"),
                      "requested_by": by.get("displayName") or by.get("plexUsername") or by.get("username"),
                      "created_at": rq.get("createdAt"), "is4k": bool(rq.get("is4k")),
                      "seasons": sorted(s.get("seasonNumber") for s in (rq.get("seasons") or []) if s.get("seasonNumber")),
-                     "mine": bool(mine) and (by.get("plexUsername") or "").lower() == mine,
-                     "can_delete": bool(user["is_admin"]) or (bool(mine) and (by.get("plexUsername") or "").lower() == mine)})
+                     "mine": is_mine, "can_delete": bool(user["is_admin"]) or is_mine})
     downloads = []
     for x in info.get("downloadStatus") or []:
         sz, left = x.get("size") or 0, x.get("sizeLeft") or 0
@@ -8593,7 +8361,6 @@ def request_config(user=Depends(current_user)):
 # copy fails (stalled, a format Calibre can't import) it falls back to near-best copies,
 # up to three tries; after that the requester picks a copy from the list.
 
-SM_STATES_ACTIVE = ("finding", "downloading", "importing")
 SM_MAX_TRIES = 3
 SM_FALLBACK_WINDOW = 3.0          # only fall back to copies within this many points of the best
 SM_STALL_MINUTES = 12             # "Stalled" this long counts as a failed copy
@@ -8729,9 +8496,6 @@ def sm_cover_url(rel_url):
 
 
 def shelfmark_url(con=None):
-    if con is None:
-        with db() as c:
-            return (setting(c, "shelfmark_url") or "").rstrip("/") or None
     return (setting(con, "shelfmark_url") or "").rstrip("/") or None
 
 
@@ -8747,6 +8511,14 @@ def sm_call(method, path, base=None, timeout=20, **kw):
     r = httpx.request(method, base + path, timeout=timeout, **kw)
     r.raise_for_status()
     return _sm_json(r.text) if r.content else {}
+
+
+def _sm_cancel_task(task_id, base=None):
+    """Best effort: a download Shelfmark no longer knows, or can't be reached about, is let go."""
+    try:
+        sm_call("DELETE", f"/api/download/{task_id}/cancel", base=base, timeout=15)
+    except Exception as e:  # noqa: BLE001
+        log.info("shelfmark cancel of %s failed: %s", task_id, e)
 
 
 def sm_search(query, base=None):
@@ -8780,7 +8552,7 @@ def _sm_row(r, viewer_id=None, with_choices=False):
     d = {k: r[k] for k in ("id", "user_id", "book_id", "provider_id", "title", "author", "year", "cover",
                            "state", "message", "attempts", "created_at", "updated_at", "finished_at")}
     d["progress"] = round(r["progress"] or 0)
-    d["requested_by"] = r["requested_by"] if "requested_by" in r.keys() else None
+    d["requested_by"] = r["requested_by"]
     d["mine"] = viewer_id is not None and r["user_id"] == viewer_id
     rel = json.loads(r["release"]) if r["release"] else None
     d["copy"] = {"title": rel.get("title"), "size": rel.get("size"), "format": sm_release_format(rel) or None,
@@ -8829,13 +8601,8 @@ _ATOM = "{http://www.w3.org/2005/Atom}"
 
 
 def calibre_cfg(con=None):
-    def read(c):
-        url = (setting(c, "calibre_url") or "").rstrip("/")
-        return (url, setting(c, "calibre_user") or "", setting(c, "calibre_password") or "") if url else None
-    if con is not None:
-        return read(con)
-    with db() as c:
-        return read(c)
+    url = (setting(con, "calibre_url") or "").rstrip("/")
+    return (url, setting(con, "calibre_user") or "", setting(con, "calibre_password") or "") if url else None
 
 
 def _calibre_search(query, cfg):
@@ -8883,8 +8650,7 @@ def calibre_match(title, author, cfg=None):
            if len(w) > 2 and not w.isdigit()]
     # by title first; then by the author, for copies whose metadata came in mangled
     queries = [sm_main_title(title)] + ([surname] if surname and len(surname) > 2 else [])
-    entries = []
-    for i, q in enumerate(queries):
+    for q in queries:
         try:
             found = _calibre_search(q, cfg)
         except (httpx.HTTPError, ET.ParseError) as e:
@@ -9046,10 +8812,7 @@ def _sm_next_copy(req):
 
 def _sm_fail_copy(con, req, why, base):
     """A copy didn't make it: fall back to a near-best one, or hand the choice over."""
-    try:
-        sm_call("DELETE", f"/api/download/{req['task_id']}/cancel", base=base, timeout=15)
-    except Exception:  # noqa: BLE001
-        pass
+    _sm_cancel_task(req["task_id"], base)
     c = _sm_next_copy(req)
     if c is not None:
         try:
@@ -9142,16 +8905,6 @@ def shelfmark_tick():
                     stalled = None
                 _sm_set(con, req["id"], state=state, progress=prog, message=msg or bucket.capitalize(),
                         stalled_since=stalled, lost_since=None)
-
-
-def shelfmark_loop():
-    time.sleep(8)
-    while True:
-        try:
-            shelfmark_tick()
-        except Exception:  # noqa: BLE001
-            log.exception("shelfmark loop error")
-        time.sleep(SM_TICK)
 
 
 def _sm_list(con, where="1=1", args=()):
@@ -9283,10 +9036,7 @@ def book_request_cancel(rid: int, user=Depends(current_user)):
     with db() as con:
         r = _sm_owned(con, rid, user)
         if r["task_id"] and r["state"] in ("downloading", "importing"):
-            try:
-                sm_call("DELETE", f"/api/download/{r['task_id']}/cancel", timeout=15)
-            except Exception:  # noqa: BLE001
-                pass
+            _sm_cancel_task(r["task_id"])
         _sm_set(con, rid, state="cancelled", message="Cancelled", task_id=None)
         return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"])
 
@@ -9309,10 +9059,7 @@ def book_request_delete(rid: int, user=Depends(current_user)):
     with db() as con:
         r = _sm_owned(con, rid, user)
         if r["task_id"] and r["state"] in ("downloading", "importing"):
-            try:
-                sm_call("DELETE", f"/api/download/{r['task_id']}/cancel", timeout=15)
-            except Exception:  # noqa: BLE001
-                pass
+            _sm_cancel_task(r["task_id"])
         con.execute("DELETE FROM book_requests WHERE id=?", (rid,))
     return {"ok": True}
 
@@ -9328,10 +9075,7 @@ async def book_request_pick(rid: int, request: Request, user=Depends(current_use
             if not cand:
                 raise HTTPException(404, "that copy isn't in the list any more")
             if r["task_id"] and r["state"] in ("downloading", "importing"):
-                try:
-                    sm_call("DELETE", f"/api/download/{r['task_id']}/cancel", timeout=15)
-                except Exception:  # noqa: BLE001
-                    pass
+                _sm_cancel_task(r["task_id"])
             try:
                 _sm_queue(con, r, cand, shelfmark_url(con))
             except (httpx.HTTPError, RuntimeError) as e:
@@ -9461,16 +9205,6 @@ def refresh_catalog():
             log.exception("refresh failed for %s", sid)
 
 
-def refresh_loop():
-    time.sleep(120)
-    while True:
-        try:
-            refresh_catalog()
-        except Exception:  # noqa: BLE001
-            log.exception("refresh loop error")
-        time.sleep(12 * 3600)
-
-
 # ---------------------------------------------------------------- static
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -9561,13 +9295,8 @@ GM_FIELDS = ("name,slug,cover.image_id,first_release_date,platforms.name,platfor
 
 
 def igdb_creds(con=None):
-    def read(c):
-        cid, sec = setting(c, "igdb_client_id"), setting(c, "igdb_client_secret")
-        return (cid, sec) if cid and sec else None
-    if con is not None:
-        return read(con)
-    with db() as c:
-        return read(c)
+    cid, sec = setting(con, "igdb_client_id"), setting(con, "igdb_client_secret")
+    return (cid, sec) if cid and sec else None
 
 
 def _igdb_token(cid, secret, force=False):
@@ -9625,7 +9354,6 @@ def igdb(endpoint, query, creds=None, raise_errors=False):
                 if raise_errors:
                     raise HTTPException(502, "IGDB didn't answer — try again in a moment")
                 return None
-    return None
 
 
 def _igdb_img(image_id, size="t_cover_big_2x"):
@@ -9724,19 +9452,13 @@ def ensure_game(con, gid):
 
 def _game_out(r):
     """A games row (optionally joined with the member's game_states) as the client sees it."""
-    k = r.keys()
-    try:
-        plats = json.loads(r["platforms"] or "[]")
-    except (TypeError, ValueError):
-        plats = []
     out = {"id": r["id"], "title": r["title"], "cover": r["cover"], "backdrop": r["backdrop"],
            "year": r["year"], "release_date": r["release_date"], "genres": r["genres"] or "",
-           "developer": r["developer"], "platforms": plats, "community_rating": r["rating"],
-           "ttb_main": r["ttb_main"] if "ttb_main" in k else None}
-    if "state" in k:
+           "developer": r["developer"], "platforms": json.loads(r["platforms"] or "[]"),
+           "community_rating": r["rating"], "ttb_main": r["ttb_main"]}
+    if "state" in r.keys():
         out.update({"state": r["state"], "platform": r["platform"], "minutes": r["minutes"] or 0,
-                    "rating": r["user_rating"] if "user_rating" in k else None,
-                    "completed": bool(r["completed"]), "started_at": r["started_at"],
+                    "rating": r["user_rating"], "completed": bool(r["completed"]), "started_at": r["started_at"],
                     "finished_at": r["finished_at"], "last_played_at": r["last_played_at"],
                     "added_at": r["added_at"]})
     return out
@@ -9750,23 +9472,19 @@ def _gm_last_sessions(con, uid, ids):
     for r in con.execute(f"""SELECT s.* FROM game_sessions s JOIN (SELECT game_id, MAX(started_at) m
             FROM game_sessions WHERE user_id=? AND game_id IN ({_ph(ids)}) GROUP BY game_id) x
             ON x.game_id=s.game_id AND x.m=s.started_at WHERE s.user_id=?""", (uid, *ids, uid)):
-        try:
-            meta = json.loads(r["meta"]) if r["meta"] else None
-        except ValueError:
-            meta = None
         out[r["game_id"]] = {"minutes": r["minutes"], "started_at": r["started_at"], "ended_at": r["ended_at"],
-                             "source": r["source"], "meta": meta}
+                             "source": r["source"], "meta": json.loads(r["meta"]) if r["meta"] else None}
     return out
 
 
 def _gm_require(user):
-    if not _feats(user).get("games"):
+    if not user_feats(user).get("games"):
         raise HTTPException(403, "game tracking is off — switch it on in Settings")
 
 
 @app.get("/api/games/search")
 def games_search(q: str, user=Depends(current_user)):
-    q = (q or "").strip().replace('"', "")
+    q = q.strip().replace('"', "")
     if len(q) < 2:
         return {"results": []}
     skip = ",".join(map(str, GM_SKIP_TYPES))
@@ -9861,12 +9579,7 @@ def _gm_riot_summary(con, uid, gid):
         (uid, gid)).fetchall()
     if not rows:
         return None
-    ms = []
-    for r in rows:
-        try:
-            ms.append({**json.loads(r["meta"] or "{}"), "minutes": r["minutes"]})
-        except ValueError:
-            pass
+    ms = [{**json.loads(r["meta"] or "{}"), "minutes": r["minutes"]} for r in rows]
     # hidden games (ARAM: Mayhem, seen only through mastery) have no result or KDA, so they
     # count as games and show as a queue, but stay out of the win rate, form and champion lines
     hidden = [m for m in ms if m.get("product") == "lol" and m.get("hidden")]
@@ -10003,7 +9716,7 @@ def game_detail(gid: int, user=Depends(current_user)):
         house = [{**user_public(h), "state": h["state"], "rating": h["rating"], "minutes": h["minutes"] or 0}
                  for h in con.execute("""SELECT u.*, s.state, s.rating, s.minutes FROM game_states s
                      JOIN users u ON u.id=s.user_id WHERE s.game_id=? AND s.user_id<>?""", (gid, uid))
-                 if _feats(h).get("games")]
+                 if user_feats(h).get("games")]
         riot = _gm_riot_summary(con, uid, gid)
         league = _league_history(con, uid, gid) if riot else None
     return {"item": item, "tracked": bool(st), "state": state, "sessions": sessions,
@@ -10016,6 +9729,39 @@ def _gm_bump(con, uid, gid, minutes, played_at):
     con.execute("""UPDATE game_states SET minutes=COALESCE(minutes,0)+?,
         last_played_at=MAX(COALESCE(last_played_at,''), ?), updated_at=? WHERE user_id=? AND game_id=?""",
         (max(0, minutes or 0), played_at, datetime.now().isoformat(), uid, gid))
+
+
+def _gm_promote_playing(con, uid, gid, started):
+    """Playing it means you're playing it — a wishlist or paused game moves to Playing."""
+    con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
+        WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""", (started, uid, gid))
+
+
+def _gm_add_growth(con, uid, gid, source, ext, ended, delta, meta, now):
+    """A lifetime total grew by `delta` minutes between polls: log it as play ending at `ended`."""
+    end = datetime.fromisoformat(ended)
+    started = (end - timedelta(minutes=delta)).isoformat(timespec="seconds")
+    # one sitting spread over several polls stays one session
+    last = con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=? AND source=?
+        ORDER BY ended_at DESC LIMIT 1""", (uid, gid, source)).fetchone()
+    if last and last["ended_at"] and \
+            datetime.fromisoformat(last["ended_at"]) >= end - timedelta(minutes=delta + 45):
+        con.execute("UPDATE game_sessions SET ended_at=?, minutes=minutes+? WHERE id=?",
+                    (max(last["ended_at"], ended), delta, last["id"]))
+    else:
+        con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,ext_id,meta,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (uid, gid, started, ended, delta, source,
+            f"{source}:{ext}:{uid}:{int(now.timestamp())}", json.dumps(meta), now.isoformat()))
+    _gm_bump(con, uid, gid, delta, ended)
+    _gm_promote_playing(con, uid, gid, started)
+
+
+def _record_sync(uid, provider, err):
+    now = datetime.now().isoformat()
+    with db() as con:
+        con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
+            last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider=?""",
+            (now, err, err, now, uid, provider))
 
 
 @app.post("/api/game/{gid}/state")
@@ -10100,10 +9846,7 @@ async def game_log_session(gid: int, request: Request, user=Depends(current_user
             json.dumps({"note": (body.get("note") or "").strip()[:200]}) if body.get("note") else None,
             datetime.now().isoformat()))
         _gm_bump(con, uid, gid, minutes, end.isoformat(timespec="seconds"))
-        # playing it means you're playing it — a wishlist or paused game moves to Playing
-        con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
-            WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
-            (start.isoformat(timespec="seconds"), uid, gid))
+        _gm_promote_playing(con, uid, gid, start.isoformat(timespec="seconds"))
     return {"ok": True}
 
 
@@ -10211,14 +9954,12 @@ async def admin_games_set(request: Request, _=Depends(admin_user)):
     """Set any of the IGDB client id/secret, the Riot key and the Steam key, and test each
     one that changed. An empty string clears a key."""
     body = await request.json()
-    keys = {"igdb_client_id": "igdb_client_id", "igdb_client_secret": "igdb_client_secret",
-            "riot_api_key": "riot_api_key", "steam_api_key": "steam_api_key"}
     with db() as con:
-        for f, k in keys.items():
-            if f in body:
-                v = (body.get(f) or "").strip()
+        for k in ("igdb_client_id", "igdb_client_secret", "riot_api_key", "steam_api_key"):
+            if k in body:
+                v = (body.get(k) or "").strip()
                 con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
-                if f == "riot_api_key" and v:
+                if k == "riot_api_key" and v:
                     # dev keys die after 24 h — remember when it was set so Settings can say so
                     con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('riot_api_key_at',?)",
                                 (datetime.now().isoformat(),))
@@ -10572,7 +10313,7 @@ def _riot_hidden_games(uid, puuid, region, cur):
             continue
         start = end - timedelta(minutes=RIOT_HIDDEN_MINUTES)
         if prev and prev["e"] and prev["e"] > start.isoformat():
-            start = max(datetime.fromisoformat(prev["e"]), end - timedelta(minutes=RIOT_HIDDEN_MINUTES))
+            start = datetime.fromisoformat(prev["e"])
         minutes = max(5, round((end - start).total_seconds() / 60))
         start = end - timedelta(minutes=minutes)
         mid = f"mastery-{cid}-{int(lpt)}"
@@ -10585,7 +10326,7 @@ def _riot_hidden_games(uid, puuid, region, cur):
     return added
 
 
-def riot_sync_account(uid, force=False):
+def riot_sync_account(uid):
     """Pull new League + TFT matches for one linked account into game_sessions."""
     with _acct_claim(("riot", uid)) as got:
         if not got:
@@ -10597,7 +10338,7 @@ def _riot_sync(uid):
     with db() as con:
         a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='riot'", (uid,)).fetchone()
         key = setting(con, "riot_api_key")
-        feats_on = _feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
+        feats_on = user_feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
     if not a or not key or not feats_on:
         return {"added": 0}
     region = a["region"] or "americas"
@@ -10652,10 +10393,7 @@ def _riot_sync(uid):
         if err == "decrypt":
             err = "Riot couldn't read the saved account — unlink and link it again"
         log.warning("riot sync for user %s: %s", uid, err)
-    with db() as con:
-        con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
-            last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider='riot'""",
-            (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid))
+    _record_sync(uid, "riot", err)
     return {"added": added, "error": err}
 
 
@@ -10671,7 +10409,7 @@ def riot_history_account(uid, budget=300):
         with db() as con:
             a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='riot'", (uid,)).fetchone()
             key = setting(con, "riot_api_key")
-            on = a and _feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
+            on = a and user_feats(con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()).get("games")
         # a changed key means a stale PUUID: the regular sync looks it up again first
         if not a or not key or not on or a["key_fp"] != _key_fp(key):
             return False
@@ -10728,14 +10466,14 @@ def riot_sync_all(force=False):
             uids = [r["user_id"] for r in con.execute("""SELECT user_id FROM game_accounts WHERE provider='riot'
                 AND (? OR last_sync_at IS NULL OR last_sync_at < ?)""", (1 if force else 0, stale))]
         for uid in uids:
-            riot_sync_account(uid, force)
+            riot_sync_account(uid)
     finally:
         _sync_running["riot"] = False
 
 
 def riot_link_job(uid):
     """After linking: the last month straight away, then the rest of the history."""
-    riot_sync_account(uid, True)
+    riot_sync_account(uid)
     riot_history_account(uid, budget=12 * 3600)
 
 
@@ -10788,8 +10526,6 @@ def steam_game_id(con, appid, name):
         return r["game_id"]
     gid = None
     d = igdb("external_games", f'fields game; where uid = "{appid}" & external_game_source = 1; limit 1;')
-    if d is None:
-        d = igdb("external_games", f'fields game; where uid = "{appid}" & category = 1; limit 1;')
     if d:
         gid = d[0].get("game")
     if not gid and name:
@@ -10852,7 +10588,7 @@ def steam_prefetch(appids):
 STEAM_IMPORT_MIN = 30        # minutes: below this an old game was only tried, so it stays off the shelf
 
 
-def steam_sync_account(uid, first=False):
+def steam_sync_account(uid):
     with _acct_claim(("steam", uid)) as got:
         if not got:
             return {"added": 0, "busy": True}
@@ -10867,7 +10603,7 @@ def _steam_sync(uid):
     with db() as con:
         a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider='steam'", (uid,)).fetchone()
         u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-    if not a or not _feats(u).get("games"):
+    if not a or not user_feats(u).get("games"):
         return {"added": 0}
     hist = _acct_history(a)
     importing, catalogue_ok = not hist.get("done"), True
@@ -10916,23 +10652,7 @@ def _steam_sync(uid):
                 imported += ins.rowcount
                 if prev is None or delta <= 0:
                     continue
-                # one sitting spread over several polls stays one session
-                lastses = con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=? AND source='steam'
-                    ORDER BY ended_at DESC LIMIT 1""", (uid, gid)).fetchone()
-                if lastses and lastses["ended_at"] and \
-                        datetime.fromisoformat(lastses["ended_at"]) >= ended - timedelta(minutes=delta + 45):
-                    con.execute("UPDATE game_sessions SET ended_at=?, minutes=minutes+? WHERE id=?",
-                                (max(lastses["ended_at"], ended.isoformat(timespec="seconds")), delta, lastses["id"]))
-                else:
-                    con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,ext_id,meta,created_at)
-                        VALUES(?,?,?,?,?,'steam',?,?,?)""",
-                        (uid, gid, (ended - timedelta(minutes=delta)).isoformat(timespec="seconds"),
-                         ended.isoformat(timespec="seconds"), delta, f"steam:{appid}:{uid}:{int(now.timestamp())}",
-                         json.dumps({"appid": appid}), now.isoformat()))
-                _gm_bump(con, uid, gid, delta, ended.isoformat(timespec="seconds"))
-                con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
-                    WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
-                    ((ended - timedelta(minutes=delta)).isoformat(timespec="seconds"), uid, gid))
+                _gm_add_growth(con, uid, gid, "steam", appid, played, delta, {"appid": appid}, now)
                 added += 1
         if importing:
             # with IGDB down, games couldn't be matched: keep importing on the next poll
@@ -10941,10 +10661,7 @@ def _steam_sync(uid):
     except (HTTPException, httpx.HTTPError) as e:
         err = getattr(e, "detail", None) or str(e)
         log.warning("steam sync for user %s: %s", uid, err)
-    with db() as con:
-        con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
-            last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider='steam'""",
-            (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid))
+    _record_sync(uid, "steam", err)
     return {"added": added, "imported": imported, "error": err}
 
 
@@ -11075,25 +10792,9 @@ def _playtime_sync(uid, source, rows, importing):
                         g.get("platform"), total, g.get("first"), last, now.isoformat(), now.isoformat()))
                 imported += 1
                 continue
-            ended = datetime.fromisoformat(last)
-            # one sitting spread over several polls stays one session
-            lastses = con.execute("""SELECT * FROM game_sessions WHERE user_id=? AND game_id=? AND source=?
-                ORDER BY ended_at DESC LIMIT 1""", (uid, gid, source)).fetchone()
-            if lastses and lastses["ended_at"] and \
-                    datetime.fromisoformat(lastses["ended_at"]) >= ended - timedelta(minutes=delta + 45):
-                con.execute("UPDATE game_sessions SET ended_at=?, minutes=minutes+? WHERE id=?",
-                            (max(lastses["ended_at"], last), delta, lastses["id"]))
-            else:
-                con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,ext_id,meta,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?)""", (uid, gid, (ended - timedelta(minutes=delta)).isoformat(timespec="seconds"),
-                    last, delta, source, f"{source}:{ext}:{uid}:{int(now.timestamp())}",
-                    json.dumps({"title": ext, "platform": g.get("platform")}), now.isoformat()))
             if not con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone():
-                _gm_add_state(con, uid, gid, "playing", platform=g.get("platform"), when=ended.isoformat(timespec="seconds"))
-            _gm_bump(con, uid, gid, delta, last)
-            con.execute("""UPDATE game_states SET state='playing', started_at=COALESCE(started_at, ?)
-                WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
-                ((ended - timedelta(minutes=delta)).isoformat(timespec="seconds"), uid, gid))
+                _gm_add_state(con, uid, gid, "playing", platform=g.get("platform"), when=last)
+            _gm_add_growth(con, uid, gid, source, ext, last, delta, {"title": ext, "platform": g.get("platform")}, now)
             added += 1
     return added, imported, catalogue_ok
 
@@ -11276,7 +10977,7 @@ def playtime_sync_account(uid, source):
         with db() as con:
             a = con.execute("SELECT * FROM game_accounts WHERE user_id=? AND provider=?", (uid, source)).fetchone()
             u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        if not a or not _feats(u).get("games"):
+        if not a or not user_feats(u).get("games"):
             return {"added": 0}
         hist = _acct_history(a)
         err, added, imported = None, 0, 0
@@ -11294,10 +10995,7 @@ def playtime_sync_account(uid, source):
         except (LinkError, httpx.HTTPError, ValueError, KeyError) as e:
             err = str(e)
             log.warning("%s sync for user %s: %s", source, uid, err)
-        with db() as con:
-            con.execute("""UPDATE game_accounts SET last_sync_at=?, last_error=?,
-                last_ok_at=CASE WHEN ? IS NULL THEN ? ELSE last_ok_at END WHERE user_id=? AND provider=?""",
-                (datetime.now().isoformat(), err, err, datetime.now().isoformat(), uid, source))
+        _record_sync(uid, source, err)
         return {"added": added, "imported": imported, "error": err}
 
 
@@ -11309,17 +11007,6 @@ def playtime_sync_all():
             (*PLAYTIME_SOURCES, stale))]
     for uid, src in accts:
         playtime_sync_account(uid, src)
-
-
-def games_sync_loop():
-    time.sleep(90)
-    while True:
-        for fn in (riot_sync_all, steam_sync_all, playtime_sync_all):
-            try:
-                fn()
-            except Exception:  # noqa: BLE001
-                log.exception("%s failed", fn.__name__)
-        time.sleep(300)
 
 
 def games_history_loop():
@@ -11395,7 +11082,7 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
                 linked_at) VALUES(?,?,?,?,NULL,NULL,?)""", (uid, "steam", sid, persona, now))
             con.execute("DELETE FROM steam_playtime WHERE user_id=?", (uid,))
-        threading.Thread(target=steam_sync_account, args=(uid, True), daemon=True).start()
+        threading.Thread(target=steam_sync_account, args=(uid,), daemon=True).start()
         return {"ok": True, "display": persona}
     if provider in PLAYTIME_SOURCES:
         try:
@@ -11435,7 +11122,7 @@ def games_nintendo_start(user=Depends(current_user)):
 async def games_sync_now(provider: str, user=Depends(current_user)):
     _gm_require(user)
     if provider == "riot":
-        return await run_in_threadpool(riot_sync_account, user["id"], True)
+        return await run_in_threadpool(riot_sync_account, user["id"])
     if provider == "steam":
         return await run_in_threadpool(steam_sync_account, user["id"])
     if provider in PLAYTIME_SOURCES:
@@ -11481,20 +11168,30 @@ def seed_milestones(con):
     log.info("seeded milestones for %d user/show pairs", len(pairs))
 
 
+def run_every(interval, delay, *fns):
+    """Call fns in turn on a background thread: first after `delay` seconds, so startup can
+    settle, then with `interval` seconds between rounds. One that raises is logged and
+    doesn't stop the others."""
+    def loop():
+        time.sleep(delay)
+        while True:
+            for fn in fns:
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    log.exception("%s failed", fn.__name__)
+            time.sleep(interval)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 @app.on_event("startup")
 def startup():
     with db() as con:
         con.executescript(SCHEMA)
-        for col in ("overview TEXT", "still TEXT"):
-            try:
-                con.execute(f"ALTER TABLE episodes ADD COLUMN {col}")
-            except sqlite3.OperationalError:
-                pass
-        try:
-            con.execute("ALTER TABLE users ADD COLUMN plex_token TEXT")
-        except sqlite3.OperationalError:
-            pass
-        for stmt in ("ALTER TABLE sessions ADD COLUMN device_name TEXT",
+        for stmt in ("ALTER TABLE episodes ADD COLUMN overview TEXT",
+                     "ALTER TABLE episodes ADD COLUMN still TEXT",
+                     "ALTER TABLE users ADD COLUMN plex_token TEXT",
+                     "ALTER TABLE sessions ADD COLUMN device_name TEXT",
                      "ALTER TABLE sessions ADD COLUMN last_seen TEXT",
                      "ALTER TABLE episodes ADD COLUMN source TEXT DEFAULT 'tmdb'",
                      "ALTER TABLE shows ADD COLUMN details TEXT",
@@ -11564,15 +11261,15 @@ def startup():
     os.makedirs(os.path.join(DATA, "avatars"), exist_ok=True)
     os.makedirs(os.path.join(DATA, "banners"), exist_ok=True)
     ensure_vapid()
-    threading.Thread(target=refresh_loop, daemon=True).start()
-    threading.Thread(target=plex_poll_loop, daemon=True).start()
-    threading.Thread(target=notif_loop, daemon=True).start()
-    threading.Thread(target=imdb_loop, daemon=True).start()
-    threading.Thread(target=manga_release_loop, daemon=True).start()
-    threading.Thread(target=folio_heal_loop, daemon=True).start()
-    threading.Thread(target=shelfmark_loop, daemon=True).start()
+    run_every(12 * 3600, 120, refresh_catalog)
+    run_every(75, 90, plex_poll_tick)
+    run_every(1800, 150, notif_scan)
+    run_every(6 * 3600, 25, imdb_tick)
+    run_every(3 * 3600, 240, refresh_manga_releases)
+    run_every(FOLIO_HEAL_INTERVAL, 40, folio_heal_tick)
+    run_every(SM_TICK, 8, shelfmark_tick)
+    run_every(300, 90, riot_sync_all, steam_sync_all, playtime_sync_all)
     threading.Thread(target=_backfill_series_pos, daemon=True).start()
-    threading.Thread(target=games_sync_loop, daemon=True).start()
     threading.Thread(target=games_history_loop, daemon=True).start()
 
 

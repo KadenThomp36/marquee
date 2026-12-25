@@ -114,6 +114,22 @@ class PruneSessions(Database):
         self.assertEqual(self.tokens(), ["active", "idle"])
 
 
+class WatchTotals(Database):
+    def test_all_time_and_between_dates(self):
+        self.sql("INSERT INTO shows(id,title,avg_runtime) VALUES(1,'A',25),(2,'B',NULL)")
+        self.sql("INSERT INTO episodes(show_id,season,number,runtime) VALUES(1,1,1,50),(1,1,2,NULL)")
+        self.sql("""INSERT INTO watches(user_id,show_id,season,number,watched_at) VALUES
+            (1,1,1,1,'2025-05-01T20:00:00'),(1,1,1,2,'2026-05-01T20:00:00'),(1,2,1,1,'2026-05-02T20:00:00')""")
+        self.sql("INSERT INTO movies(id,title,runtime) VALUES(1,'C',90),(2,'D',NULL),(3,'E',100)")
+        self.sql("""INSERT INTO movie_states(user_id,movie_id,state,watched_at) VALUES
+            (1,1,'watched','2026-05-03T20:00:00'),(1,2,'watched',NULL),(1,3,'watchlist',NULL)""")
+        with main.db() as con:
+            def totals(*bounds):
+                return [tuple(r) for r in main.watch_totals(con, 1, *bounds)]
+            self.assertEqual(totals(), [(3, 50 + 25 + 30), (2, 90 + 110)])
+            self.assertEqual(totals("2026-01-01", "2026-12-31T23:59:59"), [(2, 25 + 30), (1, 90)])
+
+
 class ClientInput(Database):
     def test_reorder_is_all_or_nothing(self):
         for pos, item in enumerate((11, 12)):
@@ -207,10 +223,13 @@ class ReadCache(unittest.TestCase):
         self.addCleanup(main._read_cache.clear)
 
     def test_expired_entries_are_dropped(self):
-        main._read_cache["old"] = (main.time.time() - main.READ_CACHE_TTL - 1, "x")
-        main._read_cache["recent"] = (main.time.time(), "y")
-        main._cached_get("new", lambda: "z")
-        self.assertEqual(set(main._read_cache), {"recent", "new"})
+        with mock.patch.object(main.time, "time", return_value=1000) as clock:
+            main._cached_get("short", lambda: "x")
+            main._cached_get("long", lambda: "y", ttl=main.READ_CACHE_TTL * 2)
+            clock.return_value += main.READ_CACHE_TTL
+            main._cached_get("new", lambda: "z")
+            self.assertEqual(main._cached_get("long", lambda: "refetched"), "y")
+        self.assertEqual(set(main._read_cache), {"long", "new"})
 
     def test_hardcover_outage_is_not_remembered(self):
         author = {"search": {"results": {"hits": [{"document": {"id": "3", "name": "Frank Herbert"}}]}}}
@@ -312,6 +331,14 @@ class Shelf(Database):
                     request({"hc_id": hc_id, "state": "finished", "pages": pages}), self.user))["id"]
             self.assertEqual(self.sql("SELECT progress FROM book_states WHERE book_id=?", bid)[0][0], want)
 
+    def test_an_old_open_library_book_is_added_by_its_olid(self):
+        self.book(1, olid="OL1W", pages=300)
+        got = asyncio.run(main.books_add(request({"olid": "OL1W", "state": "finished"}), self.user))
+        self.assertEqual(got["id"], 1)
+        self.assertEqual(self.progress(), [300])
+        self.assertRefused(404, main.books_add, request({"olid": "OL2W"}), self.user)
+        self.assertRefused(400, main.books_add, request({"title": "Book"}), self.user)
+
     def test_malformed_numbers_are_refused(self):
         self.book(1)
         self.shelve(1, 1, "reading", 0)
@@ -358,6 +385,19 @@ class Shelf(Database):
             user = dict(con.execute("SELECT * FROM users").fetchone())
             self.assertEqual(main.recap_reading(con, 1, 2026)["minutes"], 45)
             self.assertEqual(main.reading_history(con, user)["items"][0]["minutes"], 45)
+
+    def test_stats_level_only_check_ins_across_a_gap(self):
+        def day(ago, clock):
+            return f"{(datetime.now() - timedelta(days=ago)).date()}T{clock}"
+        for bid, end, source, active in ((1, "20:00:00", "web", None), (2, "20:01:30", "web", None),
+                                         (3, "20:00:30", "folio", 30)):
+            self.book(bid)
+            self.shelve(1, bid, "reading", 50)
+            self.sql("""INSERT INTO reading_sessions(user_id,kind,item_id,started_at,ended_at,start_pos,end_pos,source,active_seconds)
+                VALUES(1,'book',?1,?2,?2,0,10,'web',NULL),(1,'book',?1,?3,?4,10,50,?5,?6)""",
+                     bid, day(9, "20:00:00"), day(5, "20:00:00"), day(5, end), source, active)
+        units = [u for _, u in main.compute_reading_stats(1)["books"]["daily30"]]
+        self.assertEqual(units[-10:-4], [30, 10, 10, 10, 90, 0])
 
     def test_one_bad_row_does_not_end_a_goodreads_import(self):
         def match(title, author):
@@ -425,6 +465,18 @@ class PlexWebhooks(Database):
             self.assertEqual(self.tautulli(media_type="episode", guid="tmdb://70", season=1, episode=1),
                              {"ok": True, "marked": "s1e1 of 7"})
         self.assertEqual(self.links(), ["movie/5", "show/7/e/1/1"])
+        self.assertEqual(self.seasons(), [(7, 1)])
+
+    def test_poll(self):
+        self.sql("UPDATE users SET plex_token='t'")
+        history = [{"type": "movie", "accountID": 1, "ratingKey": "50", "viewedAt": 1700000000},
+                   {"type": "episode", "accountID": 1, "grandparentKey": "/library/metadata/700",
+                    "parentIndex": 1, "index": 1, "viewedAt": 1700000001}]
+        with mock.patch.object(main, "plex_account_map", return_value={1: "ann"}), \
+                mock.patch.object(main, "plex_get", return_value={"MediaContainer": {"Metadata": history}}), \
+                mock.patch.dict(main._plex_meta_cache, {"50": 5, "700": 70}):
+            main.plex_poll_once()
+        self.assertEqual(sorted(self.links()), ["movie/5", "show/7/e/1/1"])
         self.assertEqual(self.seasons(), [(7, 1)])
 
 
