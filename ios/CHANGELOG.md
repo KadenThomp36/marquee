@@ -1,5 +1,22 @@
 # iOS changelog
 
+## 1.0 (5) — fixes and a tidy-up (2026-12-24)
+
+Needs a server on web build `20261011a` or newer. The Shows grid kept for older servers
+is gone.
+
+- **The Up Next widget** no longer marks the following episode if you tap its check twice.
+- **Offline changes stick.** Undoing a removal made offline keeps the title, "mark all up
+  to here" survives a later change to the same episode, and a signed-out session leaves
+  nothing behind for the next person on the phone.
+- **Failed changes say so** and go back to what the server has, instead of looking saved.
+- Shared links open the show or episode rather than the web app's home page, and links
+  opened from a cold launch land on the right tab.
+- Notifications aren't repeated on every background refresh, and local air-date alerts
+  follow the airing preference and its lead time.
+- Portrait photos keep their shape as avatars, history pages keep their dates and tabs
+  straight, and a recap with nothing in it says so.
+
 ## 1.0 (4) — faster, better search (2026-12-10)
 
 Works with any server; on web build `20261210b` or newer, results carry a `rank` (title
