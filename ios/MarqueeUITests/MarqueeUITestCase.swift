@@ -37,11 +37,17 @@ class MarqueeUITestCase: XCTestCase {
 
         XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
         dismissSystemPrompts()
+        // They queue: the seeded server owes a new session several, one after another.
         let nice = app.buttons["Nice"]
-        // By coordinate: the celebration may be on its way out by itself, and asking a
-        // leaving button whether it can be tapped fails the test.
-        if nice.waitForExistence(timeout: 4), app.frame.contains(nice.frame) {
-            nice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        for turn in 0..<5 {
+            guard nice.waitForExistence(timeout: turn == 0 ? 4 : 2) else { break }
+            // By coordinate: the celebration may be on its way out by itself, and asking
+            // a leaving button whether it can be tapped fails the test. At large text
+            // sizes the button starts below the fold; a tap beside the card also dismisses.
+            let target = app.frame.contains(nice.frame)
+                ? nice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                : app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+            target.tap()
             sleep(1)
         }
     }
