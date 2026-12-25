@@ -209,7 +209,7 @@ class RiotHistory(unittest.TestCase):
         self.assertEqual((st["state"], st["minutes"]), ("playing", 62))
         self.assertLess(st["started_at"], (main.datetime.now() - main.timedelta(days=300)).isoformat())
 
-    def _sync_with(self, fake):
+    def _sync_with(self, fake, run=main.riot_sync_account):
         with main.db() as con:
             con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('riot_api_key','k')")
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp)
@@ -217,7 +217,7 @@ class RiotHistory(unittest.TestCase):
         orig = main.riot_get
         main.riot_get = fake
         try:
-            return main.riot_sync_account(7)
+            return run(7)
         finally:
             main.riot_get = orig
 
@@ -252,16 +252,7 @@ class RiotHistory(unittest.TestCase):
             mid = path.rsplit("/", 1)[1]
             return _match(mid, 2 + all_ids.index(mid))
 
-        with main.db() as con:
-            con.execute("INSERT INTO settings(key,value) VALUES('riot_api_key','k')")
-            con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,region,key_fp)
-                VALUES(7,'riot',?,'Me#NA1','americas',?)""", (ME, main._key_fp("k")))
-        orig = main.riot_get
-        main.riot_get = fake
-        try:
-            self.assertTrue(main.riot_history_account(7))
-        finally:
-            main.riot_get = orig
+        self.assertTrue(self._sync_with(fake, main.riot_history_account))
         with main.db() as con:
             n = con.execute("SELECT COUNT(*) FROM game_sessions WHERE user_id=7").fetchone()[0]
             h = json.loads(con.execute("SELECT history FROM game_accounts WHERE user_id=7").fetchone()[0])
@@ -365,6 +356,17 @@ class SteamImport(unittest.TestCase):
         self.assertEqual(self.states()[1], ("playing", 6090))
         with main.db() as con:
             self.assertEqual(con.execute("SELECT minutes FROM game_sessions WHERE game_id=1").fetchone()[0], 90)
+
+    def test_one_sitting_over_two_polls_is_one_session(self):
+        main.steam_sync_account(7)
+        now = int(main.time.time())
+        for total, ended in ((6090, now - 1200), (6110, now)):
+            self.owned[0] = {**self.owned[0], "playtime_forever": total, "rtime_last_played": ended}
+            main.steam_sync_account(7)
+        with main.db() as con:
+            rows = [tuple(r) for r in con.execute("SELECT source, minutes, ended_at FROM game_sessions WHERE game_id=1")]
+        self.assertEqual(rows, [("steam", 110, main.datetime.fromtimestamp(now).isoformat(timespec="seconds"))])
+        self.assertEqual(self.states()[1], ("playing", 6110))
 
     def test_import_waits_for_igdb(self):
         main.steam_prefetch = lambda apps: False

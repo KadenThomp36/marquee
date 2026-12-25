@@ -26,9 +26,9 @@ self.addEventListener("fetch", e => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;      // TMDB images etc. — let the network handle it
-  if (url.pathname.startsWith("/api/")) return;    // never cache the API
+  if (url.pathname.startsWith("/api/")) return;
 
-  if (req.mode === "navigate") {                   // HTML: always try the network first
+  if (req.mode === "navigate") {
     e.respondWith((async () => {
       try {
         const net = await fetch(req);
@@ -45,7 +45,7 @@ self.addEventListener("fetch", e => {
     return;
   }
 
-  if (url.pathname.startsWith("/static/")) {        // versioned assets: stale-while-revalidate
+  if (url.pathname.startsWith("/static/")) {
     e.respondWith((async () => {
       const c = await caches.open(ASSETS);
       const hit = await c.match(req);

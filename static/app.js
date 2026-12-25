@@ -16,7 +16,6 @@ const I = {
   chev: `<svg class="chev" viewBox="0 0 24 24" fill="none"><path d="m9 5.5 7 6.5-7 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   chevS: `<svg viewBox="0 0 24 24" fill="none"><path d="m9 5.5 7 6.5-7 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   star: `<svg viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 4 1.1 5.7L12 16.4l-5.1 2.8 1.1-5.7-4.2-4 5.7-.7z" fill="currentColor"/></svg>`,
-  uptohere: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M19 12H7M11 7.5 6.5 12l4.5 4.5M4.5 5.5v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   ticket: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h11A2.5 2.5 0 0 1 20 8.5v1.2a2.3 2.3 0 0 0 0 4.6v1.2a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 15.5v-1.2a2.3 2.3 0 0 0 0-4.6z" stroke="currentColor" stroke-width="1.8"/></svg>`,
   share: `<svg class="ico" viewBox="0 0 24 24" fill="none"><circle cx="18" cy="5.5" r="2.6" stroke="currentColor" stroke-width="1.9"/><circle cx="6" cy="12" r="2.6" stroke="currentColor" stroke-width="1.9"/><circle cx="18" cy="18.5" r="2.6" stroke="currentColor" stroke-width="1.9"/><path d="m8.3 10.7 7.4-4M8.3 13.3l7.4 4" stroke="currentColor" stroke-width="1.9"/></svg>`,
   listadd: `<svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M4 7h11M4 12h7M4 17h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M17 14v6M14 17h6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`,
@@ -81,7 +80,7 @@ async function api(path, opts = {}) {
     try { msg = (await r.json()).detail || ""; } catch {}
     if (typeof msg !== "string") msg = "";
     if (!msg || r.status >= 500) msg = r.status === 502 || r.status === 503
-      ? "Marquee is restarting — try again in a moment" : msg && r.status < 500 ? msg : "Something went wrong on the server";
+      ? "Marquee is restarting — try again in a moment" : "Something went wrong on the server";
     if (!opts.quiet) toast(msg);
     const err = new Error(msg); err.status = r.status; throw err;
   }
@@ -138,9 +137,15 @@ function episodeDoneToast(showId, season, number, title, img) {
 }
 const fmtDate = d => d ? new Date(d.length <= 10 ? d + "T00:00" : d)
   .toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+// the same without the year, for places where the year is already clear
+const fmtDay = d => d ? new Date(d.length <= 10 ? d + "T00:00" : d)
+  .toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+const fmtTime = iso => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const pad2 = n => String(n).padStart(2, "0");
+const localISO = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 // naive local-time stamp "YYYY-MM-DDTHH:MM:SS" — the DB convention (household tz, not UTC)
-const nowStamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const nowStamp = () => { const d = new Date();
+  return `${localISO(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
 const fmtHours = m => m >= 6000 ? `${(m / 1440).toFixed(1)} days` : `${Math.round(m / 60)} hrs`;
 const sxe = (s, n) => `S${s} · E${n}`;
 const POSTER = p => p ? esc(p) : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 3'%3E%3Crect width='2' height='3' fill='%231f1a13'/%3E%3C/svg%3E";
@@ -237,7 +242,6 @@ function cropImage(file) {
       s.el.addEventListener("click", ev => {
         const a = ev.target.closest("[data-a]"); if (!a) return;
         if (a.dataset.a === "cancel") return s.close();
-        // export at 480px
         const OUT = 480, out = document.createElement("canvas"); out.width = out.height = OUT;
         const octx = out.getContext("2d");
         const eff = base * zoom * (OUT / V), w = img.naturalWidth * eff, h = img.naturalHeight * eff;
@@ -252,7 +256,8 @@ function cropImage(file) {
 async function share(title, path) {
   const url = location.origin + "/#/" + path;
   if (navigator.share) {
-    try { await navigator.share({ title: "Marquee · " + title, url }); return; } catch { return; }
+    try { await navigator.share({ title: "Marquee · " + title, url }); } catch {}   // rejects when the share sheet is dismissed
+    return;
   }
   try { await navigator.clipboard.writeText(url); toast("Link copied"); }
   catch { toast(url); }
@@ -350,7 +355,11 @@ async function addToListMenu(itemType, itemId, title) {
   };
 }
 
-let SEER = null;   // {enabled, url}
+let SEER = null;   // promise of {enabled, url}, so callers racing on one page share the request
+function ensureSeer() {
+  SEER = SEER || api("/request/config").catch(() => SEER = null);   // a failure is asked again next time
+  return SEER;
+}
 const OV_ICON = `<svg class="ico ov" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.4" stroke="currentColor" stroke-width="1.9"/><path d="M12 8v5.4M9.4 11.2 12 13.8l2.6-2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const ST_LABEL = { none: "Not on server", pending: "Requested", processing: "Processing", partial: "Partial", available: "On Plex", downloading: "Downloading" };
 
@@ -363,8 +372,7 @@ function stopReqPolling() { clearTimeout(_dlTimer); _dlTimer = null; }
 
 async function mountRequest(slot, itemType, tmdbId, { poll = true } = {}) {
   if (!slot) return;
-  if (SEER === null) { try { SEER = await api("/request/config"); } catch { return; } }
-  if (!SEER.enabled) return;
+  if (!(await ensureSeer())?.enabled) return;
   let st;
   try { st = await api(`/request/status/${itemType}/${tmdbId}`); } catch { return; }
   if (!slot.isConnected) return;             // navigated away mid-flight
@@ -594,8 +602,7 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
           ${r.rating ? `<span class="rev-rating">${I.star} ${num(r.rating)}</span>` : ""}
           ${r.likes ? `<span class="rev-likes">♥ ${r.likes}</span>` : ""}</div>
         ${veil(`<p class="rev-body">${esc(r.body)}</p>`, { watched, cls: "sp-rev", label: "Spoiler" })}
-        <button class="read-more" type="button">Read more</button>
-        <span class="src-tag">${esc(r.source)}</span></div>`).join("")}`;
+        <button class="read-more" type="button">Read more</button></div>`).join("")}`;
     // only clamp reviews that actually overflow; make them expandable
     // (skip veiled ones — the curtain handles overflow; they show in full once revealed)
     $$(".review.ext", host).forEach(el => {
@@ -912,12 +919,15 @@ routes.login = async (mode = "login") => {
 };
 
 /* ---------- home ---------- */
+const pbarHTML = (pct, title, cls = "") => `<div class="pbar ${cls}" title="${title}">
+  <div class="pbar-track"><div class="pbar-fill" style="--p:${pct}%"></div></div>
+  <div class="pbar-num">${pct}%</div></div>`;
 function bigCard(it, { punch = true, badge = "" } = {}) {
   const ep = it.next_ep;
   const pct = it.aired ? Math.round(100 * it.watched / it.aired) : 0;
   const epLine = ep ? `<b>${sxe(ep.season, ep.number)}</b>  ${esc(ep.title || "")}`
     : it.next_air ? `returns ${fmtDate(it.next_air)}`
-    : (it.status === "Ended" || it.status === "Canceled") ? "series complete" : "waiting for new episodes";
+    : isEnded(it.status) ? "series complete" : "waiting for new episodes";
   const hoursLeft = it.remaining && it.avg_runtime ? it.remaining * it.avg_runtime / 60 : 0;
   const subline = it.remaining
     ? `${it.remaining} left${hoursLeft >= 1 ? ` · ${hoursLeft < 10 ? hoursLeft.toFixed(1) : Math.round(hoursLeft)} hrs to go` : ""}`
@@ -934,10 +944,7 @@ function bigCard(it, { punch = true, badge = "" } = {}) {
       <div class="t">${esc(it.title)}</div>
       <div class="ep">${epLine}</div>
       ${subline ? `<div class="sub">${subline}</div>` : ""}
-      <div class="pbar" title="${it.watched} of ${it.aired} watched">
-        <div class="pbar-track"><div class="pbar-fill" style="--p:${pct}%"></div></div>
-        <div class="pbar-num">${pct}%</div>
-      </div>
+      ${pbarHTML(pct, `${it.watched} of ${it.aired} watched`)}
     </div>
   </div>`;
 }
@@ -946,15 +953,13 @@ function railHead(title, more) {
     ? `<a class="rail-more" href="${more}">All ${I.chevR}</a>` : ""}</div>`;
 }
 function watchedCard(it, { by = false, past = false } = {}) {
-  const shortDate = d => new Date(d.slice(0, 10) + "T00:00")
-    .toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const href = past && it.season != null
     ? `#/show/${it.show_id}/e/${it.season}/${it.number}` : `#/show/${it.show_id}`;
   return `<a class="wcard${past ? " past" : ""}" href="${href}">
     <div class="wc-shot"><img loading="lazy" src="${POSTER(it.poster)}" alt="">
       ${by && it.by ? `<span class="wc-by">${avatarHTML(it.by, "tiny")}</span>` : ""}
       ${it.count > 1 ? `<span class="wc-count">${it.count}</span>` : ""}
-      ${past ? `<span class="wc-date">${shortDate(it.watched_at)}</span>` : ""}</div>
+      ${past ? `<span class="wc-date">${fmtDay(it.watched_at.slice(0, 10))}</span>` : ""}</div>
     <div class="wc-t">${esc(it.title)}</div>
     <div class="wc-s">${it.season ? sxe(it.season, it.number) : ""}${it.count > 1 ? ` +${it.count - 1}` : ""}</div>
     ${by && it.by ? `<div class="wc-who">${esc(it.by.display_name)} · ${fmtDate(it.watched_at.slice(0,10))}</div>` : ""}
@@ -1033,9 +1038,7 @@ function wlCard(s) {
    chapter-mode books step +1 chapter; page books open the scrubber (one tap must
    never "finish" a 400-page book). */
 function homeReadCard(it) {
-  const kind = it.kind, total = kind === "book" ? bkEnd(it) : it.chapters;
-  const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
-  const plusable = kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages);
+  const kind = it.kind, { total, pct, plusable } = rdProg(it, kind);
   const live = (RD_ACTIVE || []).find(s => s.item_id === it.id && s.kind === kind);
   const behind = kind === "manga" && it.latest_ch && it.latest_ch > (it.progress || 0) ? it.latest_ch - (it.progress || 0) : 0;
   const sub = live ? `<span class="rc-live"><i></i>Reading now · <b class="rd-el" data-t="${esc(live.started_at)}"></b></span>`
@@ -1053,19 +1056,20 @@ function homeReadCard(it) {
       <div class="t">${esc(it.title)}</div>
       <div class="ep">${rdProgLabel(it, kind)}</div>
       <div class="sub">${sub}</div>
-      ${total ? `<div class="pbar rc-bar" title="${rdProgLabel(it, kind)}">
-        <div class="pbar-track"><div class="pbar-fill" style="--p:${pct}%"></div></div>
-        <div class="pbar-num">${pct}%</div></div>` : ""}
+      ${total ? pbarHTML(pct, rdProgLabel(it, kind), "rc-bar") : ""}
     </div>
   </div>`;
+}
+function replaceReadCard(card, it) {
+  const n = document.createElement("div"); n.innerHTML = homeReadCard(it);
+  card.replaceWith(n.firstElementChild);
 }
 async function homeReadAction(card, a) {
   const kind = card.dataset.kind, id = +card.dataset.id;
   const it = ((CACHE["/dashboard"] || {}).reading || []).find(x => x.id === id && x.kind === kind);
   if (!it) return;
   const total = kind === "book" ? bkEnd(it) : it.chapters;
-  const repaint = () => { const n = document.createElement("div"); n.innerHTML = homeReadCard(it);
-    card.replaceWith(n.firstElementChild); rdTickTimers(); };
+  const repaint = () => { replaceReadCard(card, it); rdTickTimers(); };
   const save = (body, done) => {
     delete CACHE["/reading"]; delete CACHE["/reading/stats"];
     api(`/${kind}/${id}/state`, { body }).then(done).catch(() => {});
@@ -1075,10 +1079,9 @@ async function homeReadAction(card, a) {
       ? { progress: Math.min(it.pages, Math.round((rdChOf(it) + 1) / it.chapters * it.pages)) }
       : { progress: Math.min(total || 1e9, (it.progress || 0) + 1) };
     sparks($(".rpunch", card));
-    const prev = it.progress;
     it.progress = body.progress; repaint();
     save(body, () => toast(`${it.title} — ${rdProgLabel(it, kind)}`));
-    if (total && body.progress >= total) homeReadFinish(it, kind, prev);
+    if (total && body.progress >= total) homeReadFinish(it, kind);
     return;
   }
   const live = (RD_ACTIVE || []).find(x => x.item_id === id && x.kind === kind);
@@ -1097,7 +1100,7 @@ async function homeReadAction(card, a) {
     } });
 }
 // stepping onto the last chapter asks rather than assumes — ongoing series end there too
-async function homeReadFinish(it, kind, prev) {
+async function homeReadFinish(it, kind) {
   if (await ask(`That’s the last chapter of ${esc(it.title)}. Mark it finished?`, "Finished it", null) !== "primary") return;
   await api(`/${kind}/${it.id}/state`, { body: { state: "finished", progress: it.progress } }).catch(() => {});
   delete CACHE["/dashboard"]; if (seg()[0] === "") routes.home();
@@ -1105,7 +1108,7 @@ async function homeReadFinish(it, kind, prev) {
 function calCard(e) {
   return `<a class="wcard" href="#/show/${e.show_id}/e/${e.season}/${e.number}">
     <div class="wc-shot"><img loading="lazy" src="${POSTER(e.poster)}" alt="">
-      <span class="wc-date">${fmtDate(e.air_date).replace(/,.*/, "")}</span></div>
+      <span class="wc-date">${fmtDay(e.air_date)}</span></div>
     <div class="wc-t">${esc(e.show_title)}</div>
     <div class="wc-s">${sxe(e.season, e.number)}</div></a>`;
 }
@@ -1149,7 +1152,7 @@ function renderHome(d, animate = true) {
       RD_ACTIVE = a.sessions || [];
       if (seg()[0] !== "") return;
       $$(".rcard").forEach(c => { const it = d.reading.find(x => x.id === +c.dataset.id && x.kind === c.dataset.kind);
-        if (it) { const n = document.createElement("div"); n.innerHTML = homeReadCard(it); c.replaceWith(n.firstElementChild); } });
+        if (it) replaceReadCard(c, it); });
       rdTickTimers();
     }).catch(() => {});
 
@@ -1161,7 +1164,7 @@ function renderHome(d, animate = true) {
     if (sec && sec.items.length && $("#home-recs")) {
       $("#home-recs").innerHTML = `${railHead(sec.title, "#/search")}
         <div class="hrail">${sec.items.slice(0, 14).map(posterTile).join("")}</div>`;
-      wireTiles($("#home-recs"), () => routes.home());
+      wireTiles($("#home-recs"));
     }
   };
   if (rc) paintRecs(rc);
@@ -1174,7 +1177,7 @@ function homePunchHandler() {
     if (gp) {
       e.preventDefault();
       const it = ((CACHE["/dashboard"] || {}).playing || []).find(x => x.id === +gp.closest(".gmcard").dataset.id);
-      if (it) gmLogSheet(it, () => { it.minutes = (it.minutes || 0); delete CACHE["/dashboard"]; routes.home(); });
+      if (it) gmLogSheet(it, () => { delete CACHE["/dashboard"]; routes.home(); });
       return;
     }
     const rp = e.target.closest(".rpunch"), rb = !rp && e.target.closest(".rc-bar");
@@ -1187,15 +1190,14 @@ function homePunchHandler() {
     // grab the episode being marked (for the toast) before the card swaps to the next one
     const dash = CACHE["/dashboard"] || {};
     let item;
-    for (const k of ["up_next", "stale", "not_started", "archived"]) {
+    for (const k of ["up_next", "stale"]) {
       item = (dash[k] || []).find(x => String(x.id) === String(showId)); if (item) break;
     }
     b.classList.add("done"); b.disabled = true; sparks(b);
     episodeDoneToast(showId, mS, mN, item?.next_ep?.title || "",
       pickImg(item?.next_ep?.still, item?.backdrop, item?.poster, card.querySelector(".poster")?.getAttribute("src")));
     try {
-      const r = await api(`/show/${card.dataset.id}/watch`,
-        { body: { season: +b.dataset.s, number: +b.dataset.n } });
+      const r = await api(`/show/${showId}/watch`, { body: { season: mS, number: mN } });
       const s = r.show;
       ["up_next", "stale"].forEach(k => {
         const arr = (CACHE["/dashboard"] || {})[k] || [];
@@ -1309,10 +1311,7 @@ function seasonHTML(se, today, showId) {
 
 function episodeEditor(showId, defaultSeason) {
   return new Promise(resolve => {
-    const el = document.createElement("div");
-    el.className = "sheetwrap";
-    el.innerHTML = `<div class="sheet editor">
-      <div class="sh-t">Add missing episodes</div>
+    const { el, close } = sheet(`<div class="sh-t">Add missing episodes</div>
       <div class="hint" style="margin:-4px 0 8px">For fan edits or gaps in TMDB. If TMDB later adds these
         same numbers, its titles and artwork take over automatically — your watch marks stay.</div>
       <label>Season number</label><input id="ce-season" type="number" min="0" value="${defaultSeason}">
@@ -1323,17 +1322,11 @@ function episodeEditor(showId, defaultSeason) {
       <label>Air date for these <span class="hint">(optional — defaults to today so they count as aired)</span></label>
       <input id="ce-date" type="date">
       <button class="btn pri" data-v="save">Add episodes</button>
-      <button class="btn ghost" data-v="cancel">Cancel</button></div>`;
-    document.body.appendChild(el);
-    requestAnimationFrame(() => el.classList.add("show"));
-    const onKey = e => { if (e.key === "Escape") done(null); };
-    addEventListener("keydown", onKey);
-    const done = v => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 220); resolve(v); };
+      <button class="btn ghost" data-v="cancel">Cancel</button>`, { cls: "editor", onClose: () => resolve(null) });
     el.onclick = async e => {
       const b = e.target.closest("[data-v]");
-      if (!b && e.target === el) return done(null);
       if (!b) return;
-      if (b.dataset.v === "cancel") return done(null);
+      if (b.dataset.v === "cancel") return close();
       const payload = {
         season: +$("#ce-season", el).value,
         count: +$("#ce-count", el).value || 0,
@@ -1343,7 +1336,7 @@ function episodeEditor(showId, defaultSeason) {
       try {
         const r = await api(`/show/${showId}/episodes/custom`, { body: payload });
         toast(`Added ${r.added} episode${r.added === 1 ? "" : "s"} to season ${r.season}`);
-        done(r);
+        resolve(r); close();
       } catch { /* toast already shown */ }
     };
   });
@@ -1352,22 +1345,13 @@ function episodeEditor(showId, defaultSeason) {
 /* bottom sheet asking how to mark when skipping ahead */
 function ask(title, primary, secondary) {
   return new Promise(resolve => {
-    const el = document.createElement("div");
-    el.className = "sheetwrap";
-    el.innerHTML = `<div class="sheet">
-      <div class="sh-t">${title}</div>
+    const { el, close } = sheet(`<div class="sh-t">${title}</div>
       <button class="btn pri" data-v="primary">${primary}</button>
       ${secondary ? `<button class="btn" data-v="secondary">${secondary}</button>` : ""}
-      <button class="btn ghost" data-v="cancel">Cancel</button></div>`;
-    document.body.appendChild(el);
-    requestAnimationFrame(() => el.classList.add("show"));
-    const onKey = e => { if (e.key === "Escape") done("cancel"); };
-    addEventListener("keydown", onKey);
-    const done = v => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 220); resolve(v); };
+      <button class="btn ghost" data-v="cancel">Cancel</button>`, { onClose: () => resolve("cancel") });
     el.onclick = e => {
       const b = e.target.closest("[data-v]");
-      if (b) done(b.dataset.v);
-      else if (e.target === el) done("cancel");
+      if (b) { resolve(b.dataset.v); close(); }
     };
   });
 }
@@ -1462,8 +1446,7 @@ async function watchNow(itemType, id, hostId) {
   try { d = await api(`/watch_providers/${itemType}/${id}`); } catch { return; }
   // Does Plex already have it? Reuse the Overseerr status (only when a server is configured).
   let onPlex = false;
-  if (SEER === null) { try { SEER = await api("/request/config"); } catch { /* asked again next time */ } }
-  if (SEER && SEER.enabled) {
+  if ((await ensureSeer())?.enabled) {
     try { const st = await api(`/request/status/${itemType}/${id}`); onPlex = st.status === "available"; } catch {}
   }
   const groups = [
@@ -1514,8 +1497,7 @@ async function watchNow(itemType, id, hostId) {
     const open = body.classList.toggle("collapsed") === false;
     btn.setAttribute("aria-expanded", open);
     btn.classList.toggle("open", open);
-    $(".wn-tt b", btn).textContent = open
-      ? (onPlex ? "On your Plex" : "Where to watch") : (onPlex ? "On your Plex" : "See where to watch");
+    $(".wn-tt b", btn).textContent = onPlex ? "On your Plex" : open ? "Where to watch" : "See where to watch";
     hapticTick();
   };
 }
@@ -1697,8 +1679,12 @@ routes.show = async id => {
       if (e && e.watched !== on) { e.watched = on; if (on && !e.watched_at) e.watched_at = nowStamp(); patchTotals(on ? 1 : -1); }
       const box = view.querySelector(`.season[data-season="${season}"]`); if (box) patchSeasonHeader(box);
     }
+    saveWatch(`/show/${id}/watch`, { season, number, unwatch: !on });
+  }
+  // the page has already changed by now, so a write that failed reloads it from the server
+  function saveWatch(path, body) {
     delete CACHE["/dashboard"];
-    api(`/show/${id}/watch`, { body: { season, number, unwatch: !on } }).catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+    api(path, { body }).catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
   }
   ratingsPanel(id);
   watchNow("show", +id, "watch-now");
@@ -1706,19 +1692,19 @@ routes.show = async id => {
   reviewsBlock("show", +id, { watched: watchable.length > 0 && watched === watchable.length })
     .then(el => { const c = $("#show-reviews"); if (c) c.appendChild(el); });
   mountRequest($("#reqslot"), "show", +id);
-  if ($("#shareshow")) $("#shareshow").onclick = () => share(s.title, `show/${id}`);
+  $("#shareshow").onclick = () => share(s.title, `show/${id}`);
   wireFavChip("show", +id);
-  if ($("#addlist")) {
-    $("#addlist").onclick = () => addToListMenu("show", +id, s.title);
-    ensureListSet().then(() => { const b = $("#addlist"); if (b) paintListBtn(b); });
-  }
+  $("#addlist").onclick = () => addToListMenu("show", +id, s.title);
+  ensureListSet().then(() => { const b = $("#addlist"); if (b) paintListBtn(b); });
 
   const seasonsByNum = Object.fromEntries(s.seasons.map(se => [se.season, se]));
   const epIndex = new Map();
   s.seasons.forEach(se => se.episodes.forEach(e => epIndex.set(`${e.season}:${e.number}`, e)));
-  const earlierUnwatched = (season, number) => [...epIndex.values()].filter(e =>
+  const isEarlierUnwatched = (e, season, number) =>
     e.season > 0 && !e.watched && e.air_date && e.air_date <= today &&
-    (e.season < season || (e.season === season && e.number < number))).length;
+    (e.season < season || (e.season === season && e.number < number));
+  const earlierUnwatched = (season, number) =>
+    [...epIndex.values()].filter(e => isEarlierUnwatched(e, season, number)).length;
   function patchSeasonHeader(box) {
     const rows = $$(".ep-row", box);
     if (!rows.length) return;
@@ -1776,8 +1762,7 @@ routes.show = async id => {
         setRow(row, on); if (season > 0) patchTotals(on ? 1 : -1);
         patchSeasonHeader(row.closest(".season"));
         if (on) sparks(row.querySelector(".tick"));
-        delete CACHE["/dashboard"];
-        api(`/show/${id}/watch`, { body: { season, number, unwatch: !on } }).catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+        saveWatch(`/show/${id}/watch`, { season, number, unwatch: !on });
         syncUpNext();
         s.close();
       }
@@ -1810,10 +1795,7 @@ routes.show = async id => {
     let delta = 0;
     // update data for every earlier ep (rendered or not), then patch rendered rows
     epIndex.forEach(e => {
-      if (e.season > 0 && !e.watched && e.air_date && e.air_date <= today &&
-          (e.season < season || (e.season === season && e.number < number))) {
-        e.watched = true; delta++;
-      }
+      if (isEarlierUnwatched(e, season, number)) { e.watched = true; delta++; }
     });
     $$(".season", view).forEach(sb => {
       $$(".ep-row", sb).forEach(r => {
@@ -1831,7 +1813,7 @@ routes.show = async id => {
     const r = await episodeEditor(id, maxSeason);
     if (r) { delete CACHE["/dashboard"]; routes.show(id); }
   };
-  if ($("#artbtn")) $("#artbtn").onclick = () => openGallery("show", id, s.title);
+  $("#artbtn").onclick = () => openGallery("show", id, s.title);
   const libDirty = () => { delete CACHE["/dashboard"]; delete CACHE["/shows"]; delete CACHE["/upcoming"]; };
   if ($("#follow")) $("#follow").onclick = async () => {
     await api(`/show/${id}/follow`, { body: {} }); libDirty(); routes.show(id);
@@ -1890,24 +1872,11 @@ routes.show = async id => {
       $$(".ep-row", box).forEach(r => { if (!r.classList.contains("future") || un) delta += setRow(r, !un); });
       patchSeasonHeader(box); if (season > 0) patchTotals(delta);
       if (!un) sparks($(".all", box));
-      delete CACHE["/dashboard"];
-      api(`/show/${id}/season/${season}/watch`, { body: { unwatch: un } }).catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+      saveWatch(`/show/${id}/season/${season}/watch`, { unwatch: un });
       syncUpNext();
       return;
     }
     const row = e.target.closest(".ep-row");
-    if (row && e.target.closest(".custdel")) {
-      if (!confirm(`Delete custom episode ${sxe(season, row.dataset.n)}?`)) return;
-      await api(`/show/${id}/episodes/custom/delete`,
-        { body: { season, number: +row.dataset.n } });
-      const ep = epIndex.get(`${season}:${+row.dataset.n}`);
-      if (ep?.watched) patchTotals(-1);
-      epIndex.delete(`${season}:${+row.dataset.n}`);
-      row.remove(); box.dataset.total = +box.dataset.total - 1;
-      patchSeasonHeader(box);
-      delete CACHE["/dashboard"];
-      return;
-    }
     if (row && e.target.closest(".tick")) {
       const on = !row.classList.contains("w");
       const number = +row.dataset.n;
@@ -1921,9 +1890,7 @@ routes.show = async id => {
           if (v === "primary") {
             let delta = markEarlier(season, number) + setRow(row, true);
             patchSeasonHeader(box); patchTotals(delta); sparks(tick);
-            delete CACHE["/dashboard"];
-            api(`/show/${id}/watch`, { body: { season, number, previous: true } })
-              .catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+            saveWatch(`/show/${id}/watch`, { season, number, previous: true });
             syncUpNext();
             return;
           }
@@ -1938,9 +1905,7 @@ routes.show = async id => {
         episodeDoneToast(id, season, number, ep?.title,
           pickImg(ep?.still, s.info?.season_posters?.[season], s.backdrop, s.poster));
       }
-      delete CACHE["/dashboard"];
-      api(`/show/${id}/watch`, { body: { season, number, unwatch: !on } })
-        .catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+      saveWatch(`/show/${id}/watch`, { season, number, unwatch: !on });
       syncUpNext();
       return;
     }
@@ -2087,7 +2052,7 @@ const shortDay = d => {
   const diff = Math.round((new Date(d + "T00:00") - new Date(nowStamp().slice(0, 10) + "T00:00")) / 864e5);
   return diff <= 0 ? "today" : diff === 1 ? "tomorrow"
     : diff < 7 ? new Date(d + "T00:00").toLocaleDateString(undefined, { weekday: "short" })
-    : fmtDate(d).replace(/, \d{4}$/, "");
+    : fmtDay(d);
 };
 /* where a watchlist title sits: can you start it tonight, is it still airing, or not out */
 function libGroupOf(kind, it) {
@@ -2170,6 +2135,7 @@ function libGo(kind, it, shelf) {
 function libRow(kind, it, shelf) {
   const type = kind === "shows" ? "show" : "movie";
   const pct = it.aired ? Math.round(100 * Math.min(it.watched, it.aired) / it.aired) : 0;
+  const extras = libWhen(kind, it) + provHTML(it, kind) + scoreHTML(it);
   return `<div class="lrow-wrap" data-id="${it.id}">
     <button class="lr-del" data-a="remove" tabindex="-1" aria-hidden="true">${I.trash}<span>Remove</span></button>
     <div class="lrow${it.stale ? " paused" : ""}">
@@ -2179,7 +2145,7 @@ function libRow(kind, it, shelf) {
         <span class="lr-t">${esc(it.title)}${it.stale ? `<i class="lr-tag">Paused</i>` : ""}</span>
         <span class="lr-m">${libMeta(kind, it, shelf)}</span>
         ${shelf === "watching" && it.aired ? `<span class="lr-bar"><i style="width:${pct}%"></i></span>` : ""}
-        ${libWhen(kind, it) || provHTML(it, kind) || scoreHTML(it) ? `<span class="lr-p">${libWhen(kind, it)}${provHTML(it, kind)}${scoreHTML(it)}</span>` : ""}
+        ${extras ? `<span class="lr-p">${extras}</span>` : ""}
         ${houseLine(kind, it)}
       </a>
       ${libGo(kind, it, shelf)}
@@ -2241,7 +2207,7 @@ function renderLibrary(kind, d, shelf, animate = true) {
     ${libHeadHTML(kind)}
     <div class="tabs scroll" role="tablist">${libCountsHTML(kind, d, shelf)}</div>
     ${all.length ? `<div class="lib-tools">
-      ${all.length > 6 ? `<label class="lib-filter"><svg viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg>
+      ${all.length > 6 ? `<label class="lib-filter"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
         <input id="libq" type="search" placeholder="Filter" aria-label="Filter your ${LIB[kind].noun[1]}" value="${esc(LIBQ)}" autocomplete="off" enterkeyhint="search"></label>` : `<span class="lib-sp"></span>`}
       <select id="libsort" aria-label="Sort">${sorts.map(([v, l]) =>
         `<option value="${v}" ${sortBy === v ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -2277,7 +2243,7 @@ function renderLibrary(kind, d, shelf, animate = true) {
     e.preventDefault();
     act(b, +b.closest("[data-id]").dataset.id);
   };
-  libGestures(grid, id => libSheet(kind, d, shelf, id, act), (id, el) => act(el, id));
+  libGestures(grid, id => libSheet(kind, d, id, act), (id, el) => act(el, id));
 }
 /* swipe a row left to reveal Remove; long-press (or right-click) anything for the sheet */
 function libGestures(grid, onHold, onAct) {
@@ -2323,7 +2289,7 @@ function libGestures(grid, onHold, onAct) {
     onHold(+card.dataset.id);
   };
 }
-function libSheet(kind, d, shelf, id, act) {
+function libSheet(kind, d, id, act) {
   const [k, i] = libFind(d, id);
   if (i < 0) return;
   const it = d[k][i], type = kind === "shows" ? "show" : "movie";
@@ -2403,7 +2369,7 @@ function libFillProviders(kind, d, root) {
           const it = d[k][i], p2 = $(".lr-p", el), y = $(".y", el);
           if (p2) p2.innerHTML = libWhen(kind, it) + provHTML(it, kind) + scoreHTML(it);
           else if ($(".lr-body", el) && it.prov) $(".lr-m", el).insertAdjacentHTML("afterend", `<span class="lr-p">${provHTML(it, kind)}${scoreHTML(it)}</span>`);
-          if (y && it.prov && /watchlist/.test(k) && !y.textContent.includes(it.prov.name))
+          if (y && it.prov && k === "watchlist" && !y.textContent.includes(it.prov.name))
             y.textContent = [it.prov.name, kind === "shows" ? hrs(it.total_min) : hm(it.runtime) || it.year].filter(Boolean).join(" · ");
         }
       }).catch(() => {}).finally(() => { _provBusy--; pump(); });
@@ -2530,12 +2496,8 @@ routes.library = () => {
 };
 
 /* ---------- reading (books + manga/manhwa/manhua) — per-user opt-in ---------- */
-const BOOK_ICO = `<svg viewBox="0 0 24 24"><path d="M4 5.5C6.7 4.6 9.6 4.9 12 6.6c2.4-1.7 5.3-2 8-1.1v12.9c-2.7-.9-5.6-.6-8 1.1-2.4-1.7-5.3-2-8-1.1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 6.6v12.9" stroke="currentColor" stroke-width="1.9"/></svg>`;
 // Reading lives in Library (Shows | Movies | Reading) and on Home — not as a sixth tab.
-// Older builds injected a nav link; clear any that a cached shell still carries.
-function applyFeatureNav() {
-  $$('a[data-r="reading"]').forEach(a => a.remove());
-}
+const BOOK_ICO = `<svg viewBox="0 0 24 24"><path d="M4 5.5C6.7 4.6 9.6 4.9 12 6.6c2.4-1.7 5.3-2 8-1.1v12.9c-2.7-.9-5.6-.6-8 1.1-2.4-1.7-5.3-2-8-1.1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 6.6v12.9" stroke="currentColor" stroke-width="1.9"/></svg>`;
 
 /* author / series browse links — every name on a book page is a door into the rest
    of the shelf (and the rest of the bibliography) */
@@ -2562,6 +2524,12 @@ function rdProgLabel(it, kind) {
     return `ch ${rdChOf(it)}/${it.chapters}`;
   return `${it.progress || 0}${total ? "/" + total : ""} ${kind === "book" ? "p" : "ch"}`;
 }
+// plusable: the card's button can step +1 chapter; page books open the scrubber instead
+function rdProg(it, kind) {
+  const total = kind === "book" ? bkEnd(it) : it.chapters;
+  return { total, pct: total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0,
+    plusable: kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages) };
+}
 // the line that makes a reading card useful: new chapters you haven't read, or when
 // you'll finish at the pace you've actually been reading
 function rdPaceLine(it, kind) {
@@ -2573,9 +2541,8 @@ function rdPaceLine(it, kind) {
 /* "Reading now" card — same construction as the home page's Up Next bcards:
    poster-filling art, scrim, info + progress bar overlaid inside the artwork */
 function rdBigCard(it, kind) {
-  const total = kind === "book" ? bkEnd(it) : it.chapters;
-  const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
-  const plusable = kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages);
+  const { total, pct, plusable } = rdProg(it, kind);
+  const pace = rdPaceLine(it, kind);
   return `<div class="bcard rdcard" data-id="${it.id}" data-kind="${kind}">
     <img class="poster" loading="lazy" src="${POSTER(it.cover)}" alt="">
     <div class="scrim"></div>
@@ -2584,19 +2551,15 @@ function rdBigCard(it, kind) {
     <div class="info">
       <div class="t">${esc(it.title)}</div>
       <div class="ep">${kind === "book" ? esc(it.author || "") : esc(it.origin || "manga")}${total ? "" : ` · ${rdProgLabel(it, kind)}`}</div>
-      ${rdPaceLine(it, kind) ? `<div class="sub">${rdPaceLine(it, kind)}</div>` : ""}
-      ${total ? `<div class="pbar" title="${rdProgLabel(it, kind)}">
-        <div class="pbar-track"><div class="pbar-fill" style="--p:${pct}%"></div></div>
-        <div class="pbar-num">${pct}%</div></div>` : ""}
+      ${pace ? `<div class="sub">${pace}</div>` : ""}
+      ${total ? pbarHTML(pct, rdProgLabel(it, kind)) : ""}
     </div>
   </div>`;
 }
 function rdCard(it, kind, section, opts = {}) {
-  const total = kind === "book" ? bkEnd(it) : it.chapters;
-  const pct = total && it.progress ? Math.min(100, Math.round(100 * it.progress / total)) : 0;
+  const { total, pct, plusable } = rdProg(it, kind);
   const sub = kind === "book" ? esc(it.author || "") :
     `<span class="o-chip">${esc(it.origin || "manga")}</span>${it.status ? " " + esc(it.status) : ""}`;
-  const plusable = kind === "manga" || (it.mode === "chapters" && it.chapters && it.pages);
   const acts =
     section === "reading" ? (plusable ? `<button title="+1 chapter" data-a="plus">${I.plus}</button>` : "")
       + `<button title="Finished it" data-a="finish">${I.check}</button>`
@@ -2618,29 +2581,30 @@ function rdCard(it, kind, section, opts = {}) {
     <a class="t" href="#/${kind}/${it.id}">${esc(it.title)}</a>
     <div class="y">${sub}${section === "reading" || section === "paused" || section === "dnf" ? ` · ${rdProgLabel(it, kind)}` : ""}${
       section === "finished" && it.finished_at ? ` · ${esc(fmtDate(it.finished_at.slice(0, 10)))}` : ""}</div>
-    ${section === "reading" && total ? `<div class="pbar" title="${rdProgLabel(it, kind)}">
-      <div class="pbar-track"><div class="pbar-fill" style="--p:${pct}%"></div></div>
-      <div class="pbar-num">${pct}%</div></div>` : ""}
+    ${section === "reading" && total ? pbarHTML(pct, rdProgLabel(it, kind)) : ""}
   </div>`;
 }
 
+/* take an item off whichever shelf holds it, let fn change it, and put it at the front of
+   the shelf for its state */
+function patchShelves(groups, states, id, fn) {
+  let it = null;
+  for (const k of states) {
+    groups[k] = groups[k] || [];
+    const i = groups[k].findIndex(x => x.id === id);
+    if (i > -1) { it = groups[k].splice(i, 1)[0]; break; }
+  }
+  const out = fn(it);
+  if (out === null) return;                 // null means removed; undefined keeps the item as fn left it
+  it = out || it;
+  if (it && states.includes(it.state)) groups[it.state].unshift(it);
+}
 /* shelf-cache patcher: keep CACHE["/reading"] coherent after detail-page changes
    without a refetch (the shelf redraws instantly from it on back-navigation) */
 function patchShelf(kind, id, fn) {
   delete CACHE["/reading/stats"];
   const c = CACHE["/reading"]; if (!c) return;
-  const dd = c[kind === "book" ? "books" : "manga"];
-  let it = null;
-  const shelves = ["reading", "want", "paused", "finished", "dnf"];
-  for (const k of shelves) {
-    dd[k] = dd[k] || [];
-    const i = dd[k].findIndex(x => x.id === id);
-    if (i > -1) { it = dd[k].splice(i, 1)[0]; break; }
-  }
-  const out = fn(it);
-  if (out === null) return;                 // removed — the old `fn(it) || it` put it straight back
-  it = out || it;
-  if (it && shelves.includes(it.state)) dd[it.state].unshift(it);
+  patchShelves(c[kind === "book" ? "books" : "manga"], ["reading", "want", "paused", "finished", "dnf"], id, fn);
 }
 
 /* ---------- full-screen detail page for a book / manga (shelf item or search hit) --- */
@@ -2660,14 +2624,15 @@ function renderRDetail(d) {
   const stars = r => Array.from({ length: 5 }, (_, k) => `<span data-v="${(k + 1) * 2}"
     class="${(r || 0) >= (k + 1) * 2 ? "b" : ""}">${I.star}</span>`).join("");
   // reading-log rows speak the item's progress mode (pages / % / chapters)
-  const modeNow = st.mode || (kind === "manga" ? "chapters" : "pages");
-  const chConv = v => Math.min(it.chapters || 0, Math.round(v / (it.pages || 1) * (it.chapters || 0)));
-  const lp = v => modeNow === "pct" && total ? Math.round(100 * v / total) + "%"
-    : (kind === "book" && modeNow === "chapters" && it.chapters && it.pages) ? "ch" + chConv(v) : v;
-  const lpDelta = (a, b2) => modeNow === "pct" && total
+  const mode = st.mode || (kind === "manga" ? "chapters" : "pages");
+  const chAvail = kind === "book" && it.chapters && it.pages;
+  const lp = v => mode === "pct" && total ? Math.round(100 * v / total) + "%"
+    : mode === "chapters" && chAvail ? "ch" + rdChOf({ ...it, progress: v }) : v;
+  const lpDelta = (a, b2) => mode === "pct" && total
     ? Math.round(100 * Math.max(0, b2 - a) / total) + "%"
-    : (kind === "book" && modeNow === "chapters" && it.chapters && it.pages)
-      ? Math.max(0, chConv(b2) - chConv(a)) + " ch" : Math.max(0, b2 - a) + " " + unit;
+    : mode === "chapters" && chAvail
+      ? Math.max(0, rdChOf({ ...it, progress: b2 }) - rdChOf({ ...it, progress: a })) + " ch"
+      : Math.max(0, b2 - a) + " " + unit;
   view.innerHTML = `
     <div class="rdt-hero">${it.cover ? `<img class="rdt-bg" src="${esc(it.cover)}" alt="">` : ""}
       <div class="rdt-head">
@@ -2697,8 +2662,6 @@ function renderRDetail(d) {
         <div class="rd-states rd-states2">${[["paused", "Paused"], ["dnf", "Didn’t finish"]].map(([x, l]) =>
           `<button class="rd-st ${st.state === x ? "on" : ""}" data-st="${x}" aria-pressed="${st.state === x}">${l}</button>`).join("")}</div></div>
       ${st.state !== "want" ? (() => {
-        const mode = st.mode || (kind === "manga" ? "chapters" : "pages");
-        const chAvail = kind === "book" && it.chapters && it.pages;
         const modes = kind === "book"
           ? [["pages", "Pages"], ...(it.pages ? [["pct", "%"]] : []), ...(chAvail ? [["chapters", "Chapters"]] : [])]
           : [["chapters", "Chapters"], ...(total ? [["pct", "%"]] : [])];
@@ -2790,20 +2753,18 @@ function renderRDetail(d) {
         if (!st.finished_at) st.finished_at = nowStamp(); }
       else st.finished_at = null;
       if (st.state !== "want" && !st.started_at) st.started_at = nowStamp();
-      post({ state: st.state, progress: st.progress }); syncShelf();
+      post({ state: st.state, progress: st.progress });
       d.state = st; renderRDetail(d);
     });
-    const mode = st.mode || (kind === "manga" ? "chapters" : "pages");
     $$(".rdt-mode button", view).forEach(b => b.onclick = () => {
       st.mode = b.dataset.m; post({ mode: st.mode }); d.state = st; renderRDetail(d);
     });
-    const chAvail2 = kind === "book" && it.chapters && it.pages;
     // patch progress into the page in place — dragging a slider must not cost a
     // full re-render (it loses scroll position and feels like a page load)
     const progLabel = () => {
       const p = total ? Math.min(100, Math.round(100 * (st.progress || 0) / total)) : 0;
       if (mode === "pct" && total) return `${p}% · ${st.progress || 0} of ${total} ${unit}`;
-      if (kind === "book" && mode === "chapters" && chAvail2)
+      if (mode === "chapters" && chAvail)
         return `ch ${rdChOf({ ...it, progress: st.progress })} of ${it.chapters} · ${p}%`;
       return `${st.progress || 0}${total ? ` of ${total}` : ""} ${unit}${total ? ` · ${p}%` : ""}`;
     };
@@ -2908,7 +2869,7 @@ function renderRDetail(d) {
   }
   $$(".rdt-lrow", view).forEach(row => row.onclick = () => {
     const s = d.sessions.find(x => x.id === +row.dataset.sid);
-    if (s) rdSessionSheet(s, { unit, mode: modeNow, total,
+    if (s) rdSessionSheet(s, { unit, mode, total,
       chapters: it.chapters, pages: it.pages }, rerun);
   });
   if (it.id) reviewsBlock(kind, it.id, { watched: st.state === "finished" }).then(el => { const c = $("#rd-reviews"); if (c) c.appendChild(el); });
@@ -2991,7 +2952,6 @@ routes.book = id => id ? loadRDetail("book", id) : routes.reading("books");
 const FOLIO_ICO = `<svg class="folio-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5.5" y="2.8" width="13" height="18.4" rx="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M8.8 7.4h6.4M8.8 10.4h6.4M8.8 13.4h4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="17.6" r=".9" fill="currentColor"/></svg>`;
 const RS_HUE = { folio: "var(--c-aqua)", ios: "var(--c-blue)", android: "var(--c-pink)", web: "var(--c-violet)", marquee: "var(--c-yellow)" };
 const rsDur = m => { m = Math.round(m || 0); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
-const rsTime = iso => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const rsAgo = iso => {
   const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
   return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} hr ago` : fmtDate(iso.slice(0, 10));
@@ -3035,7 +2995,6 @@ function rsCalendar(days) {
   const weeks = Math.min(26, Math.max(14, Math.ceil((today - first) / 864e5 / 7) + 1));
   const start = new Date(today); start.setDate(start.getDate() - start.getDay() - 7 * (weeks - 1));
   const max = Math.max(1, ...days.map(x => x.minutes));
-  const iso = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
   let cells = "", lastM = -1;
   const labels = [];
   for (let w = 0; w < weeks; w++) {
@@ -3046,9 +3005,9 @@ function rsCalendar(days) {
     }
     for (let r = 0; r < 7; r++) {
       const dt = new Date(wk); dt.setDate(wk.getDate() + r);
-      const k = iso(dt), e = byDay[k], future = dt > today;
+      const k = localISO(dt), e = byDay[k], future = dt > today;
       const a = e && e.minutes ? (0.18 + 0.82 * Math.sqrt(e.minutes / max)).toFixed(2) : e && e.pages ? ".12" : 0;
-      cells += `<i class="${future ? "fut" : ""}${k === iso(today) ? " now" : ""}" style="--a:${a}"
+      cells += `<i class="${future ? "fut" : ""}${k === localISO(today) ? " now" : ""}" style="--a:${a}"
         ${e ? `title="${esc(fmtDate(k))} · ${e.estimated ? `about ${e.pages} page${e.pages === 1 ? "" : "s"}, spread from your next progress update`
           : `${e.minutes >= 1 ? rsDur(e.minutes) : "progress update"}${e.pages ? ` · ${e.pages} pages` : ""}`}"` : ""}></i>`;
     }
@@ -3090,8 +3049,7 @@ function rsTimeline(d) {
   let month = "";
   return d.sessions.map(s => {
     const m = s.started_at.slice(0, 7);
-    const head = m !== month ? (month = m, `<div class="bk-tl-m">${new Date(m + "-01T00:00")
-      .toLocaleDateString(undefined, { month: "long", year: "numeric" })}</div>`) : "";
+    const head = m !== month ? (month = m, `<div class="bk-tl-m">${monthLabel(m + "-01")}</div>`) : "";
     const dt = new Date(s.started_at);
     const [a, b] = rsSpan(s, pages);
     const gain = pages && s.pages != null ? `+${s.pages} page${s.pages === 1 ? "" : "s"}`
@@ -3105,7 +3063,7 @@ function rsTimeline(d) {
       <span class="bk-tl-main">
         <span class="bk-tl-l1">${s.checkpoint ? `Progress set${s.to ? ` to ${pages ? `page ${s.to}` : range}` : ""}`
           : `<b>${rsDur(s.minutes)}</b>${gain ? ` <em>${gain}</em>` : ""}`}</span>
-        <span class="bk-tl-l2">${s.checkpoint ? rsTime(s.started_at) : `${rsTime(s.started_at)}${range ? ` · ${range}` : ""}`}${ch ? ` · ${ch}` : ""}
+        <span class="bk-tl-l2">${s.checkpoint ? fmtTime(s.started_at) : `${fmtTime(s.started_at)}${range ? ` · ${range}` : ""}`}${ch ? ` · ${ch}` : ""}
           ${s.source === "folio" && s.wall_minutes > s.minutes + 4 ? `<span class="bk-idle">${s.wall_minutes - s.minutes} min idle left out</span>` : ""}</span>
         ${a != null && b != null && b > a ? `<span class="bk-tl-bar"><i style="left:${(a * 100).toFixed(1)}%;width:${Math.max(1, (b - a) * 100).toFixed(1)}%;--h:${RS_HUE[s.source] || RS_HUE.marquee}"></i></span>` : ""}
       </span>
@@ -3120,18 +3078,17 @@ function renderBookStats(d) {
   const where = st.state === "finished" ? `Finished ${fmtDate((st.finished_at || "").slice(0, 10))}`
     : pct != null ? `${pct}% read${b.pages ? ` · page ${st.progress} ${b.story_end
       ? `· story ends on ${b.story_end}` : `of ${b.pages}`}` : ""}` : "";
-  const fdate = F ? new Date(F.date + "T00:00") : null;
   const headline = st.state === "finished" ? `<div class="bk-mq done"><span class="bk-mq-k">Finished</span>
-      <span class="bk-mq-d">${new Date((st.finished_at || "").slice(0, 10) + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+      <span class="bk-mq-d">${fmtDay((st.finished_at || "").slice(0, 10))}</span>
       <span class="bk-mq-s">${T.days} day${T.days === 1 ? "" : "s"} of reading, ${rsDur(T.minutes)} in all</span></div>`
     : F ? `<div class="bk-mq"><span class="bk-mq-k">Finishing around</span>
-      <span class="bk-mq-d">${fdate.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+      <span class="bk-mq-d">${fmtDay(F.date)}</span>
       <span class="bk-mq-s">${F.days} day${F.days === 1 ? "" : "s"} at your recent ${F.unit === "pct" ? `${F.per_day}% a day` : `${F.per_day} pages a day`}${
         F.hours_left != null ? ` — about ${rsDur(F.hours_left * 60)} of reading left` : ""}</span></div>`
     : st.state === "reading" ? `<div class="bk-mq quiet"><span class="bk-mq-k">No finish date yet</span>
       <span class="bk-mq-s">A forecast appears after a few sittings in the last three weeks.</span></div>` : "";
   const live = d.live ? `<div class="rd-livebar bk-live"><span class="rd-pulse"></span>
-      <span class="rd-lb-t">Reading now · since ${rsTime(d.live.started_at)}</span>
+      <span class="rd-lb-t">Reading now · since ${fmtTime(d.live.started_at)}</span>
       <b class="rd-el" data-t="${esc(d.live.started_at)}"></b></div>`
     : d.recent_folio ? `<div class="bk-synced" style="--h:${RS_HUE.folio}">${FOLIO_ICO}
       <span>Synced from <b>${esc(d.recent_folio.device)}</b> ${rsAgo(d.recent_folio.ended_at)} — ${rsDur(d.recent_folio.minutes)}${
@@ -3302,7 +3259,7 @@ const PLAY_ICO = `<svg viewBox="0 0 24 24"><path d="m8 5.5 10 6.5-10 6.5z" fill=
 const rdElapsed = t => { const m = Math.max(1, Math.round((Date.now() - new Date(t).getTime()) / 60000));
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 // what a session's progress is counted in — chapters for manga and chapter-mode books,
-// percent in % mode, pages otherwise (the toast used to say "pages" for everything)
+// percent in % mode, pages otherwise
 const rdUnit = (it, n) => {
   const u = it.kind === "manga" || it.mode === "chapters" ? "chapter" : it.mode === "pct" ? "%" : "page";
   return u === "%" ? "%" : u + (n === 1 ? "" : "s");
@@ -3317,10 +3274,9 @@ function rdTickTimers() {
   $$(".rd-el").forEach(el => { el.textContent = rdElapsed(el.dataset.t); });
 }
 /* ---- the scrubber: one thumb-sized sheet for "where am I up to?" ----
-   Replaces the old number-box flows (a stepper that moved one page per tap, and a
-   bare type-a-number box at session end). A big drag-anywhere bar, quick +N chips,
-   a tap-to-type readout, chapter snapping with TOC titles, and — when ending a
-   session — the session's own numbers (elapsed, gained, pace) right above Save. */
+   A big drag-anywhere bar, quick +N chips, a tap-to-type readout, chapter snapping
+   with TOC titles, and — when ending a session — the session's own numbers
+   (elapsed, gained, pace) right above Save. */
 function rdScrubber(o) {
   const kind = o.kind, total = o.total || 0;
   // the story can end before the last printed page; `total` is already that end
@@ -3479,12 +3435,13 @@ function rdEndSession(ses, refresh) {
       if (allSaved) toast(`Nice session — ${rdElapsed(ses.started_at)}${dp > 0 ? ` · ${dp} ${rdUnit(ses, dp)}` : ""}${fx.finished ? " · finished!" : ""}`);
       delete CACHE["/reading"]; delete CACHE["/reading/stats"]; refresh();
     },
-    onDiscard: async () => {
-      const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).then(() => true, () => false);
-      if (ok) toast("Session discarded");
-      refresh();
-    },
+    onDiscard: () => rdDiscardSession(ses, refresh),
   });
+}
+async function rdDiscardSession(ses, refresh) {
+  const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).then(() => true, () => false);
+  if (ok) toast("Session discarded");
+  refresh();
 }
 function paintLive(refresh) {
   const box = $("#rdlive");
@@ -3502,17 +3459,16 @@ function paintLive(refresh) {
     if (b.dataset.a === "end") rdEndSession(ses, refresh);
     else {
       if (await ask(`Throw away this ${rdElapsed(ses.started_at)} session? Nothing from it is saved.`, "Discard session", null) !== "primary") return;
-      const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).then(() => true, () => false);
-      if (ok) toast("Session discarded");
-      refresh(); }
+      rdDiscardSession(ses, refresh);
+    }
   });
   rdTickTimers();
 }
 
 /* fill-in-dates wizard: steps through titles missing read dates (imports carry a
    Goodreads finish date at best — Goodreads never exports start dates) */
+const s10 = v => (v || "").slice(0, 10);
 function rdNeedsDates(it) {
-  const s10 = v => (v || "").slice(0, 10);
   if (it.state === "reading") return !it.started_at;
   if (it.state === "finished")
     return !it.finished_at || !it.started_at || s10(it.started_at) === s10(it.finished_at);
@@ -3521,7 +3477,6 @@ function rdNeedsDates(it) {
 function rdDatesWizard(items, kind, refresh, allItems) {
   let i = 0, saved = 0;
   const s = sheet(`<div class="rd-sheet rdw"><div id="rdwbody"></div></div>`);
-  const s10 = v => (v || "").slice(0, 10);
   // reading-order inference: you probably started this book around the time you
   // finished the previous one. Recomputed each step so saves refine later guesses.
   const guessStart = it => {
@@ -3533,7 +3488,7 @@ function rdDatesWizard(items, kind, refresh, allItems) {
     if (!anchor) return g;                       // currently-reading: latest finish overall
     // clamp: don't claim a single book took more than ~60 days
     const lo = new Date(anchor + "T00:00"); lo.setDate(lo.getDate() - 60);
-    const loS = `${lo.getFullYear()}-${String(lo.getMonth() + 1).padStart(2, "0")}-${String(lo.getDate()).padStart(2, "0")}`;
+    const loS = localISO(lo);
     return g > loS ? g : loS;
   };
   const step = () => {
@@ -3626,7 +3581,7 @@ function rdToolbar(all, kind) {
                    ["origin", dm.origins], ["genre", dm.genres]].filter(([, o]) => o.length > 1);
   const active = filters.filter(([k]) => RD_VIEW[k]).length;
   const group = RD_VIEW.group || "status";
-  const groupable = rdGroupOptions(dm, kind).length > 1;
+  const groupable = rdGroupOptions(dm).length > 1;
   return `<div class="rd-tools">
     <select id="rdsort">${[["recent", "Recent"], ["title", "Title A–Z"],
       ...(kind === "book" ? [["author", "Author"]] : []), ["year", "Year"],
@@ -3639,7 +3594,7 @@ function rdToolbar(all, kind) {
       ${GROUP_ICO}<span>${group !== "status" ? GROUP_LABELS[group] : "Group"}</span></button>` : ""}
   </div>`;
 }
-function rdGroupOptions(dm, kind) {
+function rdGroupOptions(dm) {
   return [["status", "Status"],
     ...(dm.authors.length > 1 ? [["author", "Author"]] : []),
     ...(dm.series.length ? [["series", "Series"]] : []),
@@ -3671,7 +3626,7 @@ function rdFilterSheet(all, kind, apply) {
   $("#rdfdone", s.el).onclick = s.close;
 }
 function rdGroupSheet(all, kind, apply) {
-  const opts = rdGroupOptions(rdDims(all, kind), kind);
+  const opts = rdGroupOptions(rdDims(all, kind));
   const cur = RD_VIEW.group || "status";
   const s = sheet(`<div class="rd-fsheet"><div class="sh-t">${GROUP_ICO} Group by</div>
     <div class="rd-menu">${opts.map(([v, l]) => `
@@ -3701,7 +3656,6 @@ function readingTabs(tab, f) {
 function renderReading(d, tab, animate = true) {
   navHere(tab === "books" ? "Books" : "Manga");
   const f = (ME && ME.features) || {};
-  const both = f.books && f.manga;
   if (!f[tab]) tab = f.books ? "books" : "manga";
   const kind = tab === "books" ? "book" : "manga";
   const dd = d[tab];
@@ -3712,15 +3666,14 @@ function renderReading(d, tab, animate = true) {
           rdBigCard(x, kind)).join("")}</div>`
       : `<div class="sub-h">${title} · ${arr.length}</div><div class="pgrid ${rv}">${arr.map(x =>
           rdCard(x, kind, sec || x.state)).join("")}</div>`) : "";
-  ["paused", "dnf"].forEach(k => { dd[k] = dd[k] || []; });     // older server: no such shelves
   const allShelf = [...dd.reading, ...dd.want, ...dd.paused, ...dd.finished, ...dd.dnf];
   const group = RD_VIEW.group || "status";
   const sectionsHtml = group === "status"
     ? section("Reading now", rdApplyView(dd.reading, kind), "reading")
       + section("Want to read", rdApplyView(dd.want, kind), "want")
-      + section("Paused", rdApplyView(dd.paused || [], kind), "paused")
+      + section("Paused", rdApplyView(dd.paused, kind), "paused")
       + section("Finished", rdApplyView(dd.finished, kind), "finished")
-      + section("Didn’t finish", rdApplyView(dd.dnf || [], kind), "dnf")
+      + section("Didn’t finish", rdApplyView(dd.dnf, kind), "dnf")
     : (() => {
       const keyFn = {
         author: x => x.author || "Unknown author",
@@ -3767,7 +3720,6 @@ function renderReading(d, tab, animate = true) {
     if (SHELVES.includes(it.state)) dd[it.state].unshift(it);
   };
   const soft = () => { renderReading(d, tab, false); paintLive(hard); };
-  const vw = { soft, hard, regroup };
   if ($("#rddates")) $("#rddates").onclick = () =>
     rdDatesWizard([...dd.reading, ...dd.finished].filter(rdNeedsDates), kind, soft,
       [...dd.reading, ...dd.want, ...dd.finished]);
@@ -3906,7 +3858,7 @@ function renderReading(d, tab, animate = true) {
           ? { progress: Math.min(it.pages, Math.round((rdChOf(it) + 1) / it.chapters * it.pages)) }
           : { progress: Math.min(total || 1e9, (it.progress || 0) + 1) })
         : a === "finish" ? { state: "finished", progress: total || it.progress }
-        : a === "start" ? { state: "reading" } : { state: "none" };
+        : { state: "reading" };
       if (a === "plus" || a === "finish") sparks(b);
       delete CACHE["/reading/stats"];
       api(`/${kind}/${it.id}/state`, { body }).then(() => {
@@ -3915,8 +3867,7 @@ function renderReading(d, tab, animate = true) {
           if (a === "finish") { it.state = "finished"; it.progress = total || it.progress;
             if (!it.finished_at) it.finished_at = nowStamp();
             if (!it.started_at) it.started_at = it.finished_at; }
-          else if (a === "start") { it.state = "reading"; if (!it.started_at) it.started_at = nowStamp(); }
-          else it.state = "none";
+          else { it.state = "reading"; if (!it.started_at) it.started_at = nowStamp(); }
           regroup(it); soft();
         }
       }).catch(() => hard());
@@ -3927,22 +3878,13 @@ function renderReadingStats(d, animate = true) {
   navHere("Reading");
   const f = (ME && ME.features) || {};
   const rv = animate ? "reveal" : "";
-  const tile = (cls, hue, v, l, sub) =>
-    `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
-      <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
-  const monLabel = ym => { const [y, mo] = ym.split("-"); return MONTHS[+mo - 1] + " " + y; };
-  const dayLabel = ds => fmtDate(ds).replace(/, \d+$/, "");
-  const hourLabel = h => h === 0 ? "12a" : h < 12 ? h + "a" : h === 12 ? "12p" : (h - 12) + "p";
-
   const block = (name, s, unit) => {
     if (!s) return "";
     const T = s.totals;
     if (!T.all && !T.sessions && !s.finished.all)
       return `<div class="sub-h">${name}</div><div class="empty">No ${unit} logged yet — start a session or punch some progress.</div>`;
     // last-24-months line, padded with zero months
-    const months = [];
-    for (let i = 23; i >= 0; i--) { const dt = new Date(); dt.setDate(1); dt.setMonth(dt.getMonth() - i);
-      months.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`); }
+    const months = lastMonths(24);
     const byM = Object.fromEntries(s.monthly);
     const mVals = months.map(m => byM[m] || 0);
     const daily = s.daily30 || [];
@@ -3961,7 +3903,7 @@ function renderReadingStats(d, animate = true) {
     </div>
     <div class="chart ${rv}"><div class="ch-head"><h3>Last 30 days</h3>
       <span class="ch-badge">${T.month.toLocaleString()} ${unit}</span></div>
-      ${colBar(daily.map(([ds, v], i) => ({ label: dayLabel(ds), xlabel: i % 5 === 0 ? ds.slice(8) : "",
+      ${colBar(daily.map(([ds, v], i) => ({ label: fmtDay(ds), xlabel: i % 5 === 0 ? ds.slice(8) : "",
         v, color: "var(--c-amber)" })), unit)}</div>
     ${mVals.filter(Boolean).length > 1 ? `<div class="chart ${rv}"><div class="ch-head"><h3>Month by month</h3>
       <span class="ch-badge">${mVals.reduce((a, b) => a + b, 0).toLocaleString()} in 24 mo</span></div>
@@ -4043,8 +3985,7 @@ function storyEndSheet(it, onSaved) {
     <label class="rg-in"><span>Last page of the story</span>
       <input type="number" id="sepg" min="1" max="${it.pages}" inputmode="numeric" value="${cur}" placeholder="e.g. ${Math.round(it.pages * .94)}"></label>
     <button class="btn pri" id="sesave">${I.check} Save</button>
-    ${it.story_end_by === "you" ? `<button class="btn ghost" id="seclear">Forget it — ${
-      "use Folio’s, or the last page"}</button>` : ""}`, { cls: "rg-sheet" });
+    ${it.story_end_by === "you" ? `<button class="btn ghost" id="seclear">Forget it — use Folio’s, or the last page</button>` : ""}`, { cls: "rg-sheet" });
   const inp = $("#sepg", s.el);
   setTimeout(() => inp.focus(), 260);
   const save = async end_page => {
@@ -4153,9 +4094,7 @@ function gmBigCard(it) {
       <div class="t">${esc(it.title)}</div>
       <div class="ep">${gmHrs(it.minutes)} played${it.platform ? ` · ${esc(it.platform)}` : ""}</div>
       ${sub ? `<div class="sub">${sub}</div>` : ""}
-      ${ttb ? `<div class="pbar" title="${ttb}% of the main story's usual length">
-        <div class="pbar-track"><div class="pbar-fill" style="--p:${ttb}%"></div></div>
-        <div class="pbar-num">${ttb}%</div></div>` : ""}
+      ${ttb ? pbarHTML(ttb, `${ttb}% of the main story's usual length`) : ""}
     </div></div>`;
 }
 function gmCard(it, section) {
@@ -4182,16 +4121,7 @@ function gmCard(it, section) {
 function gmPatchShelf(id, fn) {
   delete CACHE["/games/stats"]; delete CACHE["/dashboard"];
   const c = CACHE["/games"]; if (!c) return;
-  let it = null;
-  for (const [k] of GM_STATES) {
-    const arr = c.games[k] = c.games[k] || [];
-    const i = arr.findIndex(x => x.id === id);
-    if (i > -1) { it = arr.splice(i, 1)[0]; break; }
-  }
-  const out = fn(it);
-  if (out === null || !(out || it)) return;
-  it = out || it;
-  if (GM_LABEL[it.state]) c.games[it.state].unshift(it);
+  patchShelves(c.games, GM_STATES.map(([k]) => k), id, fn);
 }
 
 /* log a sitting: how long, which day, an optional note */
@@ -4269,11 +4199,11 @@ function renderGames(d, animate = true) {
       renderGames(CACHE["/games"] || d, false); toast(`${it.title} — playing`);
     }
     if (b.dataset.a === "none") {
-      const snap = { ...it };
-      if (await api(`/game/${id}/state`, { body: { state: "none" } }).then(() => false, () => true)) return;
+      const r = await api(`/game/${id}/state`, { body: { state: "none" } }).catch(() => null);
+      if (!r) return;
       gmPatchShelf(id, () => null); renderGames(CACHE["/games"] || d, false);
       undoToast(`Removed ${it.title}`, async () => {
-        await api(`/game/${id}/undo`, { body: snap }).catch(() => {});
+        if (r.snapshot) await api(`/game/${id}/undo`, { body: r.snapshot }).catch(() => {});
         delete CACHE["/games"]; routes.games();
       });
     }
@@ -4283,11 +4213,8 @@ function renderGameStats(d, animate = true) {
   navHere("Games");
   const rv = animate ? "reveal" : "";
   const T = d.totals;
-  const tile = (cls, hue, v, l, sub) => `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
-    <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const hrsUnit = m => `${Math.round(m / 60).toLocaleString()}<small class="unit">h</small>`;
   const wk = d.weeks.map(w => Math.round(w.minutes / 6) / 10);
-  const hourLabel = h => h === 0 ? "12a" : h < 12 ? h + "a" : h === 12 ? "12p" : (h - 12) + "p";
   const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const srcs = Object.entries(d.sources || {}).filter(([, v]) => v);
   view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="stats-wrap" id="gmstats">
@@ -4346,7 +4273,7 @@ function gmRiotHTML(r) {
   const L = r.lol, T = r.tft;
   return `${L ? `<div class="gm-riot">
       <div class="gm-riot-top">
-        ${L.games ? `<div class="gm-wr"><b>${Math.round(100 * L.wins / Math.max(1, L.games))}<i>%</i></b><span>win rate</span></div>
+        ${L.games ? `<div class="gm-wr"><b>${Math.round(100 * L.wins / L.games)}<i>%</i></b><span>win rate</span></div>
         <div class="gm-wr"><b>${L.kda}</b><span>KDA</span></div>` : ""}
         <div class="gm-wr"><b>${num(L.games + (L.hidden || 0))}</b><span>games synced</span></div></div>
       <div class="gm-form" aria-label="Last ${L.form.length} games">${L.form.map(w => `<i class="${w ? "w" : "l"}">${w ? "W" : "L"}</i>`).join("")}</div>
@@ -4369,7 +4296,6 @@ function gmChampArt(name) {
     ? `<img alt="" loading="lazy" decoding="async" class="gm-match-art" src="https://ddragon.leagueoflegends.com/cdn/img/champion/tiles/${champ}_0.jpg" onerror="this.hidden=true">` : "";
 }
 const gmDuration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}`;
-const gmClock = stamp => new Date(stamp).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 function gmLeagueGroup(group) {
   const games = group.matches;
   const first = Date.parse(group.started_at + "Z"), span = Date.parse(group.ended_at + "Z") - first;
@@ -4380,7 +4306,7 @@ function gmLeagueGroup(group) {
   const day = fmtDate(group.started_at.slice(0, 10));
   const endDay = group.ended_at.slice(0, 10) !== group.started_at.slice(0, 10) ? fmtDate(group.ended_at.slice(0, 10)) + " " : "";
   return `<details class="gm-sitting"><summary>${gmChampArt(games[0].meta.champion)}
-    <span><strong>${day}</strong><small>${gmClock(group.started_at)} – ${endDay}${gmClock(group.ended_at)}</small>${timeline}</span>
+    <span><strong>${day}</strong><small>${fmtTime(group.started_at)} – ${endDay}${fmtTime(group.ended_at)}</small>${timeline}</span>
     <span class="gm-sitting-length"><strong>${group.estimated ? "Est. " : ""}${gmDuration(group.minutes)}</strong>
       <small>${games.length} match${games.length === 1 ? "" : "es"}</small></span>${I.chevS}</summary>
     <div class="gm-sitting-body"><p>${group.estimated ? "Est. " : ""}${gmDuration(group.active_minutes)} in matches · ${gmDuration(group.minutes - group.active_minutes)} between games</p>
@@ -4402,7 +4328,7 @@ function gmLeagueRow(s) {
   return `<button class="gm-lrow gm-match" data-result="${result}" data-sid="${s.id}">
     ${art}<span class="gm-match-name"><strong>${esc(champ || "Unknown champion")}</strong><small>${esc(m.queue || "League")}</small></span>
     <span class="gm-match-result">${result}</span>${kda}
-    <span class="gm-match-when">${m.hidden ? "Est. " : ""}${s.minutes} min<small title="${fmtDate(s.started_at.slice(0, 10))}">${gmClock(s.started_at)}</small></span>
+    <span class="gm-match-when">${m.hidden ? "Est. " : ""}${s.minutes} min<small title="${fmtDate(s.started_at.slice(0, 10))}">${fmtTime(s.started_at)}</small></span>
   </button>`;
 }
 function gmSessionRow(s) {
@@ -4424,7 +4350,7 @@ function gmSessionSheet(s, after) {
       <label>Minutes<input type="number" id="gsm" min="1" max="1440" value="${s.minutes}"></label></div>`}
     <div class="rdw-nav"><button class="btn danger ghost" id="gsdel">${I.x} Delete</button>
       ${synced ? "<span></span>" : `<button class="btn pri" id="gssave">${I.check} Save</button>`}</div></div>`);
-  const done = () => { sh.close(); gmPatchShelf(-1, () => null); delete CACHE["/games"]; after(); };
+  const done = () => { sh.close(); delete CACHE["/games"]; delete CACHE["/games/stats"]; delete CACHE["/dashboard"]; after(); };
   if ($("#gssave", sh.el)) $("#gssave", sh.el).onclick = async () => {
     const ok = await api(`/game/session/${s.id}`, { body: { date: $("#gsd", sh.el).value, minutes: +$("#gsm", sh.el).value || s.minutes } }).then(() => true, () => false);
     if (!ok) return;                             // api() said why; keep the sheet and its edits
@@ -4846,22 +4772,20 @@ routes.lists = () => {
   c.refresh(() => seg()[0] === "lists", d => renderLists(d, !c.stale), errorScreen);
 };
 
-// search-and-add sheet for putting titles onto a list (used by owners + collaborators)
-function listAddSheet(listId, onDone) {
-  const s = sheet(`<div class="sh-t">Add titles</div>
-    <div class="fav-search"><input id="lq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
-    <div id="lres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>
-    <button class="btn ghost" data-v="done">Done</button>`, { cls: "favpicker" });
-  const q = $("#lq", s.el), res = $("#lres", s.el);
-  let t = null, last = "", added = false;   // last: the term whose results are on screen
-  q.oninput = () => {
+// the debounced TMDB search inside a picker sheet: paints `res` for what's typed in `q`.
+// `active` turns false while the sheet shows something else; `fresh` searches again even
+// when the term is the one last painted.
+function tmdbPicker(q, res, active = () => true) {
+  let t = null, last = "";   // last: the term whose results are on screen
+  return fresh => {
     clearTimeout(t); const v = q.value.trim();
-    if (v.length < 2) { last = ""; res.innerHTML = `<div class="fav-hint">Keep typing…</div>`; return; }
+    if (fresh) last = "";
+    if (v.length < 2) { last = ""; res.innerHTML = `<div class="fav-hint">${v ? "Keep typing…" : "Type to search TMDB."}</div>`; return; }
     t = setTimeout(async () => {
-      if (v === last) return; last = "";
+      if (v === last || !active()) return; last = "";
       res.innerHTML = skRows(3);
       const data = await api("/search?q=" + encodeURIComponent(v), { quiet: true }).catch(() => null);
-      if ($("#lq", s.el)?.value.trim() !== v) return;
+      if (q.value.trim() !== v || !active()) return;
       if (!data) { last = ""; res.innerHTML = `<div class="fav-hint">Couldn’t search — try again in a moment.</div>`; return; }
       last = v;
       const items = (data.results || []).filter(r => r.poster);
@@ -4873,19 +4797,30 @@ function listAddSheet(listId, onDone) {
         : `<div class="fav-hint">No matches.</div>`;
     }, 260);
   };
+}
+
+// search-and-add sheet for putting titles onto a list (used by owners + collaborators)
+function listAddSheet(listId, onDone) {
+  const s = sheet(`<div class="sh-t">Add titles</div>
+    <div class="fav-search"><input id="lq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
+    <div id="lres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>
+    <button class="btn ghost" data-v="done">Done</button>`, { cls: "favpicker" });
+  const q = $("#lq", s.el), res = $("#lres", s.el);
+  const search = tmdbPicker(q, res);
+  q.oninput = () => search();
   res.addEventListener("click", async e => {
     const opt = e.target.closest(".fav-opt"); if (!opt) return;
     opt.classList.add("busy");
     try {
       await api(`/list/${listId}/item`, { body: { item_type: opt.dataset.t, item_id: +opt.dataset.id } });
       refreshListSet();
-      sparks(opt); toast("Added"); added = true; delete CACHE["/lists"];
+      sparks(opt); toast("Added"); delete CACHE["/lists"];
       opt.querySelector(".fo-add").innerHTML = I.check;
       onDone && onDone();   // live-update the list behind the sheet so items appear immediately
     } catch { opt.classList.remove("busy"); }
   });
   s.el.addEventListener("click", e => {
-    if (e.target.closest('[data-v="done"]')) { s.close(); if (added) onDone && onDone(); }
+    if (e.target.closest('[data-v="done"]')) s.close();
   });
   setTimeout(() => q.focus(), 80);
 }
@@ -4920,7 +4855,6 @@ const LIST_SORTS = [
 const listSortLabel = () => (LIST_SORTS.find(s => s[0] === LISTSORT) || LIST_SORTS[0])[1];
 const listSortFn = () => (LIST_SORTS.find(s => s[0] === LISTSORT) || LIST_SORTS[0])[2];
 
-// per-item progress: amber bar (in progress) · purple (complete + ended) · red (stopped watching)
 function listSortSheet(onPick) {
   const s = sheet(`<div class="sh-t">Sort by</div>
     <div class="sortopts">${LIST_SORTS.map(([k, lab]) =>
@@ -4936,7 +4870,7 @@ routes.list = async (id, quiet) => {
   if (!quiet) view.innerHTML = `<div class="sk line-sk" style="width:200px;height:26px;margin-bottom:16px"></div>${skRows(4)}`;
   const l = await screenData(`/list/${id}`);
   if (!l) return;
-  const owner = l.is_owner, canEdit = l.can_edit ?? owner, vis = l.visibility || "private";
+  const owner = l.is_owner, canEdit = l.can_edit, vis = l.visibility;
   navHere(l.name);
   const crumbHTML = owner || vis === "collab"
     ? crumb("#/lists", "Lists")
@@ -4950,6 +4884,7 @@ routes.list = async (id, quiet) => {
     const isShow = it.type === "show", total = it.total || 0;
     const watched = Math.min(it.watched || 0, total || (it.watched || 0));
     const complete = total > 0 && watched >= total;
+    // amber bar (in progress) · purple (complete + ended) · red (stopped watching)
     const pcls = it.archived ? "stopped" : (complete && it.ended) ? "done" : "";
     let line = "", bar = "";
     const isRead = it.type === "book" || it.type === "manga";
@@ -5071,12 +5006,9 @@ routes.list = async (id, quiet) => {
   wireItems();
 };
 
-/* ---------- profile lists integration ----------
-   Contract for the profile agent: window.renderProfileLists(username, isMe) -> Promise<htmlString>.
-   Renders that user's lists (own → all; others → public only) as a self-contained section
-   the profile page can drop into a #profile-lists slot. Cards are <a href> links, so no
-   handler wiring is needed by the host. Returns "" when there's nothing to show. */
-window.renderProfileLists = async (username, isMe) => {
+/* ---------- lists on a profile ---------- */
+// the section's HTML (own → all lists; others → shared only), or "" when there's nothing to show
+async function renderProfileLists(username, isMe) {
   let data;
   try { data = await api(`/user/${encodeURIComponent(username)}/lists`); }
   catch { return ""; }
@@ -5092,7 +5024,7 @@ window.renderProfileLists = async (username, isMe) => {
     <div class="section"><h2>${label}</h2><div class="rule"></div>
       <span class="cnt">${lists.length}</span></div>
     <div class="list-grid">${lists.map(listCard).join("")}</div></section>`;
-};
+}
 
 /* ---------- movie detail ---------- */
 routes.movie = async id => {
@@ -5321,11 +5253,8 @@ routes.watched = async (username, kind = "shows") => {
   wire();
 };
 
-/* ---------- profile hub ---------- */
 /* ---------- profile hub (identity · favorites · stats · recap · other members) ---------- */
-const STAR_O = `<svg viewBox="0 0 24 24" fill="none"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 4 1.1 5.7L12 16.4l-5.1 2.8 1.1-5.7-4.2-4 5.7-.7z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const PIN_ICON = `<svg viewBox="0 0 24 24" fill="none"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 14v7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
-const backIcon = `<svg viewBox="0 0 24 24" fill="none"><path d="M15 5.5 8 12l7 6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 let FAVSET = null;
 async function ensureFavSet() {
@@ -5421,11 +5350,11 @@ function favPicker(onDone) {
   const s = sheet(`<div class="sh-t">Add a favorite</div>
     ${modes.length > 1 ? `<div class="tabs fav-modes">${modes.map(([m, l]) =>
       `<button data-m="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
-    <div class="fav-search"><span class="fs-ic">${I.eye && ""}</span>
-      <input id="fq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
+    <div class="fav-search"><input id="fq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
     <div id="fres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>`, { cls: "favpicker" });
   const q = $("#fq", s.el), res = $("#fres", s.el);
-  let t = null, last = "", shelfFailed = false;   // last: the term whose results are on screen
+  const search = tmdbPicker(q, res, () => mode === "screen");
+  let shelfFailed = false;
   const shelfHTML = () => {
     if (!shelf) return shelfFailed ? `<div class="fav-hint">Couldn’t load your shelf — tap the tab to try again.</div>` : skRows(3);
     const v = q.value.trim().toLowerCase();
@@ -5444,10 +5373,10 @@ function favPicker(onDone) {
       : `<div class="fav-hint">${v ? "Nothing on your shelf matches." : "Your shelf is empty."}</div>`;
   };
   $$(".fav-modes button", s.el).forEach(b => b.onclick = async () => {
-    mode = b.dataset.m; last = "";
+    mode = b.dataset.m;
     $$(".fav-modes button", s.el).forEach(x => x.classList.toggle("on", x === b));
     q.placeholder = mode === "screen" ? "Search shows & movies…" : `Filter your ${mode === "book" ? "books" : "manga"}…`;
-    if (mode === "screen") { q.oninput(); return; }
+    if (mode === "screen") { search(true); return; }
     shelfFailed = false;
     res.innerHTML = shelfHTML();
     if (!shelf) {
@@ -5459,23 +5388,7 @@ function favPicker(onDone) {
   });
   q.oninput = () => {
     if (mode !== "screen") { res.innerHTML = shelfHTML(); return; }
-    clearTimeout(t); const v = q.value.trim();
-    if (v.length < 2) { last = ""; res.innerHTML = `<div class="fav-hint">${v ? "Keep typing…" : "Type to search TMDB."}</div>`; return; }
-    t = setTimeout(async () => {
-      if (v === last || mode !== "screen") return; last = "";
-      res.innerHTML = skRows(3);
-      const data = await api("/search?q=" + encodeURIComponent(v), { quiet: true }).catch(() => null);
-      if ($("#fq", s.el)?.value.trim() !== v || mode !== "screen") return;
-      if (!data) { last = ""; res.innerHTML = `<div class="fav-hint">Couldn’t search — try again in a moment.</div>`; return; }
-      last = v;
-      const items = (data.results || []).filter(r => r.poster);
-      res.innerHTML = items.length ? items.map(r => `
-        <button class="fav-opt" data-t="${r.type}" data-id="${r.id}">
-          <img loading="lazy" src="${POSTER(r.poster)}" alt="">
-          <span class="fo-mid"><b>${esc(r.title)}</b><span class="fo-sub">${r.type === "show" ? "TV" : "Movie"}${r.year ? " · " + r.year : ""}</span></span>
-          <span class="fo-add">${I.plus}</span></button>`).join("")
-        : `<div class="fav-hint">No matches.</div>`;
-    }, 260);
+    search();
   };
   res.addEventListener("click", async e => {
     const opt = e.target.closest(".fav-opt"); if (!opt) return;
@@ -5489,10 +5402,6 @@ function favPicker(onDone) {
   setTimeout(() => q.focus(), 80);
 }
 
-/* expose for future detail-page use (not wired into detail pages here — integration contract) */
-window.favoriteBtn = (itemType, itemId, isFav) =>
-  `<button class="favbtn ${isFav ? "on" : ""}" data-fav="${itemType}:${itemId}" aria-pressed="${!!isFav}"
-     title="${isFav ? "In favorites" : "Add to favorites"}">${isFav ? I.star : STAR_O}</button>`;
 window.toggleFavorite = async (itemType, itemId) => {
   const key = itemType + ":" + itemId, set = await ensureFavSet(), on = set.has(key);
   try {
@@ -5500,15 +5409,10 @@ window.toggleFavorite = async (itemType, itemId) => {
     else { await api("/favorites", { body: { item_type: itemType, item_id: itemId } }); set.add(key); toast("Added to favorites"); }
   } catch { return; }
   delete CACHE["/profile"];
-  $$(`[data-fav="${key}"]`).forEach(b => {
-    const nowOn = set.has(key);
-    b.classList.toggle("on", nowOn); b.setAttribute("aria-pressed", nowOn);
-    b.innerHTML = nowOn ? I.star : STAR_O;
-  });
   return set.has(key);
 };
 
-// well-integrated favorite chip for show / movie detail pages (id="favchip" in the action row)
+// favorite chip for show / movie detail pages (id="favchip" in the action row)
 async function wireFavChip(type, id) {
   const chip = $("#favchip"); if (!chip) return;
   const key = type + ":" + id;
@@ -5518,7 +5422,7 @@ async function wireFavChip(type, id) {
     const lbl = $("#favchiplbl"); if (lbl) lbl.textContent = on ? "Favorited" : "Favorite";
   };
   paint((await ensureFavSet()).has(key));
-  chip.onclick = async () => { await toggleFavorite(type, id); paint((FAVSET || new Set()).has(key)); };
+  chip.onclick = async () => { const on = await toggleFavorite(type, id); if (on !== undefined) paint(on); };
 }
 
 function recapTeaser(me, p) {
@@ -5542,7 +5446,7 @@ function recapTeaser(me, p) {
       <div class="rt-body">
         <div class="rt-kicker">Year in Review</div>
         <div class="rt-title">${p.recap_year || new Date().getFullYear()} is still being written</div>
-        <div class="rt-sub">Premieres ${p.recap_release ? fmtDate(p.recap_release).replace(/,? \d{4}$/, "") : "in December"} ${I.lock}</div>
+        <div class="rt-sub">Premieres ${p.recap_release ? fmtDay(p.recap_release) : "in December"} ${I.lock}</div>
       </div>
       <div class="rt-go">${I.lock}</div></div>`;
   }
@@ -5579,12 +5483,7 @@ async function loadProfileStats(statsPath, advPath, host) {
    tiles + column chart vocabulary) for any member who keeps a shelf. The API 404s
    for members without one, which simply leaves the slot empty. */
 function profileReadingHTML(d, me, first) {
-  const tile = (hue, v, l, sub) =>
-    `<div class="tile" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
-      <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
-  const months = [];
-  for (let i = 11; i >= 0; i--) { const dt = new Date(); dt.setDate(1); dt.setMonth(dt.getMonth() - i);
-    months.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`); }
+  const months = lastMonths(12);
   const block = (name, s, unit, both) => {
     if (!s) return "";
     const T = s.totals, byM = Object.fromEntries(s.monthly || []);
@@ -5594,14 +5493,14 @@ function profileReadingHTML(d, me, first) {
       return `${both ? `<div class="sub-h">${name}</div>` : ""}<div class="empty prd-empty">No ${unit} logged yet.</div>`;
     return `${both ? `<div class="sub-h">${name}</div>` : ""}
       <div class="tiles prd-tiles">
-        ${tile("amber", s.finished.year, "finished this year", `${s.finished.all} all-time · ${s.reading_now} on the go`)}
-        ${tile("blue", `${yr.toLocaleString()}<small class="unit">${unit}</small>`, "last 12 months",
+        ${tile("", "amber", s.finished.year, "finished this year", `${s.finished.all} all-time · ${s.reading_now} on the go`)}
+        ${tile("", "blue", `${yr.toLocaleString()}<small class="unit">${unit}</small>`, "last 12 months",
           `${T.month.toLocaleString()} in the last 30 days`)}
-        ${tile("green", `${s.streak.current}<small class="unit">${s.streak.current === 1 ? "day" : "days"}</small>`,
+        ${tile("", "green", `${s.streak.current}<small class="unit">${s.streak.current === 1 ? "day" : "days"}</small>`,
           "reading streak", `best ${s.streak.longest}`)}
-        ${s.pace ? tile("violet", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
+        ${s.pace ? tile("", "violet", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
             s.avg_session_min ? `avg session ${s.avg_session_min} min` : "")
-          : tile("violet", `${T.hours_all}<small class="unit">hrs</small>`, "in sessions", `${T.sessions} log entries`)}
+          : tile("", "violet", `${T.hours_all}<small class="unit">hrs</small>`, "in sessions", `${T.sessions} log entries`)}
       </div>
       ${yr ? `<div class="chart"><div class="ch-head"><h3>${unit[0].toUpperCase() + unit.slice(1)} by month</h3>
         <span class="ch-badge">${yr.toLocaleString()} ${unit}</span></div>
@@ -5713,11 +5612,9 @@ routes.profile = async (username) => {
     brqEnabled().then(on => { const l = $("[data-brq-link]", view); if (l) l.hidden = !on; });
     loadProfileStats(statsPath, advPath, view);
     loadProfileReading(p.username, me, p.features, p.display_name.split(" ")[0], view);
-    if (window.renderProfileLists) {
-      window.renderProfileLists(p.username, me)
-        .then(html => { const s = $("#profile-lists"); if (s) s.innerHTML = html; })
-        .catch(() => { /* lists feature unavailable — leave the slot empty */ });
-    }
+    renderProfileLists(p.username, me)
+      .then(html => { const s = $("#profile-lists"); if (s) s.innerHTML = html; })
+      .catch(() => { /* leave the slot empty */ });
   };
 
   if (c.stale) render(c.stale);
@@ -5950,9 +5847,9 @@ async function wirePush() {
 
 function paintAvatars() {
   const ta = $("#tabavatar .ta-ico");
-  if (ta) ta.outerHTML = `<span class="ta-ico">${avatarHTML(ME).replace('class="avatar', 'class="avatar tiny')}</span>`;
+  if (ta) ta.outerHTML = `<span class="ta-ico">${avatarHTML(ME, "tiny")}</span>`;
   const top = $("#topavatar");
-  if (top) top.innerHTML = avatarHTML(ME).replace('class="avatar', 'class="avatar tiny');
+  if (top) top.innerHTML = avatarHTML(ME, "tiny");
 }
 
 /* ---------- discover / search ---------- */
@@ -5974,7 +5871,7 @@ function posterTile(r) {
     <div class="y">${r.year || ""}${r.followed ? " · in library" : r.state ? " · " + r.state : ""}</div>
   </div>`;
 }
-function wireTiles(root, after) {
+function wireTiles(root) {
   ensureListSet().then(() => paintListMarks(root));
   $$(".act button", root).forEach(b => b.onclick = async e => {
     e.preventDefault();
@@ -6031,7 +5928,7 @@ function renderDiscover(d) {
       <div class="drow-h">${esc(sec.title)}</div>
       <div class="rail">${sec.items.map(posterTile).join("")}</div>
     </div>`).join("") || `<div class="empty">Nothing to suggest yet — follow a few shows first.</div>`;
-  wireTiles(box, () => routes.search());
+  wireTiles(box);
 }
 
 function searchPlaceholder() {
@@ -6042,7 +5939,7 @@ function searchPlaceholder() {
 routes.search = () => {
   navHere("Search");
   view.innerHTML = `<h1>Discover</h1>
-    <div class="searchbar"><span class="s-ico"><svg viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.1" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.4 15.4 5.2 5.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/></svg></span>
+    <div class="searchbar"><span class="s-ico"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg></span>
       <input id="q" type="search" enterkeyhint="search" placeholder="${
         searchPlaceholder()}" autocomplete="off"></div>
     <div id="sfilt"></div>
@@ -6103,7 +6000,7 @@ routes.search = () => {
     };
     const wire = el => {
       $$(".rail-more[data-f]", el).forEach(b => b.onclick = () => { SF = b.dataset.f; runSearch(); });
-      wireTiles(el, runSearch);
+      wireTiles(el);
       wireReadTiles(el, (got.books || []).slice(0, cap), (got.manga || []).slice(0, cap));
       wireGameTiles(el, (got.games || []).slice(0, cap));
     };
@@ -6324,8 +6221,7 @@ routes.history = (tab = "tv") => {
   sentinel.observe($("#hmore"));
 };
 
-/* ---------- stats ---------- */
-/* ---------- data viz primitives (axis · grid · area fill · interactive hover) ---------- */
+/* ---------- stats: data viz primitives (axis · grid · area fill · interactive hover) ---------- */
 // Shared floating tooltip. Labels can be untrusted (show titles, genre names from
 // TMDB) so every string goes in via textContent, never innerHTML concatenation.
 let _vtip;
@@ -6413,7 +6309,7 @@ function lineChart(labels, vals, { yearMarks = false, series = "watches", labelF
       : (n <= maxLbl || i % Math.ceil(n / maxLbl) === 0 || i === n - 1);
     return show ? `<text class="axis" x="${X(i).toFixed(1)}" y="${H - 10}" text-anchor="middle">${yearMarks ? String(m).slice(0, 4) : m}</text>` : "";
   }).join("");
-  const e = n - 1, gid = "ag" + (++_chartSeq);
+  const gid = "ag" + (++_chartSeq);
   const peakI = vals.indexOf(max);
   // peak marker (bright dot at the all-time high) — the one point worth calling out
   const peak = `<circle class="pt-peak" cx="${X(peakI).toFixed(1)}" cy="${Y(max).toFixed(1)}" r="3.2"/>`;
@@ -6541,7 +6437,18 @@ function statsSkeleton() {
     <div class="sk" style="height:210px;border-radius:var(--r-s);margin-bottom:16px"></div>`;
 }
 
+const tile = (cls, hue, v, l, sub) =>
+  `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
+    <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const monLabel = ym => { const [y, mo] = ym.split("-"); return MONTHS[+mo - 1] + " " + y; };
+// the last n months as "YYYY-MM", oldest first
+const lastMonths = n => Array.from({ length: n }, (_, i) => {
+  const dt = new Date(); dt.setDate(1); dt.setMonth(dt.getMonth() - (n - 1 - i));
+  return localISO(dt).slice(0, 7);
+});
+const hourLabel = h => h === 0 ? "12a" : h < 12 ? h + "a" : h === 12 ? "12p" : (h - 12) + "p";
 // fixed categorical hue order (identity charts, e.g. genres) — matches CVD-validated slots
 const CAT_HUES = ["var(--c-blue)", "var(--c-aqua)", "var(--c-yellow)", "var(--c-green)",
   "var(--c-violet)", "var(--c-red)", "var(--c-pink)", "var(--c-orange)"];
@@ -6576,24 +6483,19 @@ function heatInner(cells) {
 }
 
 function statsSection(d) {
-  const months = [];
-  for (let i = 23; i >= 0; i--) {
-    const dt = new Date(); dt.setDate(1); dt.setMonth(dt.getMonth() - i);
-    months.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`);   // local, not UTC
-  }
+  const months = lastMonths(24);
   const byM = Object.fromEntries(d.monthly.map(m => [m.ym, m.count]));
   const mVals = months.map(m => byM[m] || 0);
   const m24 = mVals.reduce((a, b) => a + b, 0);
-  const monLabel = ym => { const [y, mo] = ym.split("-"); return MONTHS[+mo - 1] + " " + y; };
   const peakM = Math.max(...mVals) > 0 ? months[mVals.indexOf(Math.max(...mVals))] : null;   // no watches, no "busiest"
 
-  const heatYears = d.heat_years || { all: d.heatmap || [] };
+  const heatYears = d.heat_years;
   const hYears = Object.keys(heatYears).filter(y => y !== "all").sort().reverse();
-  const h0 = heatInner(heatYears.all || d.heatmap || []);
+  const h0 = heatInner(heatYears.all);
 
   const totalMin = d.tv_minutes + d.movie_minutes;
   const comp = d.completion || {};
-  const compN = Object.values(comp).reduce((a, b) => a + b, 0), compTotal = compN || 1;
+  const compN = Object.values(comp).reduce((a, b) => a + b, 0);
   const compSegs = [
     { label: "Finished", v: comp.finished || 0, color: "var(--c-green)" },
     { label: "Up to date", v: comp.up_to_date || 0, color: "var(--c-blue)" },
@@ -6604,10 +6506,6 @@ function statsSection(d) {
   const ratings = Object.entries(d.rating_hist || {});
   const ratedTotal = ratings.reduce((a, [, c]) => a + c, 0);
   const ratedAvg = ratedTotal ? (ratings.reduce((a, [r, c]) => a + r * c, 0) / ratedTotal) : 0;
-
-  const tile = (cls, hue, v, l, sub) =>
-    `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
-      <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
 
   return `<div class="stats-wrap">
     <div class="tiles reveal">
@@ -6720,8 +6618,6 @@ const RY_FIRST = (me, username) => me ? "Your" : esc((username || "").split(" ")
 const ryPlural = (n, one, many) => `${(n || 0).toLocaleString()} ${n === 1 ? one : (many || one + "s")}`;
 const ryHourLabel = h => h == null ? "" : h === 0 ? "midnight" : h === 12 ? "noon" : `${h % 12} ${h < 12 ? "am" : "pm"}`;
 const ryHours = m => Math.round((m || 0) / 60);
-// a day inside the year being reviewed doesn't need the year again
-const ryDay = d => d ? new Date(d.length <= 10 ? d + "T00:00" : d).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
 const RY_GLYPH = { owl: "🦉", lark: "🌅", weekender: "🛋️", cinephile: "🎬", bookworm: "📚", binger: "🍿",
   devotee: "📺", explorer: "🧭", regular: "☕" };
 
@@ -6806,7 +6702,7 @@ function renderRecapLanding(d, me, username, who, yr) {
           : R ? "at the movies, on the couch and between the covers" : "at the movies and on the couch"}.</p>
         ${d.preview ? `<p class="ryl-note">Admin preview — nobody else can see ${d.year} until it premieres.</p>`
           : !d.final && d.has_data ? `<p class="ryl-note">Still counting: everything you watch until New Year's Eve gets added.</p>` : ""}
-        ${d.has_data ? `<button class="btn pri ryl-play" id="rcplay">${I.play || ""}<span>Play ${me ? "your" : "the"} ${d.year}</span></button>`
+        ${d.has_data ? `<button class="btn pri ryl-play" id="rcplay">${I.play}<span>Play ${me ? "your" : "the"} ${d.year}</span></button>`
           : `<p class="empty" style="padding:8px 0 0">Nothing tracked in ${d.year}.</p>`}
         ${yrSwitch(d.years, d.year, me, who)}
       </div>
@@ -6820,7 +6716,7 @@ function renderRecapLanding(d, me, username, who, yr) {
 
 // The slides, in order. Each is [gel, markup]; a quiet year simply gets fewer.
 function recapSlides(d, me, username) {
-  const first = RY_FIRST(me, username), you = me ? "you" : "they";
+  const first = RY_FIRST(me, username);
   const R = d.reading, watched = (d.episodes || 0) + (d.movies || 0) > 0;
   const S = [];
   const mS = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
@@ -6894,7 +6790,7 @@ function recapSlides(d, me, username) {
       <div class="ry-hlabels" aria-hidden="true"><span>midnight</span><span>6am</span><span>noon</span><span>6pm</span></div>
       <ul class="ry-facts">
         ${d.peak_weekday && wk.some(v => v) ? `<li><b>${d.peak_weekday}s</b> were ${me ? "your" : "their"} night</li>` : ""}
-        ${d.streak && d.streak.days >= 3 ? `<li><b>${d.streak.days} days</b> in a row, ${ryDay(d.streak.start)} to ${ryDay(d.streak.end)}</li>` : ""}
+        ${d.streak && d.streak.days >= 3 ? `<li><b>${d.streak.days} days</b> in a row, ${fmtDay(d.streak.start)} to ${fmtDay(d.streak.end)}</li>` : ""}
       </ul></div>`]);
   }
 
@@ -6945,10 +6841,10 @@ function recapSlides(d, me, username) {
 
   // 12 · for the record
   const rec = [];
-  if (d.binge) rec.push(["Biggest binge", `${d.binge.count} episodes`, `${ryDay(d.binge.date)}${d.binge.top ? ", mostly " + esc(d.binge.top) : ""}`]);
-  if (d.first_watch) rec.push(["Opened with", esc(d.first_watch.title), ryDay(d.first_watch.watched_at)]);
+  if (d.binge) rec.push(["Biggest binge", `${d.binge.count} episodes`, `${fmtDay(d.binge.date)}${d.binge.top ? ", mostly " + esc(d.binge.top) : ""}`]);
+  if (d.first_watch) rec.push(["Opened with", esc(d.first_watch.title), fmtDay(d.first_watch.watched_at)]);
   if (d.last_watch && (!d.first_watch || d.last_watch.title !== d.first_watch.title || d.last_watch.watched_at !== d.first_watch.watched_at))
-    rec.push([d.final ? "Closed with" : "Most recently", esc(d.last_watch.title), ryDay(d.last_watch.watched_at)]);
+    rec.push([d.final ? "Closed with" : "Most recently", esc(d.last_watch.title), fmtDay(d.last_watch.watched_at)]);
   if (rec.length) S.push(["blue", `<div class="ry-record">
     <p class="ry-say">For the record</p>
     <dl>${rec.map(([k, v, s]) => `<div><dt>${k}</dt><dd><b>${v}</b><span>${s}</span></dd></div>`).join("")}</dl></div>`]);
@@ -7018,7 +6914,7 @@ async function shareRecap(d, me, username) {
 // count a big number up from zero when its slide arrives
 function ryCountUp(el) {
   const to = +el.dataset.count;
-  if (!to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!to || REDUCED()) return;
   const t0 = performance.now(), dur = Math.min(1400, 500 + to * 4);
   const step = t => {
     const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
@@ -7043,7 +6939,7 @@ function openRecap(d, opts = {}) {
   ov.addEventListener("error", e => { if (e.target.tagName === "IMG") e.target.style.visibility = "hidden"; }, true);
   ov.innerHTML = `
     ${art ? `<div class="ry-backdrop" style="background-image:url('${POSTER(art.poster)}')"></div>` : ""}
-    <button class="ry-side prev" aria-label="Previous">${I.chevL || "‹"}</button>
+    <button class="ry-side prev" aria-label="Previous">${I.chevL}</button>
     <div class="ry-card" tabindex="-1">
       <div class="ry-top">
         <div class="ry-segs">${slides.map((_, i) => `<button class="ry-seg" data-i="${i}" aria-label="Slide ${i + 1}"><i></i></button>`).join("")}</div>
@@ -7373,7 +7269,6 @@ routes.requests = async () => {
 
 /* ---- what's behind a film's or show's request pill: what's on Plex, what's downloading,
    who asked — and a way to withdraw a request ---- */
-const fmtReqDate = s => { try { return new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); } catch { return ""; } };
 function reqFileLine(f, itemType) {
   if (!f) return "";
   const bits = itemType === "movie"
@@ -7395,7 +7290,7 @@ async function reqDetailHTML(itemType, tmdbId) {
   if ((d.requests || []).length) out.push(`<div class="rqd-block req"><div class="rqd-h"><span class="brq-dot"></span><b>Requests</b></div>
     ${d.requests.map(rq => `<div class="rqd-req">
       <div><b>${esc(rq.status)}</b>${rq.is4k ? " · 4K" : ""}${rq.seasons && rq.seasons.length ? ` · season${rq.seasons.length > 1 ? "s" : ""} ${rq.seasons.join(", ")}` : ""}
-        <span>${rq.mine ? "You" : esc(rq.requested_by || "Someone")} asked ${fmtReqDate(rq.created_at)}</span></div>
+        <span>${rq.mine ? "You" : esc(rq.requested_by || "Someone")} asked ${fmtDate(rq.created_at)}</span></div>
       ${rq.can_delete ? `<button class="btn ghost sm rqd-del" data-rqdel="${rq.id}">Delete request</button>` : ""}</div>`).join("")}</div>`);
   return out.join("");
 }
@@ -7431,12 +7326,12 @@ async function brqDetailSheet(rid, after) {
   const sh = sheet(`<div class="sh-t">${esc(r.title)}</div>
     <div class="rqd">
       <div class="rqd-block ${tone}"><div class="rqd-h"><span class="brq-dot"></span><b>${esc(label)}</b>${r.state === "downloading" ? `<em>${Math.round(r.progress || 0)}%</em>` : ""}</div>
-        ${r.message && !["done"].includes(r.state) ? `<div class="rqd-meta">${esc(r.message)}</div>` : ""}</div>
+        ${r.message && r.state !== "done" ? `<div class="rqd-meta">${esc(r.message)}</div>` : ""}</div>
       ${c ? `<div class="rqd-block"><div class="rqd-h"><b>The copy</b></div>
         <div class="rqd-rel">${esc(c.title || "")}</div>
         <div class="rqd-meta">${[c.format && c.format.toUpperCase(), c.size, c.seeders != null ? `${c.seeders} seeder${c.seeders === 1 ? "" : "s"}` : null].filter(Boolean).map(esc).join(" · ")}</div></div>` : ""}
       <div class="rqd-block req"><div class="rqd-req"><div><b>${r.author ? esc(r.author) : "Requested"}</b>
-        <span>${r.mine ? "You" : esc(r.requested_by || "Someone")} asked ${fmtReqDate(r.created_at)}${r.attempts > 1 ? ` · ${r.attempts} copies tried` : ""}</span></div></div></div>
+        <span>${r.mine ? "You" : esc(r.requested_by || "Someone")} asked ${fmtDate(r.created_at)}${r.attempts > 1 ? ` · ${r.attempts} copies tried` : ""}</span></div></div></div>
     </div>
     ${acts.join("")}
     <button class="btn ghost" data-a="close">Close</button>`, { cls: "editor rqdsheet" });
@@ -7667,14 +7562,6 @@ routes.settings = async () => {
     }).catch(() => {});
   }
 
-  const relTime = iso => {
-    if (!iso) return "";
-    const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-    if (m < 2) return "just now";
-    if (m < 60) return `${m} min ago`;
-    if (m < 1440) return `${Math.round(m / 60)} hr ago`;
-    return fmtDate(iso.slice(0, 10));
-  };
   const loadDevices = async () => {
     const box = $("#devlist"); if (!box) return;
     const d = await api("/sessions").catch(() => null);
@@ -7685,7 +7572,7 @@ routes.settings = async () => {
         <span class="dev-ic">${s.current ? I.check : I.lock}</span>
         <div class="dev-mid"><b>${esc(s.device_name)}${s.current ? " · this device" : ""}</b>
           <span class="hint">paired ${fmtDate(s.created_at.slice(0, 10))}${
-            s.last_seen ? ` · last used ${relTime(s.last_seen)}` : ""}</span></div>
+            s.last_seen ? ` · last used ${rsAgo(s.last_seen)}` : ""}</span></div>
         <button class="iconbtn dev-x" data-sid="${s.id}" title="Sign this device out"
           aria-label="Sign out ${esc(s.device_name)}">${I.x}</button>
       </div>`).join("");
@@ -7789,7 +7676,6 @@ routes.settings = async () => {
     const r = await api("/profile/features", { body: { [btn.dataset.feat]: on ? 1 : 0 } }).catch(() => null);
     if (!r) { btn.classList.toggle("on", !on); return; }
     ME.features = r.features;
-    applyFeatureNav();
     if ($("#grblock")) $("#grblock").hidden = !ME.features.books;
     if ($("#goalrow")) $("#goalrow").hidden = !ME.features.books;
     delete CACHE["/reading"]; delete CACHE["/reading/stats"]; delete CACHE["/games"]; delete CACHE["/dashboard"];
@@ -7911,11 +7797,10 @@ function folioPanelHTML(f) {
 }
 /* Sittings Folio sent for a file Marquee can't place yet. They're stored, so nothing
    is lost; Marquee keeps looking on its own, and Match / Ignore settle it by hand. */
-const FO_TIME = iso => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 function foWaitingWhy(w) {
   const when = w.next_attempt_at ? new Date(w.next_attempt_at) : null;
   const next = !when ? "" : when - Date.now() < 864e5 && when.getDate() === new Date().getDate()
-    ? ` Looking again at ${FO_TIME(w.next_attempt_at)}.`
+    ? ` Looking again at ${fmtTime(w.next_attempt_at)}.`
     : ` Looking again ${when.toLocaleDateString(undefined, { weekday: "long" })}.`;
   if (w.reason === "unavailable") return `Hardcover isn’t answering right now.${next}`;
   if (w.reason === "no match") return `Hardcover doesn’t know this file’s book.${next}`;
@@ -7933,7 +7818,7 @@ function foWaitingHTML(list) {
       <div class="fo-wmid">
         <b>${esc(w.title)}</b>
         <span class="fo-wby">${esc((w.authors || []).join(", ") || (w.isbn ? `ISBN ${w.isbn}` : "No author in the file"))}</span>
-        <span class="fo-wmeta">${w.sittings} sitting${w.sittings === 1 ? "" : "s"}${w.minutes ? ` · ${rsDur(w.minutes)}` : ""} · since ${esc(fmtDate(w.first_at.slice(0, 10)).replace(/, \d{4}$/, ""))}</span>
+        <span class="fo-wmeta">${w.sittings} sitting${w.sittings === 1 ? "" : "s"}${w.minutes ? ` · ${rsDur(w.minutes)}` : ""} · since ${esc(fmtDay(w.first_at.slice(0, 10)))}</span>
         <span class="fo-wwhy">${esc(foWaitingWhy(w))}${w.reason ? ` <button class="fo-wagain" data-wi="${i}">Look now</button>` : ""}</span>
       </div>
       <div class="fo-wact">
@@ -8088,15 +7973,9 @@ function celeNext() {
   CELE_BUSY = true;
   celeShow(c, () => setTimeout(celeNext, 220));
 }
-const celeHours = m => m >= 60
-  ? `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}` : `${m || 0}m`;
 const celeSpan = d => d == null ? null
   : d <= 1 ? "in a single day" : d < 31 ? `over ${d} days`
   : d < 400 ? `over ${Math.round(d / 30.4)} months` : `over ${(d / 365).toFixed(1)} years`;
-const celeOrdinal = n => {
-  const s = ["th", "st", "nd", "rd"], v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
-};
 
 // what a celebration card says — TV (season / series) or reading (book, manga series,
 // the yearly goal). Everything remote is escaped here; celeShow only lays it out.
@@ -8129,9 +8008,9 @@ function celeParts(c) {
             c.days != null ? celeSpan(c.days) : ""].filter(Boolean).join(" · "),
       stats: [c.units ? [c.units.toLocaleString(), c.unit] : null,
               !book && c.volumes ? [c.volumes, c.volumes === 1 ? "volume" : "volumes"] : null,
-              c.minutes ? [celeHours(c.minutes), "reading"] : null,     // the span's already in the sub
+              c.minutes ? [hm(c.minutes), "reading"] : null,     // the span's already in the sub
               c.rating ? [`${c.rating}<small>/10</small>`, "your rating"] : null],
-      nth: `your ${celeOrdinal(c.nth_this_year)} ${book ? "book" : "series"} finished in ${c.year}`,
+      nth: `your ${ordinal(c.nth_this_year)} ${book ? "book" : "series"} finished in ${c.year}`,
       href: `#/${c.kind}/${it.id}`, go: book ? "See the book" : "See the series",
     };
   }
@@ -8143,9 +8022,9 @@ function celeParts(c) {
     stamp: [isShow ? "SERIES" : "SEASON", "COMPLETE"],
     title: c.show.title || "",
     sub: `${isShow ? "The complete series" : esc(c.season_name || "")}${c.days != null ? ` · ${celeSpan(c.days)}` : ""}`,
-    stats: [[c.episodes, c.episodes === 1 ? "episode" : "episodes"], [celeHours(c.minutes), "watched"],
+    stats: [[c.episodes, c.episodes === 1 ? "episode" : "episodes"], [hm(c.minutes) || "0m", "watched"],
             isShow ? [c.seasons, c.seasons === 1 ? "season" : "seasons"] : null],
-    nth: `your ${celeOrdinal(c.nth_this_year)} ${isShow ? "series" : "season"} finished in ${c.year}`,
+    nth: `your ${ordinal(c.nth_this_year)} ${isShow ? "series" : "season"} finished in ${c.year}`,
     href: `#/show/${c.show.id}`, go: "See the show",
   };
 }
@@ -8205,10 +8084,7 @@ function celeShow(c, done) {
     done();
   };
   const autoT = setTimeout(close, REDUCED() ? 4200 : 9000);
-  wrap.onclick = e => {
-    if (e.target.closest('[data-a="go"]')) { close(); return; }   // let the link through
-    close();
-  };
+  wrap.onclick = close;   // a tap on the link still navigates
 }
 
 /* Canvas confetti — foil rectangles + discs, gravity, flutter. Two bursts, then it
@@ -8276,8 +8152,7 @@ function celeConfetti(cv, rich) {
 }
 
 /* ---------- boot ---------- */
-// if the running JS is older than the server's build, clear caches and hard-reload once —
-// permanently ends the "stale PWA didn't pick up new code" problem
+// if the running JS is older than the server's build, clear caches and hard-reload once
 async function checkBuild() {
   try {
     const { build } = await (await fetch("/api/build", { cache: "no-store" })).json();
@@ -8313,7 +8188,6 @@ async function boot() {
   }
   topbar.hidden = false; tabbar.hidden = false;
   paintAvatars();
-  applyFeatureNav();
   parseHash();
   refreshBell();
   clearInterval(boot._bell); boot._bell = setInterval(refreshBell, 60000);   // one, however many logins
