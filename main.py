@@ -46,7 +46,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261210b"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261224a"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -757,13 +757,14 @@ def _hc_dedupe(rows, by_position=False):
 
 
 def openlibrary(path, **params):
+    """The JSON answer, {} when Open Library has no such record, None when it is unreachable."""
     def fetch():
         for attempt in range(3):
             try:
                 r = httpx.get(f"https://openlibrary.org{path}", params=params,
                               timeout=20, headers=OL_UA, follow_redirects=True)
                 if r.status_code == 404:
-                    return None
+                    return {}
                 r.raise_for_status()
                 return r.json()
             except httpx.HTTPError:
@@ -4878,7 +4879,10 @@ def _backfill_series():
         with db() as con:
             todo = con.execute("SELECT id, olid, title FROM books WHERE series IS NULL AND olid IS NOT NULL").fetchall()
         for r in todo:
-            sn = _series_name(openlibrary(f"/works/{r['olid']}.json") or {}, r["title"], r["olid"])
+            work = openlibrary(f"/works/{r['olid']}.json")
+            if work is None:
+                return              # an outage isn't "no series": the rest wait for the next sweep
+            sn = _series_name(work, r["title"], r["olid"])
             with db() as con:
                 con.execute("UPDATE books SET series=? WHERE id=?", (sn or "", r["id"]))
             time.sleep(0.2)
@@ -10530,8 +10534,8 @@ def steam_game_id(con, appid, name):
         gid = d[0].get("game")
     if not gid and name:
         n = name.replace('"', "")
-        hits = igdb("games", f'search "{n}"; fields {GM_FIELDS}; where version_parent = null; limit 10;') or []
-        for h in hits:
+        d = igdb("games", f'search "{n}"; fields {GM_FIELDS}; where version_parent = null; limit 10;')
+        for h in d or []:
             if _norm_txt(h.get("name")) == _norm_txt(name):
                 gid = h["id"]; break
     if gid and not con.execute("SELECT 1 FROM games WHERE id=?", (gid,)).fetchone():

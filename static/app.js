@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261210b";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261224a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -4446,7 +4446,10 @@ function renderGame(d) {
 
   const sync = () => gmPatchShelf(it.id, x => { if (x) Object.assign(x, { state: st.state, rating: st.rating, platform: st.platform,
     minutes: st.minutes, completed: st.completed, started_at: st.started_at, finished_at: st.finished_at }); return x; });
-  const post = body => { sync(); return api(`/game/${it.id}/state`, { body }).catch(() => {}); };
+  const post = body => { sync(); return api(`/game/${it.id}/state`, { body }).catch(() => {
+    delete CACHE["/games"];
+    if (location.hash === `#/game/${it.id}`) rerun();
+  }); };
   $("#gmshare").onclick = () => share(it.title, `game/${it.id}`);
   if ($("#gmlog")) $("#gmlog").onclick = () => gmLogSheet(it, rerun);
   if (d.tracked) {

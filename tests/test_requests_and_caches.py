@@ -323,6 +323,21 @@ class Shelf(Database):
     def test_a_hardcover_outage_stops_the_numbering(self):
         self.assertEqual(self.number_series(mock.Mock(side_effect=httpx.ConnectError("down"))), [1, None, None])
 
+    def test_an_open_library_outage_leaves_the_series_unknown(self):
+        self.sql("INSERT INTO books(id, olid, title) VALUES(901, 'OL901W', 'Gone'), (902, 'OL902W', 'Down')")
+        main._series_bg.acquire()
+        with mock.patch.object(main, "openlibrary", side_effect=[{}, None]), \
+                mock.patch.object(main, "_series_name", return_value=None), mock.patch.object(main.time, "sleep"):
+            main._backfill_series()
+        self.assertEqual([r["series"] for r in self.sql("SELECT series FROM books WHERE id IN (901, 902) ORDER BY id")],
+                         ["", None])
+
+    def test_a_steam_miss_is_not_kept_when_igdb_drops_mid_lookup(self):
+        for search, kept in ((None, 0), ([], 1)):
+            with main.db() as con, mock.patch.object(main, "igdb", side_effect=[[], search]):
+                self.assertIsNone(main.steam_game_id(con, 77, "Some Game"))
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM game_external WHERE ext='77'").fetchone()[0], kept)
+
     def test_finished_progress_is_never_the_raw_page_count(self):
         for hc_id, pages, want in ((1, "lots", 0), (2, 320, 320), (3, "320", 320)):
             item = {**main._scrub_book_item({"hc_id": hc_id, "title": f"Book {hc_id}"}), "series_pos": None}
