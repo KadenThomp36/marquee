@@ -38,9 +38,10 @@ class MarqueeUITestCase: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
         dismissSystemPrompts()
         let nice = app.buttons["Nice"]
-        // Re-checked: the celebration can auto-dismiss between existence and tap.
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable {
-            nice.tap()
+        // By coordinate: the celebration may be on its way out by itself, and asking a
+        // leaving button whether it can be tapped fails the test.
+        if nice.waitForExistence(timeout: 4), app.frame.contains(nice.frame) {
+            nice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             sleep(1)
         }
     }

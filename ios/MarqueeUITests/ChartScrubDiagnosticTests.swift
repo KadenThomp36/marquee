@@ -1,7 +1,6 @@
 import XCTest
 
-/// Photographs a chart's readout in both appearances. A tap on the plot puts the
-/// readout up and leaves it there, so an ordinary screenshot at idle catches it.
+/// Photographs a chart's readout mid-press, in both appearances.
 final class ChartScrubDiagnosticTests: MarqueeUITestCase {
 
     override func tearDown() {
@@ -57,13 +56,29 @@ final class ChartScrubDiagnosticTests: MarqueeUITestCase {
         }
         XCTAssertLessThan(chart.frame.maxY, safeBottom, "chart should sit above the tab bar")
 
-        // A tap selects that x-value and the selection persists after the finger
-        // lifts, so the readout can be photographed at idle — no racing frames.
-        let unselected = chart.screenshot().pngRepresentation
-        chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
-        attach(name: "\(prefix)-selected")
+        // The readout only exists while a finger is on the plot, and `app.screenshot()`
+        // waits for idle, so the frame is grabbed from another thread mid-press.
+        let frame = chart.frame
+        let atRest = XCUIScreen.main.screenshot()
+        var held: XCUIScreenshot?
+        let captured = expectation(description: "readout captured")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) {
+            held = XCUIScreen.main.screenshot()
+            captured.fulfill()
+        }
+        chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 3)
+        wait(for: [captured], timeout: 10)
+
+        let shot = try XCTUnwrap(held)
+        attach(shot.image, name: "\(prefix)-selected")
         // Compared as pixels: Charts doesn't promise an annotation its own element.
-        XCTAssertNotEqual(chart.screenshot().pngRepresentation, unselected,
-                          "Tapping the chart should select a month and put its readout up")
+        XCTAssertNotEqual(pixels(of: shot, in: frame), pixels(of: atRest, in: frame),
+                          "Holding the chart should select a month and put its readout up")
+    }
+
+    private func pixels(of shot: XCUIScreenshot, in frame: CGRect) -> Data? {
+        let scale = shot.image.scale
+        let area = frame.applying(CGAffineTransform(scaleX: scale, y: scale))
+        return shot.image.cgImage?.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
     }
 }
