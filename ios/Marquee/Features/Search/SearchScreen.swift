@@ -18,7 +18,10 @@ struct SearchScreen: View {
     @State private var bookResults: [BookSearchResult] = []
     @State private var mangaResults: [MangaSearchResult] = []
     @State private var gameResults: [TrackedGame] = []
-    @State private var gameError: String?
+    /// Why a kind's search failed, so it isn't mistaken for "no matches".
+    @State private var failures: [Scope: String] = [:]
+    /// Why the last quick-add didn't go through.
+    @State private var addFailure: String?
     @State private var scope: Scope = .all
     /// The order of the kinds under "All": best-ranked first, decided when results paint.
     @State private var order: [Scope] = [.screen, .books, .games, .manga]
@@ -77,6 +80,7 @@ struct SearchScreen: View {
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: Text(searchPrompt))
+        .failureBanner($addFailure)
         .onChange(of: features) { _, _ in
             if !scopes.contains(scope) { scope = .all }
             scheduleSearch(query)
@@ -113,6 +117,11 @@ struct SearchScreen: View {
             && (!showsGames || gameResults.isEmpty)
     }
 
+    /// The kinds in view whose search didn't get an answer.
+    private var failedKinds: [Scope] {
+        Self.defaultOrder.filter { failures[$0] != nil && (scope == .all || scope == $0) }
+    }
+
     @ViewBuilder
     private var resultsGrid: some View {
         if !scopes.isEmpty {
@@ -123,12 +132,7 @@ struct SearchScreen: View {
             }
         }
 
-        if showsGames, let gameError {
-            Text(gameError).font(.mqSub).foregroundStyle(Color.mqInkSoft)
-                .padding(.horizontal, MQ.gutter)
-            Button("Retry game search") { scheduleSearch(query) }.padding(.horizontal, MQ.gutter)
-        }
-
+        let failed = failedKinds
         if searching, nothingFound {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(0..<9, id: \.self) { _ in
@@ -137,8 +141,23 @@ struct SearchScreen: View {
             }
             .padding(.horizontal, MQ.gutter)
         } else if nothingFound {
-            if !showsGames || gameError == nil { EmptyLine("No matches for “\(query)”.") }
+            if let first = failed.first, let why = failures[first] {
+                LoadFailure(message: why) { scheduleSearch(query) }
+            } else {
+                EmptyLine("No matches for “\(query)”.")
+            }
         } else {
+            if !failed.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(failed) { kind in
+                        Text("\(kind.rawValue): \(failures[kind] ?? "")")
+                            .font(.mqSub)
+                            .foregroundStyle(Color.mqInkSoft)
+                    }
+                    Button("Try again") { scheduleSearch(query) }
+                }
+                .padding(.horizontal, MQ.gutter)
+            }
             // In "All", the kind the server ranked best leads (a book title opens on Books);
             // a single scope shows just its own section.
             ForEach(scope == .all ? order : Self.defaultOrder) { kind in
@@ -163,7 +182,7 @@ struct SearchScreen: View {
                             .padding(.horizontal, MQ.gutter)
                     }
                     LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(results) { result in
+                        ForEach(results, id: \.uniqueKey) { result in
                             QuickAddTile(result: result) { await add(result, state: $0) }
                         }
                     }
@@ -238,6 +257,9 @@ struct SearchScreen: View {
     @ViewBuilder
     private var discoverRails: some View {
         if let sections = discover.value?.sections {
+            if sections.isEmpty {
+                EmptyLine("Nothing to suggest yet — follow a few shows first.")
+            }
             ForEach(sections) { section in
                 VStack(alignment: .leading, spacing: 12) {
                     PlainRailHeader(title: section.title)
@@ -249,7 +271,9 @@ struct SearchScreen: View {
                     }
                 }
             }
-        } else if discover.isEmpty {
+        } else if let error = discover.error {
+            LoadFailure(message: error) { await loadDiscover() }
+        } else {
             VStack(alignment: .leading, spacing: 20) {
                 ForEach(0..<3, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 10) {
@@ -264,8 +288,6 @@ struct SearchScreen: View {
                 }
             }
             .padding(.horizontal, MQ.gutter)
-        } else {
-            EmptyLine("Nothing to suggest yet — follow a few shows first.")
         }
     }
 
@@ -276,7 +298,8 @@ struct SearchScreen: View {
         case screen([SearchResult])
         case books([BookSearchResult])
         case manga([MangaSearchResult])
-        case games([TrackedGame], String?)
+        case games([TrackedGame])
+        case failed(Scope, String)
         case grace
 
         /// Worth remembering for this query: a real answer, not a failure or nothing.
@@ -285,8 +308,8 @@ struct SearchScreen: View {
             case .screen(let r): !r.isEmpty
             case .books(let r): !r.isEmpty
             case .manga(let r): !r.isEmpty
-            case .games(let r, let error): error == nil && !r.isEmpty
-            case .grace: false
+            case .games(let r): !r.isEmpty
+            case .failed, .grace: false
             }
         }
     }
@@ -306,7 +329,7 @@ struct SearchScreen: View {
             bookResults = []
             mangaResults = []
             gameResults = []
-            gameError = nil
+            failures = [:]
             searching = false
             stale = false
             return
@@ -377,7 +400,7 @@ struct SearchScreen: View {
         bookResults = []
         mangaResults = []
         gameResults = []
-        gameError = nil
+        failures = [:]
         for arrival in got.values { apply(arrival) }
         let arrived = Self.defaultOrder.filter { kinds.contains($0) && got[$0] != nil }
         let ranked = arrived.enumerated().sorted { a, b in
@@ -393,7 +416,8 @@ struct SearchScreen: View {
         case .screen(let r): results = r
         case .books(let r): bookResults = r
         case .manga(let r): mangaResults = r
-        case .games(let r, let error): gameResults = r; gameError = error
+        case .games(let r): gameResults = r
+        case .failed(let kind, let why): failures[kind] = why
         case .grace: break
         }
     }
@@ -411,58 +435,55 @@ struct SearchScreen: View {
 
     private nonisolated static func fetch(_ kind: Scope, _ client: MarqueeClient,
                                           _ query: String) async -> Arrival {
-        switch kind {
-        case .screen: return .screen(await fetchScreen(client, query))
-        case .books: return .books(await fetchBooks(client, query, enabled: true))
-        case .manga: return .manga(await fetchManga(client, query, enabled: true))
-        case .games:
-            let found = await fetchGames(client, query, enabled: true)
-            return .games(found.items, found.error)
-        case .all: return .grace
-        }
-    }
-
-    private nonisolated static func fetchGames(_ client: MarqueeClient, _ query: String,
-                                               enabled: Bool) async -> (items: [TrackedGame], error: String?) {
-        guard enabled else { return ([], nil) }
         do {
-            let response: GameSearchResponse = try await client.get("games/search", query: ["q": query])
-            return (response.results, nil)
-        } catch { return ([], error.localizedDescription) }
-    }
-
-    private nonisolated static func fetchScreen(_ client: MarqueeClient,
-                                                _ query: String) async -> [SearchResult] {
-        (try? await client.get("search", query: ["q": query], as: SearchResponse.self))?.results ?? []
-    }
-
-    private nonisolated static func fetchBooks(_ client: MarqueeClient, _ query: String,
-                                               enabled: Bool) async -> [BookSearchResult] {
-        guard enabled else { return [] }
-        return (try? await client.get("books/search", query: ["q": query],
-                                      as: BookSearchResponse.self))?.results ?? []
-    }
-
-    private nonisolated static func fetchManga(_ client: MarqueeClient, _ query: String,
-                                               enabled: Bool) async -> [MangaSearchResult] {
-        guard enabled else { return [] }
-        return (try? await client.get("manga/search", query: ["q": query],
-                                      as: MangaSearchResponse.self))?.results ?? []
+            switch kind {
+            case .screen:
+                let response: SearchResponse = try await client.get("search", query: ["q": query])
+                return .screen(response.results)
+            case .books:
+                let response: BookSearchResponse = try await client.get("books/search", query: ["q": query])
+                if response.unavailable == true {
+                    return .failed(kind, "Hardcover didn\u{2019}t answer. Try again in a moment.")
+                }
+                return .books(response.results)
+            case .manga:
+                let response: MangaSearchResponse = try await client.get("manga/search", query: ["q": query])
+                return .manga(response.results)
+            case .games:
+                let response: GameSearchResponse = try await client.get("games/search", query: ["q": query])
+                return .games(response.results)
+            case .all: return .grace
+            }
+        } catch { return .failed(kind, error.localizedDescription) }
     }
 
     /// Straight onto the Want to read shelf — or Reading, from the tile's second button.
-    private func addBook(_ result: BookSearchResult, state: ReadingState) async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("books/add",
-                                   body: AddBookRequest(from: result, state: state),
-                                   as: AddedResponse.self)
+    private func addBook(_ result: BookSearchResult, state: ReadingState) async -> Bool {
+        guard let client = session.client else { return false }
+        addFailure = nil
+        do {
+            try await client.post("books/add",
+                                  body: AddBookRequest(from: result, state: state),
+                                  as: AddedResponse.self)
+            return true
+        } catch {
+            addFailure = error.localizedDescription
+            return false
+        }
     }
 
-    private func addManga(_ result: MangaSearchResult, state: ReadingState) async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("manga/add",
-                                   body: AddMangaRequest(id: result.id, state: state),
-                                   as: AddedResponse.self)
+    private func addManga(_ result: MangaSearchResult, state: ReadingState) async -> Bool {
+        guard let client = session.client else { return false }
+        addFailure = nil
+        do {
+            try await client.post("manga/add",
+                                  body: AddMangaRequest(id: result.id, state: state),
+                                  as: AddedResponse.self)
+            return true
+        } catch {
+            addFailure = error.localizedDescription
+            return false
+        }
     }
 
     private func loadDiscover() async {
@@ -475,10 +496,16 @@ struct SearchScreen: View {
     /// Follow a show, or shelve a film, straight from the tile.
     private func add(_ result: SearchResult, state: String) async {
         guard let client = session.client else { return }
-        _ = try? await client.post("add",
-                                   body: AddRequest(type: result.type, id: result.id,
-                                                    state: result.isShow ? nil : state),
-                                   as: Empty.self)
+        addFailure = nil
+        do {
+            try await client.post("add",
+                                  body: AddRequest(type: result.type, id: result.id,
+                                                   state: result.isShow ? nil : state),
+                                  as: Empty.self)
+        } catch {
+            addFailure = error.localizedDescription
+            return
+        }
         // Reflect it on the tile immediately.
         if let index = results.firstIndex(where: { $0.id == result.id && $0.type == result.type }) {
             if result.isShow { results[index].followed = true } else { results[index].state = state }

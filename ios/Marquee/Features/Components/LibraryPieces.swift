@@ -98,6 +98,51 @@ extension View {
     }
 }
 
+// MARK: - Failure
+
+/// Why a change didn't go through, in the same place the undo banner rises. Tapping it
+/// puts it away; otherwise it leaves after a few seconds.
+struct FailureHost: ViewModifier {
+    @Binding var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let current = message {
+                    Button { message = nil } label: {
+                        Label(current, systemImage: "exclamationmark.triangle")
+                            .font(MarqueeFont.body(14, .semibold, relativeTo: .subheadline))
+                            .foregroundStyle(Color.mqVelvet)
+                            .multilineTextAlignment(.leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect(cornerRadius: 18))
+                            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, MQ.gutter)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityHint("Dismisses this message")
+                    .task(id: current) {
+                        try? await Task.sleep(for: .seconds(6))
+                        guard !Task.isCancelled else { return }
+                        message = nil
+                    }
+                }
+            }
+            .animation(.spring(response: 0.4, dampingFraction: 0.82), value: message)
+            .sensoryFeedback(.error, trigger: message) { _, new in new != nil }
+    }
+}
+
+extension View {
+    func failureBanner(_ message: Binding<String?>) -> some View {
+        modifier(FailureHost(message: message))
+    }
+}
+
 // MARK: - Formatting
 
 enum LibraryFormat {

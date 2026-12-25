@@ -25,7 +25,11 @@ enum BackgroundRefresh {
         // iOS treats this as "not before", not "at". Asking sooner gives it more
         // chances to say yes; it will still throttle to whatever it thinks is fair.
         request.earliestBeginDate = Date(timeIntervalSinceNow: 3600)
-        try? BGTaskScheduler.shared.submit(request)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            logger.error("background refresh not scheduled: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private static func handle(_ task: BGAppRefreshTask, id: String) {
@@ -42,27 +46,47 @@ enum BackgroundRefresh {
         }
     }
 
+    /// What has already been raised. An item stays unread until the inbox is opened, so
+    /// without this it would sound again at every slot. Kept with the cached payloads,
+    /// which unpairing wipes.
+    private struct Announced: Codable {
+        static let cacheKey = "announced"
+        var notifications: Set<Int> = []
+        var celebrations: Set<Int> = []
+    }
+
     /// Ask for what's new, and say it out loud only if the user asked to be told.
     private static func run() async {
         guard let server = Vault.load() else { return }
         let client = MarqueeClient(server: server)
 
-        if let celebrations: CelebrationsResponse = try? await client.get("celebrations"),
-           let first = celebrations.celebrations.first {
-            await notify(title: first.isSeries
-                            ? "You finished \(first.show.displayTitle)"
-                            : "\(first.show.displayTitle) — season complete",
-                         body: "\(first.episodes) episodes · \(MQTime.clock(minutes: first.minutes))",
-                         link: "show/\(first.show.id)",
-                         id: "celebration-\(first.id)")
+        var announced = OfflineStore.shared.cached(Announced.self, for: Announced.cacheKey) ?? Announced()
+
+        if let response: CelebrationsResponse = try? await client.get("celebrations") {
+            announced.celebrations.formIntersection(response.celebrations.map(\.id))
+            if let next = response.celebrations.first(where: { !announced.celebrations.contains($0.id) }),
+               await notify(title: next.isSeries
+                                ? "You finished \(next.show.displayTitle)"
+                                : "\(next.show.displayTitle) — season complete",
+                            body: "\(next.episodes) episodes · \(MQTime.clock(minutes: next.minutes))",
+                            link: "show/\(next.show.id)",
+                            id: "celebration-\(next.id)") {
+                announced.celebrations.insert(next.id)
+            }
         }
 
         if let inbox: NotificationsResponse = try? await client.get("notifications") {
-            for item in inbox.items.prefix(5) where !item.read {
-                await notify(title: item.title, body: item.body ?? "",
-                             link: item.link ?? "", id: "notification-\(item.id)")
+            announced.notifications.formIntersection(inbox.items.map(\.id))
+            for item in inbox.items.prefix(5)
+            where !item.read && !announced.notifications.contains(item.id) {
+                if await notify(title: item.title, body: item.body ?? "",
+                                link: item.link ?? "", id: "notification-\(item.id)") {
+                    announced.notifications.insert(item.id)
+                }
             }
         }
+
+        OfflineStore.shared.cache(announced, for: Announced.cacheKey)
 
         // Keep the widgets honest while the app is asleep.
         if let dashboard: Dashboard = try? await client.get("dashboard") {
@@ -85,17 +109,23 @@ enum BackgroundRefresh {
         logger.info("background refresh finished")
     }
 
-    private static func notify(title: String, body: String, link: String, id: String) async {
+    /// Whether the system took it.
+    private static func notify(title: String, body: String, link: String, id: String) async -> Bool {
         let centre = UNUserNotificationCenter.current()
         let settings = await centre.notificationSettings()
-        guard settings.authorizationStatus == .authorized else { return }
+        guard settings.authorizationStatus == .authorized else { return false }
 
         let content = UNMutableNotificationContent()
         content.title = title
         if !body.isEmpty { content.body = body }
         content.userInfo = ["link": link]
         content.sound = .default
-        try? await centre.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        do {
+            try await centre.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Asked for once, the first time someone turns a notification preference on.

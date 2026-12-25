@@ -239,9 +239,10 @@ struct CelebrationView: View {
     /// Words, each carrying the index of its first letter, so the rise still runs
     /// across the whole title even though wrapping happens between words.
     private struct TitleWord: Identifiable {
-        let id = UUID()
         let text: String
         let start: Int
+        /// Stable across body passes, or the letters are replaced instead of animated.
+        var id: Int { start }
     }
 
     private var titleWords: [TitleWord] {

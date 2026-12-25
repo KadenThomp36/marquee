@@ -73,14 +73,14 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
+        // Lenient from here on: a shape change in one of these should cost that one
+        // detail, not the whole page.
         cover = try? c.decodeIfPresent(String.self, forKey: .cover)
         year = try? c.decodeIfPresent(FlexInt.self, forKey: .year)
         minutes = try? c.decodeIfPresent(Int.self, forKey: .minutes)
         state = try? c.decodeIfPresent(String.self, forKey: .state)
         platform = try? c.decodeIfPresent(String.self, forKey: .platform)
         summary = try? c.decodeIfPresent(String.self, forKey: .summary)
-        // Lenient from here on: these are presentation extras, and a shape change in
-        // one of them should cost that one flourish, not the whole page.
         backdrop = try? c.decodeIfPresent(String.self, forKey: .backdrop)
         genres = try? c.decodeIfPresent(String.self, forKey: .genres)
         developer = try? c.decodeIfPresent(String.self, forKey: .developer)
@@ -410,9 +410,8 @@ func leagueTime(_ minutes: Int) -> String {
 func gameHours(_ minutes: Int) -> String {
     if minutes < 60 { return "\(minutes) min" }
     if minutes < 600 {
-        let hours = Double(minutes) / 60
-        return hours.truncatingRemainder(dividingBy: 1) < 0.05 || hours >= 10
-            ? "\(Int(hours.rounded())) h" : String(format: "%.1f h", hours)
+        let hours = (Double(minutes) / 6).rounded() / 10
+        return hours == hours.rounded() ? "\(Int(hours)) h" : String(format: "%.1f h", hours)
     }
     return "\(Int((Double(minutes) / 60).rounded()).formatted()) h"
 }

@@ -97,13 +97,24 @@ struct EditProfileSheet: View {
     }
 
     private func upload(_ item: PhotosPickerItem) async {
-        guard let client = session.client,
-              let data = try? await item.loadTransferable(type: Data.self) else { return }
-        // Send a reasonably-sized JPEG rather than a 12-megapixel original.
-        let jpeg = UIImage(data: data)?.mqSquareJPEG(side: 480) ?? data
-        _ = try? await client.upload("profile/avatar", fileData: jpeg,
-                                     filename: "avatar.jpg", mimeType: "image/jpeg",
-                                     as: AvatarResponse.self)
+        // Picking the same photo again is how you retry, and only a change is noticed.
+        photo = nil
+        guard let client = session.client else { return }
+        error = nil
+        do {
+            // Send a reasonably-sized JPEG rather than a 12-megapixel original.
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let jpeg = UIImage(data: data)?.mqSquareJPEG(side: 480) else {
+                error = "That photo couldn't be read. Try another one."
+                return
+            }
+            try await client.upload("profile/avatar", fileData: jpeg,
+                                    filename: "avatar.jpg", mimeType: "image/jpeg",
+                                    as: AvatarResponse.self)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
         await session.refreshMe()
         await onSaved()
     }
@@ -117,6 +128,7 @@ struct BannerPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var options: [BannerOption] = []
     @State private var photo: PhotosPickerItem?
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -129,14 +141,18 @@ struct BannerPickerSheet: View {
                                     .font(.mqSub)
                             }
                             .buttonStyle(.mqChip)
-                            Button("Remove banner") { Task { await clear() } }
-                                .buttonStyle(.mqChip(on: false, destructive: true))
+                            Button("Remove banner") {
+                                Task { await setBanner(SetBannerRequest(clear: true)) }
+                            }
+                            .buttonStyle(.mqChip(on: false, destructive: true))
                         }
 
                         Text("From shows you watch").mqEyebrowStyle()
 
                         ForEach(options) { option in
-                            Button { Task { await pick(option) } } label: {
+                            Button {
+                                Task { await setBanner(SetBannerRequest(url: option.backdrop)) }
+                            } label: {
                                 ZStack(alignment: .bottomLeading) {
                                     FilledArt(url: option.backdrop, height: 116)
                                     LinearGradient(colors: [.clear, Color.mqScrim.opacity(0.9)],
@@ -163,6 +179,7 @@ struct BannerPickerSheet: View {
                     .padding(MQ.gutter)
                 }
             }
+            .failureBanner($failure)
             .navigationTitle("Profile banner")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -181,29 +198,39 @@ struct BannerPickerSheet: View {
         }
     }
 
-    private func pick(_ option: BannerOption) async {
+    private func setBanner(_ request: SetBannerRequest) async {
         guard let client = session.client else { return }
-        _ = try? await client.post("profile/banner",
-                                   body: SetBannerRequest(url: option.backdrop),
-                                   as: BannerResponse.self)
-        await onSet()
-        dismiss()
-    }
-
-    private func clear() async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("profile/banner", body: SetBannerRequest(clear: true),
-                                   as: BannerResponse.self)
+        failure = nil
+        do {
+            try await client.post("profile/banner", body: request, as: BannerResponse.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onSet()
         dismiss()
     }
 
     private func upload(_ item: PhotosPickerItem) async {
-        guard let client = session.client,
-              let data = try? await item.loadTransferable(type: Data.self) else { return }
-        _ = try? await client.upload("profile/banner/upload", fileData: data,
-                                     filename: "banner.jpg", mimeType: "image/jpeg",
-                                     as: BannerResponse.self)
+        // Picking the same photo again is how you retry, and only a change is noticed.
+        photo = nil
+        guard let client = session.client else { return }
+        failure = nil
+        do {
+            // The server takes 6MB and keeps the bytes as they are, so send a JPEG that fits.
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let jpeg = UIImage(data: data)?.mqDownscaled(maxDimension: 2400)?
+                    .jpegData(compressionQuality: 0.85) else {
+                failure = "That photo couldn't be read. Try another one."
+                return
+            }
+            try await client.upload("profile/banner/upload", fileData: jpeg,
+                                    filename: "banner.jpg", mimeType: "image/jpeg",
+                                    as: BannerResponse.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onSet()
         dismiss()
     }
@@ -219,13 +246,16 @@ struct FavoritePickerSheet: View {
     @State private var query = ""
     @State private var results: [SearchResult] = []
     @State private var searchTask: Task<Void, Never>?
+    @State private var searchError: String?
+    /// Why the title tapped couldn't be added.
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             MarqueeScreen {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(results) { result in
+                        ForEach(results, id: \.uniqueKey) { result in
                             Button { Task { await add(result) } } label: {
                                 HStack(spacing: 11) {
                                     PosterArt(url: result.poster, radius: 6).frame(width: 40)
@@ -249,7 +279,9 @@ struct FavoritePickerSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        if results.isEmpty {
+                        if let searchError {
+                            LoadFailure(message: searchError) { schedule(query) }
+                        } else if results.isEmpty {
                             Text(query.count < 2 ? "Search for something you love."
                                                  : "No matches.")
                                 .font(.mqSub)
@@ -260,6 +292,7 @@ struct FavoritePickerSheet: View {
                     .padding(MQ.gutter)
                 }
             }
+            .failureBanner($failure)
             .navigationTitle("Add a favorite")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Shows & films")
@@ -274,20 +307,34 @@ struct FavoritePickerSheet: View {
     private func schedule(_ text: String) {
         searchTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else { results = []; return }
+        guard trimmed.count >= 2 else { results = []; searchError = nil; return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let client = session.client else { return }
-            let response: SearchResponse? = try? await client.get("search", query: ["q": trimmed])
-            if !Task.isCancelled { results = response?.results ?? [] }
+            do {
+                let response: SearchResponse = try await client.get("search", query: ["q": trimmed])
+                guard !Task.isCancelled else { return }
+                results = response.results
+                searchError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                results = []
+                searchError = error.localizedDescription
+            }
         }
     }
 
     private func add(_ result: SearchResult) async {
         guard let client = session.client else { return }
-        _ = try? await client.post("favorites",
-                                   body: FavoriteRequest(itemType: result.type, itemID: result.id),
-                                   as: FavoritesResponse.self)
+        failure = nil
+        do {
+            try await client.post("favorites",
+                                  body: FavoriteRequest(itemType: result.type, itemID: result.id),
+                                  as: FavoritesResponse.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onAdded()
         dismiss()
     }
@@ -296,14 +343,14 @@ struct FavoritePickerSheet: View {
 extension UIImage {
     /// Centre-crop to a square and compress — avatars are shown at 96pt at most.
     func mqSquareJPEG(side: CGFloat, quality: CGFloat = 0.85) -> Data? {
-        let shortest = min(size.width, size.height)
-        let crop = CGRect(x: (size.width - shortest) / 2, y: (size.height - shortest) / 2,
-                          width: shortest, height: shortest)
-        guard let cropped = cgImage?.cropping(to: crop) else { return jpegData(compressionQuality: quality) }
-        let square = UIImage(cgImage: cropped, scale: scale, orientation: imageOrientation)
+        // Drawn rather than cropped from `cgImage`, which ignores orientation: a portrait
+        // photo is stored on its side.
+        let fill = side / min(size.width, size.height)
+        let width = size.width * fill, height = size.height * fill
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
         let resized = renderer.image { _ in
-            square.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+            draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2,
+                            width: width, height: height))
         }
         return resized.jpegData(compressionQuality: quality)
     }

@@ -118,19 +118,34 @@ public struct MovieStateRequest: Codable, Sendable, Equatable {
     /// Only sent by an undo, to put a removed film back exactly as it was.
     public var watchedAt: String?
     public var addedAt: String?
+    /// Send `"rating": null`. An omitted nil means "leave the score alone".
+    public var clearsRating = false
 
     public init(state: String, rating: Int? = nil,
-                watchedAt: String? = nil, addedAt: String? = nil) {
+                watchedAt: String? = nil, addedAt: String? = nil, clearsRating: Bool = false) {
         self.state = state
         self.rating = rating
         self.watchedAt = watchedAt
         self.addedAt = addedAt
+        self.clearsRating = clearsRating
     }
 
     enum CodingKeys: String, CodingKey {
         case state, rating
         case watchedAt = "watched_at"
         case addedAt = "added_at"
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(state, forKey: .state)
+        if clearsRating {
+            try container.encodeNil(forKey: .rating)
+        } else {
+            try container.encodeIfPresent(rating, forKey: .rating)
+        }
+        try container.encodeIfPresent(watchedAt, forKey: .watchedAt)
+        try container.encodeIfPresent(addedAt, forKey: .addedAt)
     }
 }
 

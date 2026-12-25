@@ -8,7 +8,7 @@ struct NextTab: View {
             WatchNextScreen()
                 .marqueeDestinations()
         }
-        .routed(into: $path)
+        .routed(into: $path, tab: .next)
     }
 }
 
@@ -26,6 +26,7 @@ struct WatchNextScreen: View {
     /// The ticket currently in the air, flown here rather than inside a rail so that
     /// nothing between it and the window can clip it.
     @State private var flight: PunchFlight?
+    @State private var flightTask: Task<Void, Never>?
     @State private var beat: PunchBeat = .biting
     @State private var holeRadius: CGFloat = 0
     @State private var bit = false
@@ -198,7 +199,7 @@ struct WatchNextScreen: View {
             VStack(alignment: .leading, spacing: 12) {
                 PlainRailHeader(title: "Fresh reviews")
                 VStack(spacing: 10) {
-                    ForEach(dashboard.reviews.prefix(4)) { review in
+                    ForEach(dashboard.reviews.prefix(4), id: \.uniqueID) { review in
                         ReviewTeaserRow(review: review)
                     }
                 }
@@ -387,7 +388,8 @@ struct WatchNextScreen: View {
                                  code: episode.code,
                                  art: show.poster))
 
-        // Optimistic: the card advances now, the server catches up.
+        // The history strip is optimistic. The card itself waits for the server, which
+        // is the one that knows the next episode.
         let stamp = MQTime.stamp()
         data.mutate { dashboard in
             dashboard.recent.insert(
@@ -427,33 +429,39 @@ struct WatchNextScreen: View {
 
     /// Punch, hold, lift, and away — run here so the ticket can leave the rail it
     /// came from. Inside the rail it was sliced off at the bounds the moment it grew.
+    /// A second card punched mid-flight takes the air over from the first.
     private func fly(_ new: PunchFlight) {
+        flightTask?.cancel()
         holeRadius = 0
         beat = .biting
         flight = new
         bit.toggle()
 
-        Task {
+        flightTask = Task {
             // 1. The die comes down and bites through. Stiff and fast — a punch is
             //    not a gentle thing — with the card compressing under it.
             withAnimation(.spring(response: 0.16, dampingFraction: 0.62)) {
                 holeRadius = 10
             }
             try? await Task.sleep(for: PunchTiming.bite)
+            guard !Task.isCancelled else { return }
 
             // 2. Through. The chad drops, the card springs back, and it *sits there*
             //    punched. This pause is the whole animation: without it there is no
             //    moment where you see what happened, only something leaving.
             withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { beat = .punched }
             try? await Task.sleep(for: PunchTiming.hold)
+            guard !Task.isCancelled else { return }
 
             // 3. Lifted off the spike — rises, tips, shadow lengthens underneath.
             withAnimation(.easeOut(duration: 0.22)) { beat = .lifted }
             try? await Task.sleep(for: PunchTiming.lift)
+            guard !Task.isCancelled else { return }
 
             // 4. And away, into the history end of the rail.
             withAnimation(.easeIn(duration: 0.46)) { beat = .gone }
             try? await Task.sleep(for: PunchTiming.away)
+            guard !Task.isCancelled else { return }
 
             flight = nil
             holeRadius = 0

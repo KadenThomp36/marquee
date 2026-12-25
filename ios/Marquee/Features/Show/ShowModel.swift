@@ -16,6 +16,8 @@ final class ShowModel {
     private(set) var providers: WatchProviders?
     private(set) var requestStatus: RequestStatus?
     private(set) var error: String?
+    /// Why the last change didn't go through. `error` is only for a page that never loaded.
+    var failure: String?
     private(set) var isStale = false
     private(set) var cachedAt: Date?
 
@@ -231,13 +233,20 @@ final class ShowModel {
 
     /// Change a watch's date without toggling it.
     func setWatchDate(_ date: String, season: Int, number: Int, session: Session) async {
-        mutateEpisode(season: season, number: number) { $0.watchedAt = date }
         guard let client = session.client else { return }
-        _ = try? await client.post("show/\(showID)/watch",
-                                   body: MarkEpisodeRequest(season: season, number: number,
-                                                            setDate: date),
-                                   as: MarkResponse.self)
-        OfflineStore.shared.cache(detail, for: cacheKey)
+        let previous = episode(season: season, number: number)?.watchedAt
+        mutateEpisode(season: season, number: number) { $0.watchedAt = date }
+        failure = nil
+        do {
+            try await client.post("show/\(showID)/watch",
+                                  body: MarkEpisodeRequest(season: season, number: number,
+                                                           setDate: date),
+                                  as: MarkResponse.self)
+            OfflineStore.shared.cache(detail, for: cacheKey)
+        } catch {
+            mutateEpisode(season: season, number: number) { $0.watchedAt = previous }
+            failure = error.localizedDescription
+        }
     }
 
     private func applyLocally(watched: Bool, season: Int, number: Int, scope: MarkScope) {
@@ -277,7 +286,13 @@ final class ShowModel {
     func follow(session: Session) async {
         guard let client = session.client else { return }
         detail?.followed = true
-        _ = try? await client.post("show/\(showID)/follow", body: FollowRequest(), as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("show/\(showID)/follow", body: FollowRequest(), as: Empty.self)
+        } catch {
+            detail?.followed = false
+            failure = error.localizedDescription
+        }
         await load(session: session)
     }
 
@@ -295,16 +310,11 @@ final class ShowModel {
     func rate(_ rating: Int?, session: Session) async {
         detail?.rating = rating
         guard let client = session.client else { return }
-        guard let rating else {
-            // Clearing is an explicit `"rating": null` — leaving the key out would
-            // tell the server to keep the old score.
-            _ = try? await client.post("show/\(showID)/follow",
-                                       body: FollowRequest.clearRating, as: Empty.self)
-            return
-        }
+        // Clearing is an explicit `"rating": null` — leaving the key out would
+        // tell the server to keep the old score.
+        let request = rating.map { FollowRequest(rating: $0) } ?? FollowRequest.clearRating
         do {
-            try await client.post("show/\(showID)/follow",
-                                  body: FollowRequest(rating: rating), as: Empty.self)
+            try await client.post("show/\(showID)/follow", body: request, as: Empty.self)
         } catch {
             OfflineStore.shared.enqueue(PendingWrite(.rateShow(showID: showID, rating: rating)))
         }
@@ -316,21 +326,30 @@ final class ShowModel {
         guard let client = session.client else { return }
         detail?.followed = false
         detail?.archived = false
+        failure = nil
         do {
             try await client.post("show/\(showID)/follow",
                                   body: FollowRequest(unfollow: true), as: Empty.self)
             OfflineStore.shared.cache(detail, for: cacheKey)
         } catch {
             detail?.followed = true
+            failure = error.localizedDescription
         }
     }
 
     /// Unfollow removes the show *and every watch of it* — the server is explicit
-    /// about that, so the confirmation has to be too.
-    func remove(session: Session) async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("show/\(showID)/follow",
-                                   body: FollowRequest(unfollow: true), as: Empty.self)
+    /// about that, so the confirmation has to be too. False when it's still there.
+    func remove(session: Session) async -> Bool {
+        guard let client = session.client else { return false }
+        failure = nil
+        do {
+            try await client.post("show/\(showID)/follow",
+                                  body: FollowRequest(unfollow: true), as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
         OfflineStore.shared.cache(Optional<ShowDetail>.none, for: cacheKey)
+        return true
     }
 }

@@ -60,18 +60,22 @@ extension View {
 /// widget, a notification, a Shortcut.
 struct RouteReceiver: ViewModifier {
     @Binding var path: NavigationPath
+    let tab: Navigator.Destination
     @State private var navigator = Navigator.shared
 
     func body(content: Content) -> some View {
-        content.onChange(of: navigator.pending) { _, pending in
-            guard pending != nil, let route = navigator.consume() else { return }
+        // `initial`, because a tab is only built when it's first shown: the route that
+        // selected it, or launched the app, is already waiting by then.
+        content.onChange(of: navigator.pending, initial: true) { _, pending in
+            guard pending != nil, navigator.selected == tab,
+                  let route = navigator.consume() else { return }
             path.append(route)
         }
     }
 }
 
 extension View {
-    func routed(into path: Binding<NavigationPath>) -> some View {
-        modifier(RouteReceiver(path: path))
+    func routed(into path: Binding<NavigationPath>, tab: Navigator.Destination) -> some View {
+        modifier(RouteReceiver(path: path, tab: tab))
     }
 }

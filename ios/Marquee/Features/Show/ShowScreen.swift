@@ -15,6 +15,7 @@ struct ShowScreen: View {
     @State private var showingRequestSheet = false
     @State private var showingRemoveConfirm = false
     @State private var showingEpisodeEditor = false
+    @State private var openedEpisode: EpisodeRow?
     @State private var aheadPrompt: AheadPrompt?
     @State private var rating: Int?
     @Namespace private var artNamespace
@@ -54,6 +55,7 @@ struct ShowScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarTitleDisplayMode(.inline)
         .environment(gate)
+        .failureBanner($model.failure)
         .onChange(of: model.isComplete) { _, complete in gate.earned = complete }
         .onAppear { gate.earned = model.isComplete }
         .task { await model.load(session: session) }
@@ -67,6 +69,9 @@ struct ShowScreen: View {
         // `initial`: a page that opens from the cache already has its rating, and a
         // plain onChange never fires for it — the stars sat empty on every revisit.
         .onChange(of: model.detail?.rating, initial: true) { _, new in rating = new }
+        .navigationDestination(item: $openedEpisode) { episode in
+            EpisodeScreen(showID: showID, season: episode.season, number: episode.number)
+        }
         .fullScreenCover(isPresented: $showingGallery) {
             ArtworkGallery(itemType: "show", itemID: showID, title: model.title)
         }
@@ -87,8 +92,7 @@ struct ShowScreen: View {
                             isPresented: $showingRemoveConfirm, titleVisibility: .visible) {
             Button("Remove and delete watch history", role: .destructive) {
                 Task {
-                    await model.remove(session: session)
-                    dismiss()
+                    if await model.remove(session: session) { dismiss() }
                 }
             }
         } message: {
@@ -336,10 +340,10 @@ struct ShowScreen: View {
         }
     }
 
-    /// Deep link in the web client's own hash-route shape, so a link shared from the
-    /// app opens the same place in a browser.
+    /// A plain path, which the web client turns into its own hash route when it opens —
+    /// a "#" in a path component would be percent-encoded and land on Home.
     private var shareURL: URL {
-        session.server.map { $0.baseURL.appendingPathComponent("#/show/\(showID)") }
+        session.server.map { $0.baseURL.appendingPathComponent("show/\(showID)") }
             ?? URL(string: "https://example.invalid")!
     }
 
@@ -379,7 +383,8 @@ struct ShowScreen: View {
                         onTick: handleTick,
                         onSeasonToggle: { season, watched in
                             await model.setSeasonWatched(watched, season: season, session: session)
-                        })
+                        },
+                        onOpenDetails: { openedEpisode = $0 })
 
         ReviewsSection(itemType: "show", itemID: showID,
                        subject: model.detail?.displayTitle ?? "this show")

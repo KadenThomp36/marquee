@@ -15,6 +15,8 @@ struct BookBrowseScreen: View {
     @State private var data: BrowseResponse?
     @State private var error: String?
     @State private var added: Set<Int> = []
+    /// Why the last quick-add didn't go through.
+    @State private var failure: String?
 
     private var isAuthor: Bool { by == "author" }
     private var columns: [GridItem] { MQ.adaptiveColumns(typeSize, minimum: 100, maximum: 140, spacing: 12) }
@@ -40,6 +42,7 @@ struct BookBrowseScreen: View {
         }
         .navigationTitle(data?.name ?? name)
         .navigationBarTitleDisplayMode(.inline)
+        .failureBanner($failure)
         .task { await load() }
     }
 
@@ -212,9 +215,13 @@ struct BookBrowseScreen: View {
 
     private func add(_ book: BookSearchResult, state: ReadingState) async {
         guard let client = session.client else { return }
-        if (try? await client.post("books/add", body: AddBookRequest(from: book, state: state),
-                                   as: AddedResponse.self)) != nil {
+        failure = nil
+        do {
+            try await client.post("books/add", body: AddBookRequest(from: book, state: state),
+                                  as: AddedResponse.self)
             added.insert(book.hcID)
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }

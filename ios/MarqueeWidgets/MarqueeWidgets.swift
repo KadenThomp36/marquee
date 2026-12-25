@@ -186,7 +186,8 @@ struct UpNextWidgetView: View {
     /// off takes one tap from wherever you are.
     private func punchButton(_ show: WidgetShow) -> some View {
         Button(intent: MarkNextEpisodeIntent(
-            show: ShowEntity(id: show.id, name: show.title, subtitle: show.episodeCode))) {
+            show: ShowEntity(id: show.id, name: show.title, subtitle: show.episodeCode),
+            season: show.season, number: show.number)) {
             Image(systemName: "checkmark")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Color.mqBrassOnFill)

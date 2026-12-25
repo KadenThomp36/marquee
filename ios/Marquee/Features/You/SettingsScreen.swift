@@ -6,6 +6,9 @@ import UIKit
 struct SettingsScreen: View {
     @Environment(Session.self) private var session
 
+    @State private var loading = true
+    /// Why the last change didn't go through.
+    @State private var failure: String?
     @State private var plex: PlexStatus?
     @State private var overseerr: OverseerrAccount?
     @State private var imdb: IMDbStatus?
@@ -48,11 +51,14 @@ struct SettingsScreen: View {
             }
         }
         .mqUntitledNavigationBar()
+        .failureBanner($failure)
         .task { await loadAll() }
+        .task(id: imdb?.running) { await followIMDbSync() }
+        .task(id: prefs.first { $0.type == "airing" }) { await rescheduleAirDates() }
         .confirmationDialog("Unpair this device?", isPresented: $confirmingUnpair,
                             titleVisibility: .visible) {
             Button("Unpair", role: .destructive) {
-                Task { WidgetBridge.clear(); await session.unpair() }
+                Task { await session.unpair() }
             }
         } message: {
             Text("Marquee forgets your server address and signs this device out.")
@@ -69,6 +75,23 @@ struct SettingsScreen: View {
     }
 
     // MARK: - Panels
+
+    /// Stands in for a panel's contents until the server has answered once.
+    @ViewBuilder
+    private var notLoaded: some View {
+        if loading {
+            Text("Loading…").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
+        } else {
+            HStack {
+                Text("Couldn't load this from your server.")
+                    .font(.mqCaption)
+                    .foregroundStyle(Color.mqInkMuted)
+                Spacer(minLength: 6)
+                Button("Try again") { Task { await loadAll() } }
+                    .buttonStyle(.mqChip)
+            }
+        }
+    }
 
     private var devicesPanel: some View {
         Panel(title: "Devices", symbol: "lock.shield",
@@ -105,9 +128,7 @@ struct SettingsScreen: View {
                         Divider().overlay(Color.mqHairline)
                     }
                 }
-                if devices.isEmpty {
-                    Text("Loading…").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
-                }
+                if devices.isEmpty { notLoaded }
                 if hiddenDevices > 0 {
                     Divider().overlay(Color.mqHairline)
                     // Years of browser logins pile up behind these. Naming the number
@@ -179,12 +200,14 @@ struct SettingsScreen: View {
                         Button("Unlink") { Task { await unlinkPlex() } }
                             .buttonStyle(.mqChip(on: false, destructive: true))
                     }
-                } else {
+                } else if plex != nil {
                     Button { Task { await startPlexLink() } } label: {
                         Label("Link with Plex", systemImage: "link")
                             .font(.mqSub)
                     }
                     .buttonStyle(.mqChip)
+                } else {
+                    notLoaded
                 }
 
                 if plexWaiting {
@@ -314,9 +337,7 @@ struct SettingsScreen: View {
                     .padding(.vertical, 11)
                     if pref.id != prefs.last?.id { Divider().overlay(Color.mqHairline) }
                 }
-                if prefs.isEmpty {
-                    Text("Loading…").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
-                }
+                if prefs.isEmpty { notLoaded }
             }
         }
     }
@@ -426,22 +447,27 @@ struct SettingsScreen: View {
 
     // MARK: - Loading
 
+    /// Each panel keeps what it has unless its own request delivers: a failed refresh
+    /// mustn't turn a linked Plex account into "Link with Plex".
     private func loadAll() async {
         pendingWrites = SyncCoordinator.shared.pendingCount
         guard let client = session.client else { return }
+        loading = true
         async let plexTask: PlexStatus? = try? await client.get("plex/status")
         async let overseerrTask: OverseerrAccount? = try? await client.get("overseerr/me")
         async let imdbTask: IMDbStatus? = try? await client.get("imdb/status")
         async let prefsTask: NotificationPrefsResponse? = try? await client.get("notifications/prefs")
         async let devicesTask: DeviceSessions? = try? await client.get("sessions")
 
-        plex = await plexTask
-        overseerr = await overseerrTask
-        imdb = await imdbTask
-        prefs = await prefsTask?.prefs ?? []
-        let deviceResponse = await devicesTask
-        devices = deviceResponse?.sessions ?? []
-        hiddenDevices = deviceResponse?.hidden ?? 0
+        if let fresh = await plexTask { plex = fresh }
+        if let fresh = await overseerrTask { overseerr = fresh }
+        if let fresh = await imdbTask { imdb = fresh }
+        if let fresh = await prefsTask { prefs = fresh.prefs }
+        if let fresh = await devicesTask {
+            devices = fresh.sessions
+            hiddenDevices = fresh.hidden
+        }
+        if !Task.isCancelled { loading = false }
     }
 
     // MARK: - Actions
@@ -456,10 +482,18 @@ struct SettingsScreen: View {
             notificationsBlocked = !granted
         }
         if let index = prefs.firstIndex(where: { $0.id == pref.id }) { prefs[index].enabled = enabled }
-        _ = try? await client.post("notifications/prefs",
-                                   body: SetNotificationPref(type: pref.type, enabled: enabled,
-                                                             value: pref.value),
-                                   as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("notifications/prefs",
+                                  body: SetNotificationPref(type: pref.type, enabled: enabled,
+                                                            value: pref.value),
+                                  as: Empty.self)
+        } catch {
+            if let index = prefs.firstIndex(where: { $0.id == pref.id }) {
+                prefs[index].enabled = pref.enabled
+            }
+            failure = error.localizedDescription
+        }
     }
 
     private func toggleLead(_ pref: NotificationPref, value: String) async {
@@ -471,10 +505,27 @@ struct SettingsScreen: View {
         if days.isEmpty { days = [value] }
         let joined = days.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }.joined(separator: ",")
         prefs[index].value = joined
-        _ = try? await client.post("notifications/prefs",
-                                   body: SetNotificationPref(type: pref.type, enabled: true,
-                                                             value: joined),
-                                   as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("notifications/prefs",
+                                  body: SetNotificationPref(type: pref.type, enabled: true,
+                                                            value: joined),
+                                  as: Empty.self)
+        } catch {
+            if let index = prefs.firstIndex(where: { $0.id == pref.id }) {
+                prefs[index].value = pref.value
+            }
+            failure = error.localizedDescription
+        }
+    }
+
+    /// Air-date alerts are already registered with iOS, up to weeks ahead, so a change
+    /// here has to reach them now rather than the next time Upcoming is opened.
+    private func rescheduleAirDates() async {
+        guard let airing = prefs.first(where: { $0.type == "airing" }),
+              let upcoming = OfflineStore.shared.cached(UpcomingResponse.self, for: "upcoming")
+        else { return }
+        await Notifications.shared.scheduleAirDates(upcoming.episodes, for: airing)
     }
 
     private func setFeature(books: Bool? = nil, manga: Bool? = nil, games: Bool? = nil) async {
@@ -496,7 +547,14 @@ struct SettingsScreen: View {
 
     private func startPlexLink() async {
         guard let client = session.client else { return }
-        guard let pin: PlexPin = try? await client.post("plex/pin") else { return }
+        failure = nil
+        let pin: PlexPin
+        do {
+            pin = try await client.post("plex/pin")
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         plexPin = pin
         plexWaiting = true
         if let url = URL(string: pin.url) {
@@ -505,34 +563,67 @@ struct SettingsScreen: View {
         // Poll until Plex says the PIN was approved, or two and a half minutes pass.
         for _ in 0..<50 {
             try? await Task.sleep(for: .seconds(3))
-            guard let poll: PlexPinPoll = try? await client.get("plex/pin/\(pin.id)") else { break }
-            if poll.linked {
+            // A second tap asked for a new PIN, and is waiting on that one instead.
+            guard plexPin?.id == pin.id else { return }
+            do {
+                let poll: PlexPinPoll = try await client.get("plex/pin/\(pin.id)")
+                if poll.linked {
+                    plexWaiting = false
+                    await loadAll()
+                    return
+                }
+            } catch let refusal as APIError where !refusal.isTransient {
+                // The PIN expired; asking again can't bring it back.
                 plexWaiting = false
-                await loadAll()
+                failure = refusal.localizedDescription
                 return
+            } catch {
+                // Approving happens in another app, so a request is easily cut off here.
             }
         }
         plexWaiting = false
+        failure = "Plex didn't confirm the link in time. Try again."
     }
 
     private func unlinkPlex() async {
         guard let client = session.client else { return }
-        _ = try? await client.post("plex/unlink", as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("plex/unlink", as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+        }
         await loadAll()
     }
 
     private func syncIMDb() async {
         guard let client = session.client else { return }
-        _ = try? await client.post("imdb/sync", as: Empty.self)
-        imdb?.running = true
-        try? await Task.sleep(for: .seconds(12))
-        await loadAll()
+        failure = nil
+        do {
+            try await client.post("imdb/sync", as: Empty.self)
+            imdb?.running = true
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func followIMDbSync() async {
+        guard let client = session.client else { return }
+        while !Task.isCancelled, imdb?.running == true {
+            try? await Task.sleep(for: .seconds(5))
+            if let fresh: IMDbStatus = try? await client.get("imdb/status") { imdb = fresh }
+        }
     }
 
     private func revoke(_ device: DeviceSession) async {
         guard let client = session.client else { return }
-        devices.removeAll { $0.id == device.id }
-        _ = try? await client.delete("sessions/\(device.id)", as: Empty.self)
+        failure = nil
+        do {
+            try await client.delete("sessions/\(device.id)", as: Empty.self)
+            devices.removeAll { $0.id == device.id }
+        } catch {
+            failure = error.localizedDescription
+        }
         await loadAll()
     }
 }
@@ -568,11 +659,15 @@ struct Panel<Content: View>: View {
 struct NotificationsScreen: View {
     @Environment(Session.self) private var session
     @State private var response: NotificationsResponse?
+    @State private var error: String?
 
     var body: some View {
         MarqueeScreen {
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    if let error, response == nil {
+                        LoadFailure(message: error) { await load() }
+                    }
                     ForEach(response?.items ?? []) { item in
                         row(item)
                     }
@@ -658,7 +753,12 @@ struct NotificationsScreen: View {
 
     private func load() async {
         guard let client = session.client else { return }
-        response = try? await client.get("notifications", as: NotificationsResponse.self)
+        do {
+            response = try await client.get("notifications", as: NotificationsResponse.self)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+            return
+        }
         if (response?.unread ?? 0) > 0 {
             _ = try? await client.post("notifications/read",
                                        body: MarkNotificationsRead(), as: Empty.self)

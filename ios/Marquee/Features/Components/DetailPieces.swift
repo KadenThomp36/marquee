@@ -150,7 +150,7 @@ struct CastStrip: View {
         }
         .frame(width: 82)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(person.character.map { "\(person.name) as \($0)" } ?? person.name)
+        .accessibilityLabel(person.character.flatMap { $0.isEmpty ? nil : "\(person.name) as \($0)" } ?? person.name)
     }
 }
 
@@ -161,9 +161,13 @@ struct ExpandableText: View {
     var lineLimit = 3
 
     @State private var expanded = false
+    @State private var fullHeight: CGFloat = 0
+    /// Infinite until measured, so More never flashes up before both heights are in.
+    @State private var shownHeight: CGFloat = .infinity
+
     /// Whether the clamped text actually ran out of room. Without this the control
     /// would offer to expand three lines that were only ever two.
-    @State private var isTruncated = false
+    private var isTruncated: Bool { fullHeight - shownHeight > 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -182,11 +186,11 @@ struct ExpandableText: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full in
-                            measured = full
+                            fullHeight = full
                         }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown in
-                    isTruncated = measured - shown > 1
+                    shownHeight = shown
                 }
 
             if isTruncated || expanded {
@@ -206,8 +210,6 @@ struct ExpandableText: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(expanded ? "Collapse" : "Expand")
     }
-
-    @State private var measured: CGFloat = 0
 }
 
 /// The section rule used inside a detail page.

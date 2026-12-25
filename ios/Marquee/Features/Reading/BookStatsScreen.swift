@@ -311,6 +311,7 @@ enum SittingSource {
         switch source {
         case "folio": .mqChartAqua
         case "ios": .mqChartBlue
+        case "android": .mqChartPink
         case "web": .mqChartViolet
         default: .mqChartYellow
         }
@@ -546,7 +547,7 @@ private struct BookRibbon: View {
 
     private var accessibilityText: String {
         let timed = stats.sessions.filter { !$0.checkpoint }.count
-        var text = "\(timed) sittings across the book"
+        var text = "\(timed) \(timed == 1 ? "sitting" : "sittings") across the book"
         if let fraction = stats.state?.fraction, fraction < 1 {
             text += ". You're \(Int((fraction * 100).rounded()))% through the story"
         }

@@ -102,8 +102,9 @@ public enum MQTime {
         return medium(dayStamp)
     }
 
-    /// "4h 20m" from minutes — the shape used on cards and stat tiles.
+    /// "25 min", "42 hrs", "4.2 days" — a lifetime total, rounded for the stat tiles.
     public static func duration(minutes: Int) -> String {
+        if minutes < 60 { return "\(minutes) min" }
         if minutes >= 6000 {
             return String(format: "%.1f days", Double(minutes) / 1440)
         }

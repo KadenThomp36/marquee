@@ -10,12 +10,6 @@ final class RailDetentTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -23,9 +17,7 @@ final class RailDetentTests: XCTestCase {
     }
 
     func testRailSettlesOnACardEdge() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"))
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         app.launch()
         pair(host: host, user: user, secret: secret)
@@ -50,15 +42,16 @@ final class RailDetentTests: XCTestCase {
                 .map { $0.frame.minX }
                 .filter { $0 > leading - 4 }
                 .sorted()
-            guard let first = edges.first else { continue }
+            let first = try XCTUnwrap(edges.first, "The rail should have cards in it")
 
-            // Either flush against the gutter, or a whole card further along. What it
-            // must not be is somewhere arbitrary in between.
+            // Either a card flush against the gutter, or a day divider there with its
+            // card right behind it (gutter 18, divider 22, gap 13). What it must not be
+            // is somewhere arbitrary in between.
             let gap = first - leading
             print("RAILDETENT drag=\(distance) gap=\(gap)")
-            XCTAssertLessThan(gap, 30,
-                              "Drag \(index + 1) left the leading card \(Int(gap))pt in, "
-                              + "so the rail is resting mid-card rather than on an edge")
+            XCTAssertTrue(gap < 30 || abs(gap - 53) < 4,
+                          "Drag \(index + 1) left the leading card \(Int(gap))pt in, "
+                          + "so the rail is resting mid-card rather than on an edge")
         }
     }
 

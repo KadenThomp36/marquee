@@ -90,6 +90,8 @@ struct AddToListSheet: View {
     @State private var rows: [ItemListRow] = []
     @State private var newListName = ""
     @State private var busy: Set<Int> = []
+    @State private var creating = false
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -146,9 +148,15 @@ struct AddToListSheet: View {
                                     .frame(width: 42, height: 42)
                             }
                             .buttonStyle(.mqChip)
-                            .disabled(newListName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(creating || newListName.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                         .padding(.top, 6)
+
+                        if let failure {
+                            Label(failure, systemImage: "exclamationmark.triangle")
+                                .font(.mqCaption)
+                                .foregroundStyle(Color.mqVelvet)
+                        }
                     }
                     .padding(MQ.gutter)
                 }
@@ -193,13 +201,27 @@ struct AddToListSheet: View {
 
     private func createList() async {
         let name = newListName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, let client = session.client else { return }
+        guard !creating, !name.isEmpty, let client = session.client else { return }
+        creating = true
+        defer { creating = false }
+        failure = nil
+        let created: CreatedList
+        do {
+            created = try await client.post(
+                "lists", body: CreateListRequest(name: name, visibility: .private))
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         newListName = ""
-        guard let created: CreatedList = try? await client.post(
-            "lists", body: CreateListRequest(name: name, visibility: .private)) else { return }
-        _ = try? await client.post("list/\(created.id)/item",
-                                   body: ListItemToggle(itemType: itemType, itemID: itemID),
-                                   as: Empty.self)
+        do {
+            try await client.post("list/\(created.id)/item",
+                                  body: ListItemToggle(itemType: itemType, itemID: itemID),
+                                  as: Empty.self)
+        } catch {
+            OfflineStore.shared.enqueue(PendingWrite(
+                .listToggle(listID: created.id, itemType: itemType, itemID: itemID, remove: false)))
+        }
         await load()
         await session.refreshListMembership()
     }
@@ -276,13 +298,14 @@ struct CustomEpisodesSheet: View {
                                             count: Int(count) ?? 0,
                                             titles: titles,
                                             airDate: MQTime.today(airDate))
-        guard let response: CustomEpisodesResponse =
-                try? await client.post("show/\(showID)/episodes/custom", body: request) else {
-            message = "Couldn't add those."
-            return
+        do {
+            let response: CustomEpisodesResponse =
+                try await client.post("show/\(showID)/episodes/custom", body: request)
+            message = "Added \(response.added) episode\(response.added == 1 ? "" : "s") to season \(response.season)."
+            await onAdded()
+            dismiss()
+        } catch {
+            message = error.localizedDescription
         }
-        message = "Added \(response.added) episode\(response.added == 1 ? "" : "s") to season \(response.season)."
-        await onAdded()
-        dismiss()
     }
 }

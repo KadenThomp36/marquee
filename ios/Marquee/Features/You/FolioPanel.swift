@@ -17,6 +17,8 @@ struct FolioPanel: View {
     @State private var ignoring: FolioWaiting?
     @State private var lookingAgain: String?
     @State private var notice: String?
+    /// Why the last change didn't go through. `failed` is only for a panel that never loaded.
+    @State private var failure: String?
 
     var body: some View {
         Panel(title: "Folio", symbol: "book.pages",
@@ -55,6 +57,12 @@ struct FolioPanel: View {
                                 .accessibilityAddTraits(.updatesFrequently)
                         }
                     }
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqVelvet)
+                            .padding(.top, 12)
+                    }
                 }
             } else if failed {
                 Text("Couldn’t reach your server for this.")
@@ -66,7 +74,7 @@ struct FolioPanel: View {
         .task { await load() }
         .sheet(item: $matching) { waiting in
             FolioMatchSheet(waiting: waiting) { request in
-                await match(request)
+                try await match(request)
             }
         }
         .confirmationDialog("Ignore \u{201C}\(ignoring?.title ?? "")\u{201D}?",
@@ -329,15 +337,20 @@ struct FolioPanel: View {
 
     private func update(_ change: FolioIntegrationUpdate) async {
         guard let client = session.client else { return }
-        if let next = try? await client.post("integrations/folio", body: change, as: FolioIntegration.self) {
-            state = next
+        failure = nil
+        do {
+            state = try await client.post("integrations/folio", body: change, as: FolioIntegration.self)
+        } catch {
+            failure = error.localizedDescription
         }
     }
 
-    private func match(_ request: FolioWaitingRequest) async {
-        guard let client = session.client,
-              let next = try? await client.post("integrations/folio/waiting/match", body: request,
-                                                as: FolioIntegration.self) else { return }
+    /// Throws so the sheet can stay open and say why.
+    private func match(_ request: FolioWaitingRequest) async throws {
+        guard let client = session.client else { return }
+        failure = nil
+        let next = try await client.post("integrations/folio/waiting/match", body: request,
+                                         as: FolioIntegration.self)
         let count = next.imported ?? 0
         notice = "\(count) sitting\(count == 1 ? "" : "s") added to \(next.title ?? "your shelf")"
         state = next
@@ -345,38 +358,59 @@ struct FolioPanel: View {
     }
 
     private func ignore(_ item: FolioWaiting) async {
-        guard let client = session.client,
-              let next = try? await client.post("integrations/folio/waiting/ignore",
-                                                body: FolioWaitingRequest(key: item.key),
-                                                as: FolioIntegration.self) else { return }
-        notice = "Ignoring \(item.title)"
-        state = next
+        guard let client = session.client else { return }
+        notice = nil
+        failure = nil
+        do {
+            state = try await client.post("integrations/folio/waiting/ignore",
+                                          body: FolioWaitingRequest(key: item.key),
+                                          as: FolioIntegration.self)
+            notice = "Ignoring \(item.title)"
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     private func lookAgain(_ item: FolioWaiting) async {
         guard let client = session.client else { return }
         lookingAgain = item.key
         defer { lookingAgain = nil }
-        guard let next = try? await client.post("integrations/folio/waiting/retry",
-                                                body: FolioWaitingRequest(key: item.key),
-                                                as: FolioIntegration.self) else { return }
-        let count = next.imported ?? 0
-        notice = count > 0 ? "Found it \u{2014} \(count) sitting\(count == 1 ? "" : "s") added"
-                           : "Still no match \u{2014} Marquee will keep looking"
-        state = next
+        notice = nil
+        failure = nil
+        do {
+            let next = try await client.post("integrations/folio/waiting/retry",
+                                             body: FolioWaitingRequest(key: item.key),
+                                             as: FolioIntegration.self)
+            let count = next.imported ?? 0
+            notice = count > 0 ? "Found it \u{2014} \(count) sitting\(count == 1 ? "" : "s") added"
+                               : "Still no match \u{2014} Marquee will keep looking"
+            state = next
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     private func unpair(_ device: FolioDevice) async {
         guard let client = session.client else { return }
-        _ = try? await client.delete("integrations/folio/devices/\(device.id)", as: Empty.self)
+        failure = nil
+        do {
+            try await client.delete("integrations/folio/devices/\(device.id)", as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+        }
         await load()
     }
 
     private func startPairing() async {
-        guard let client = session.client,
-              let code = try? await client.post("pair/start", as: PairCode.self) else { return }
-        pairingUntil = Date().addingTimeInterval(TimeInterval(code.expiresIn ?? 300))
-        pairing = code
+        guard let client = session.client else { return }
+        failure = nil
+        do {
+            let code = try await client.post("pair/start", as: PairCode.self)
+            pairingUntil = Date().addingTimeInterval(TimeInterval(code.expiresIn ?? 300))
+            pairing = code
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     /// Poll while the code is live; the reader appears the moment Folio registers.
@@ -402,7 +436,7 @@ struct FolioPanel: View {
 /// then Hardcover's search, prefilled with what the file says about itself.
 struct FolioMatchSheet: View {
     let waiting: FolioWaiting
-    let onPick: (FolioWaitingRequest) async -> Void
+    let onPick: (FolioWaitingRequest) async throws -> Void
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -411,6 +445,7 @@ struct FolioMatchSheet: View {
     @State private var results: [BookSearchResult] = []
     @State private var hardcover: Phase = .idle
     @State private var picking = false
+    @State private var failure: String?
 
     enum Phase { case idle, searching, done, down }
 
@@ -464,6 +499,7 @@ struct FolioMatchSheet: View {
                 }
                 .disabled(picking)
             }
+            .failureBanner($failure)
             .navigationTitle("Which book is this?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -522,8 +558,14 @@ struct FolioMatchSheet: View {
 
     private func pick(_ request: FolioWaitingRequest) async {
         picking = true
-        await onPick(request)
-        dismiss()
+        defer { picking = false }
+        failure = nil
+        do {
+            try await onPick(request)
+            dismiss()
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     private func group(_ title: String) -> some View {

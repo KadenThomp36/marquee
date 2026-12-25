@@ -17,6 +17,8 @@ struct UpNextRail: View {
     @Environment(\.mqRailWidth) private var rail
     @State private var anchor: RailEntry.ID?
     @State private var hasParked = false
+    /// Where `park()` just sent the rail, until the anchor reports it.
+    @State private var parkingOn: RailEntry.ID?
     /// Bumped each time the rail comes to rest on a date barrier.
     @State private var barrierTicks = 0
 
@@ -74,9 +76,12 @@ struct UpNextRail: View {
         .padding(.vertical, -MQ.railShadowRoom)
         .scrollPosition(id: $anchor, anchor: .leading)
         // Resting on a barrier is the crossing. No offsets, no arithmetic: the rail
-        // tells us what it settled on, and only barriers are worth a knock.
+        // tells us what it settled on, and only barriers are worth a knock. Parking
+        // isn't one: nobody touched the rail.
         .onChange(of: anchor) { _, settled in
-            guard let settled, isBarrier(settled) else { return }
+            let parked = settled == parkingOn
+            parkingOn = nil
+            guard !parked, let settled, isBarrier(settled) else { return }
             barrierTicks += 1
         }
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.85), trigger: barrierTicks)
@@ -110,6 +115,8 @@ struct UpNextRail: View {
         guard let first = entries.first(where: { if case .next = $0 { true } else { false } })
         else { return }
         hasParked = true
+        guard anchor != first.id else { return }
+        parkingOn = first.id
         anchor = first.id
     }
 
@@ -285,6 +292,7 @@ struct PunchCard: View {
     /// button out of the way for the duration.
     private func punch() async {
         guard !reduceMotion, let onLift, frameBox.rect != .zero else {
+            punched.toggle()
             await onPunch(show)
             punching = false
             return
@@ -300,12 +308,14 @@ struct PunchCard: View {
 
         // Sent now, and not awaited by the animation: the flight is decoration and
         // must never be the reason a mark reaches the server late.
-        Task { await onPunch(show) }
+        let mark = Task { await onPunch(show) }
 
         try? await Task.sleep(for: PunchTiming.total)
         lifted = false
-        punching = false
         punched.toggle()
+        // Until the mark is settled the card still shows the episode just punched.
+        await mark.value
+        punching = false
     }
 
     private var punchButton: some View {
@@ -313,7 +323,6 @@ struct PunchCard: View {
             Button {
                 guard !punching else { return }
                 punching = true
-                punched.toggle()
                 Task { await punch() }
             } label: {
                 Image(systemName: "checkmark")

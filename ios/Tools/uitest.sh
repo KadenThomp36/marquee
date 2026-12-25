@@ -9,7 +9,7 @@
 #   MARQUEE_TEST_PASSWORD=… \
 #   Tools/uitest.sh
 #
-# With nothing set, only the "a fresh install reveals nothing" test runs, which is
+# With nothing set, only the pairing-screen tests run and the rest skip, which is
 # exactly what a stranger cloning this repo should be able to do.
 #
 # Point it at a *development* server. The household's real database is not a fixture.
@@ -50,11 +50,16 @@ xcrun simctl uninstall "$SIM_ID" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl keychain "$SIM_ID" reset >/dev/null 2>&1 || true
 
 echo "▸ building"
+set +e
 xcodebuild build-for-testing \
   -project Marquee.xcodeproj -scheme Marquee -sdk iphonesimulator \
   -destination "id=$SIM_ID" -configuration Debug \
   CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
-  2>&1 | grep -E "error:|warning: .*Swift|BUILD" || true
+  2>&1 | grep -E "error:|warning: .*Swift|BUILD"
+STATUS=${PIPESTATUS[0]}
+set -e
+# Otherwise the tests would run against whatever the last good build left behind.
+[ "$STATUS" -eq 0 ] || exit "$STATUS"
 
 echo "▸ testing"
 # MQ_ONLY=AppearanceTests/testAppAtAccessibilityTextSize narrows a run while

@@ -599,7 +599,7 @@ public struct StoryEndResponse: Codable, Sendable, Equatable {
 
 /// `POST /api/{kind}/{id}/restore` — put a removed title back exactly as it was.
 /// Built from the item as it sat on the shelf before the remove.
-public struct RestoreReadingRequest: Codable, Sendable, Equatable {
+public struct RestoreReadingRequest: Codable, Sendable, Hashable {
     public var state: String
     public var progress: Int?
     /// Sent as a number, never a string: the server validates 1–10.

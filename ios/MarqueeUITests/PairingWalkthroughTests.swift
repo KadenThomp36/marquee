@@ -11,21 +11,12 @@ import XCTest
 ///     TEST_RUNNER_MARQUEE_TEST_PASSWORD=… \
 ///     xcodebuild test -scheme Marquee -destination '…'
 ///
-/// With nothing set, the pairing tests skip and only the unpaired-state test runs —
-/// so a checkout of this repo can be tested by a stranger without reaching anything.
+/// With nothing set, every test that needs a server skips and only the ones that stay
+/// on the pairing screen run — so a checkout of this repo can be tested by a stranger
+/// without reaching anything.
 final class PairingWalkthroughTests: XCTestCase {
 
     private var app: XCUIApplication!
-
-    private var server: String? { environment("MARQUEE_TEST_SERVER") }
-    private var username: String? { environment("MARQUEE_TEST_USER") }
-    private var password: String? { environment("MARQUEE_TEST_PASSWORD") }
-
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
 
     override func setUp() {
         continueAfterFailure = false
@@ -55,9 +46,7 @@ final class PairingWalkthroughTests: XCTestCase {
     // MARK: - Needs a server
 
     func testPairAndWalkTheApp() throws {
-        let host = try XCTUnwrap(server, "set TEST_RUNNER_MARQUEE_TEST_SERVER to run this")
-        let user = try XCTUnwrap(username, "set TEST_RUNNER_MARQUEE_TEST_USER to run this")
-        let secret = try XCTUnwrap(password, "set TEST_RUNNER_MARQUEE_TEST_PASSWORD to run this")
+        let (host, user, secret) = try pairingCredentials()
 
         app.launch()
 
@@ -130,8 +119,6 @@ final class PairingWalkthroughTests: XCTestCase {
         }
     }
 
-    /// Unpair, so a repeated run starts from the same place and nothing is left
-    /// pointing at a real server after the suite finishes.
     override func tearDown() {
         app = nil
     }

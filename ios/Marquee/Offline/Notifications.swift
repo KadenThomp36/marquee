@@ -24,6 +24,9 @@ final class Notifications: NSObject {
     /// Air-date notifications are rebuilt wholesale each time, so they carry a prefix
     /// that makes them safe to clear as a group.
     private static let airPrefix = "air-"
+    /// Counts the rebuilds, so one that's still adding stops when a newer one starts —
+    /// otherwise switching "airing" off could leave the older one's alerts behind.
+    private var airRebuild = 0
 
     private override init() { super.init() }
 
@@ -61,13 +64,17 @@ final class Notifications: NSObject {
 
     // MARK: - Scheduled ahead
 
-    /// Register a notification for every upcoming episode we know the date of.
+    /// Register a notification for every upcoming episode we know the date of, one per
+    /// lead time picked in Settings — or none, when "airing" is switched off.
     ///
     /// Rebuilt from scratch on each refresh: episodes get delayed, renamed and
     /// cancelled, and reconciling that is more error-prone than simply replacing the
     /// set. Only the air-date ones are cleared, never anything already delivered.
-    func scheduleAirDates(_ episodes: [UpcomingEpisode], leadHours: Int = 0) async {
+    func scheduleAirDates(_ episodes: [UpcomingEpisode], for airing: NotificationPref) async {
+        airRebuild += 1
+        let rebuild = airRebuild
         guard await isAuthorized else { return }
+        let leads = airing.enabled ? airing.leadDays.compactMap { Int($0) }.sorted() : []
         let centre = UNUserNotificationCenter.current()
 
         let pending = await centre.pendingNotificationRequests()
@@ -77,32 +84,34 @@ final class Notifications: NSObject {
 
         var scheduled = 0
         for episode in episodes {
-            guard let airs = MQTime.date(from: episode.airDate) else { continue }
-            // 9am on the day it lands, or a lead time before that if one is set.
-            var when = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0,
-                                             of: airs) ?? airs
-            if leadHours > 0 {
-                when = Calendar.current.date(byAdding: .hour, value: -leadHours, to: when) ?? when
-            }
-            guard when > Date() else { continue }
-
-            let content = UNMutableNotificationContent()
-            content.title = episode.showTitle ?? "New episode"
-            content.body = [episode.code, episode.title ?? ""]
-                .filter { !$0.isEmpty }.joined(separator: " · ")
-            content.userInfo = ["link": "show/\(episode.showID)"]
-            content.sound = .default
-
-            let parts = Calendar.current.dateComponents(
-                [.year, .month, .day, .hour, .minute], from: when)
-            let request = UNNotificationRequest(
-                identifier: Self.airPrefix + episode.id,
-                content: content,
-                trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
-            try? await centre.add(request)
-            scheduled += 1
             // The system caps pending requests at 64; leave room for everything else.
             if scheduled >= 48 { break }
+            guard let airs = MQTime.date(from: episode.airDate) else { continue }
+            // 9am on the day it lands, or that many days before.
+            let morning = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0,
+                                                of: airs) ?? airs
+            for lead in leads {
+                guard rebuild == airRebuild else { return }
+                guard let when = Calendar.current.date(byAdding: .day, value: -lead, to: morning),
+                      when > Date() else { continue }
+
+                let content = UNMutableNotificationContent()
+                content.title = episode.showTitle ?? "New episode"
+                let countdown = lead == 0 ? "" : lead == 1 ? "airs tomorrow" : "airs in \(lead) days"
+                content.body = [episode.code, episode.title ?? "", countdown]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                content.userInfo = ["link": "show/\(episode.showID)"]
+                content.sound = .default
+
+                let parts = Calendar.current.dateComponents(
+                    [.year, .month, .day, .hour, .minute], from: when)
+                let request = UNNotificationRequest(
+                    identifier: "\(Self.airPrefix)\(episode.id):\(lead)",
+                    content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
+                try? await centre.add(request)
+                scheduled += 1
+            }
         }
         logger.info("scheduled \(scheduled) air-date notifications")
     }

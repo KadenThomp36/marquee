@@ -46,6 +46,12 @@ struct ScreeningRoom: View {
         queue.first { $0.id == showID } ?? queue.first
     }
 
+    /// Not while reading, where a clock left over from an episode is out of sight.
+    private var clockRunning: Bool {
+        guard mode == .watching, let current else { return false }
+        return Showtime(record: showtimeRecord, show: current).startedAt != nil
+    }
+
     private var reading: ActiveSession? { sessions.first }
 
     private var mode: Mode? {
@@ -70,7 +76,12 @@ struct ScreeningRoom: View {
                 case .reading:
                     if let reading { readingDesk(reading, in: proxy.size, fold: fold) }
                 case nil:
-                    if loaded {
+                    if loaded, let error = data.error {
+                        VStack(spacing: 0) {
+                            LoadFailure(message: error) { await load() }
+                            leaveButton
+                        }
+                    } else if loaded {
                         emptyHouse
                     } else {
                         ProgressView().tint(Color.mqBrassOnArt)
@@ -95,6 +106,11 @@ struct ScreeningRoom: View {
                     curtain = 1
                 }
             }
+        }
+        // A clock you can't see is no clock. Only while it's running, and only here.
+        // `initial`: a clock already running when the room opens counts too.
+        .onChange(of: clockRunning, initial: true) { _, running in
+            UIApplication.shared.isIdleTimerDisabled = running
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .sheet(item: $progressTarget) { target in
@@ -394,7 +410,6 @@ struct ScreeningRoom: View {
         } else {
             Button {
                 showtimeRecord = ""
-                UIApplication.shared.isIdleTimerDisabled = false
             } label: {
                 Label("Reset the clock", systemImage: "arrow.counterclockwise")
                     .frame(maxWidth: .infinity)
@@ -424,11 +439,15 @@ struct ScreeningRoom: View {
                 .font(.mqBody)
                 .foregroundStyle(Color.mqInkSoftOnArt)
                 .multilineTextAlignment(.center)
-            Button("Leave the screening room", action: onLeave)
-                .buttonStyle(.mqChip)
+            leaveButton
                 .padding(.top, 6)
         }
         .padding(30)
+    }
+
+    private var leaveButton: some View {
+        Button("Leave the screening room", action: onLeave)
+            .buttonStyle(.mqChip)
     }
 
     // MARK: - Reading
@@ -443,13 +462,13 @@ struct ScreeningRoom: View {
     }
 
     private func positionLine(_ live: ActiveSession, position: Int) -> String {
+        let target = ReadingProgressTarget(session: live, progress: position)
+        let shown = target.display(position)
         // Tracked as a percentage: say it the way the rest of the app does.
-        if live.mode == "pct", let total = live.total, total > 0 {
-            return "\(Int((Double(position) / Double(total) * 100).rounded()))% read"
-        }
-        let unit = live.readingKind == .book && live.mode != "chapters" ? "Page" : "Chapter"
-        if let total = live.total, total > 0 { return "\(unit) \(position) of \(total)" }
-        return "\(unit) \(position)"
+        if target.mode == .pct { return "\(shown)% read" }
+        let unit = target.mode == .chapters ? "Chapter" : "Page"
+        if let total = target.displayTotal { return "\(unit) \(shown) of \(total)" }
+        return "\(unit) \(shown)"
     }
 
     private func startedLine(_ live: ActiveSession) -> String? {
@@ -487,8 +506,6 @@ struct ScreeningRoom: View {
     private func startClock(for show: ShowCard) {
         guard let episode = show.nextEp else { return }
         showtimeRecord = Showtime.record(show: show, episode: episode, start: Date())
-        // A clock you can't see is no clock. Only while it's running, and only here.
-        UIApplication.shared.isIdleTimerDisabled = true
     }
 
     private func punch(_ show: ShowCard) async {
@@ -498,7 +515,6 @@ struct ScreeningRoom: View {
         thud.toggle()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { stamping = true }
         showtimeRecord = ""
-        UIApplication.shared.isIdleTimerDisabled = false
 
         do {
             let response: MarkResponse = try await client.post(

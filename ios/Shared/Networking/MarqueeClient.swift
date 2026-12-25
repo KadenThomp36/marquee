@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum APIError: LocalizedError, Sendable, Equatable {
     /// The token was rejected — the session was revoked, or the server was rebuilt.
@@ -42,6 +43,7 @@ public struct MarqueeClient: Sendable {
 
     public let server: PairedServer
     private let session: URLSession
+    private static let logger = Logger(subsystem: "dev.kadenthompson.marquee", category: "client")
 
     public init(server: PairedServer, session: URLSession = .marqueeShared) {
         self.server = server
@@ -132,7 +134,23 @@ public struct MarqueeClient: Sendable {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
-            throw APIError.decoding(String(describing: T.self))
+            let expected = String(describing: T.self)
+            Self.logger.error("couldn't decode \(expected, privacy: .public): \(Self.mismatch(error), privacy: .public)")
+            throw APIError.decoding(expected)
+        }
+    }
+
+    /// Where decoding stopped and why — never the payload itself.
+    private static func mismatch(_ error: any Error) -> String {
+        switch error {
+        case DecodingError.typeMismatch(_, let context),
+             DecodingError.valueNotFound(_, let context),
+             DecodingError.keyNotFound(_, let context),
+             DecodingError.dataCorrupted(let context):
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            return "\(path): \(context.debugDescription)"
+        default:
+            return error.localizedDescription
         }
     }
 

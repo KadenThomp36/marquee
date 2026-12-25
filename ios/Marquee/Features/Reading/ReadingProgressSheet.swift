@@ -591,6 +591,9 @@ struct ReadingProgressSheet: View {
             if here { request.endPage = total }
             try await client.post("\(path)/state", body: request, as: Empty.self)
         } catch {
+            if here {
+                OfflineStore.shared.enqueue(PendingWrite(.storyEnd(bookID: target.itemID, page: total)))
+            }
             OfflineStore.shared.enqueue(PendingWrite(
                 .readingProgress(kind: target.kind.path, itemID: target.itemID, progress: total)))
             OfflineStore.shared.enqueue(PendingWrite(

@@ -82,16 +82,16 @@ extension ShowShelves {
 /// art, a long press for everything else.
 struct ShowsShelf: View {
     var query: String = ""
-    /// Opened from Home's watchlist rail: start on that shelf.
+    /// Opened from Home's watchlist rail: start on that shelf, and leave the one the
+    /// Library tab remembers alone.
     var initialShelf: ShowShelf?
 
     @Environment(Session.self) private var session
     @State private var data = RemoteData<ShowShelves>(cacheKey: "shows-library")
-    @AppStorage("library.showShelf") private var shelf: ShowShelf = .watchlist
-    /// The server predates `/api/shows` — fall back to the old watched grid.
-    @State private var legacy = false
-    @State private var appliedInitial = false
+    @AppStorage("library.showShelf") private var savedShelf: ShowShelf = .watchlist
+    @State private var pickedShelf: ShowShelf?
     @State private var undo: UndoToast?
+    @State private var failure: String?
     @State private var receipt: PunchReceipt?
     @State private var punchTick = 0
     @State private var dealing = false
@@ -99,15 +99,14 @@ struct ShowsShelf: View {
     @State private var openedShow: Int?
     @State private var confirmingRemove: ShowCard?
 
-    var body: some View {
-        if legacy {
-            LegacyShowsGrid(query: query)
-        } else {
-            shelves
+    private var shelf: ShowShelf {
+        get { pickedShelf ?? initialShelf ?? savedShelf }
+        nonmutating set {
+            if initialShelf == nil { savedShelf = newValue } else { pickedShelf = newValue }
         }
     }
 
-    private var shelves: some View {
+    var body: some View {
         VStack(spacing: 0) {
             shelfPicker
                 .padding(.bottom, 6)
@@ -130,12 +129,6 @@ struct ShowsShelf: View {
             .refreshable { await load(force: true) }
         }
         .task { await load() }
-        .onAppear {
-            if let initialShelf, !appliedInitial {
-                shelf = initialShelf
-                appliedInitial = true
-            }
-        }
         .sensoryFeedback(.success, trigger: punchTick)
         .overlay(alignment: .bottom) {
             if let current = receipt {
@@ -153,6 +146,7 @@ struct ShowsShelf: View {
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: receipt?.id)
         .undoBanner($undo)
+        .failureBanner($failure)
         .sheet(isPresented: $dealing, onDismiss: {
             if let pick = dealtPick {
                 dealtPick = nil
@@ -385,14 +379,6 @@ struct ShowsShelf: View {
         await data.load(force: force) {
             try await client.get("shows", as: ShowShelves.self)
         }
-        // Nothing to show and the fetch failed: is this a server from before shelves?
-        if data.value == nil, data.error != nil {
-            do {
-                _ = try await client.get("shows", as: Empty.self)
-            } catch APIError.http(let status, _) where status == 404 {
-                legacy = true
-            } catch {}
-        }
     }
 
     // MARK: - Actions
@@ -475,6 +461,7 @@ struct ShowsShelf: View {
                     data.mutate { $0.put(card, on: removedFrom.shelf, at: removedFrom.index) }
                 }
             }
+            failure = error.localizedDescription
             return
         }
         receipt = nil
@@ -486,10 +473,16 @@ struct ShowsShelf: View {
                     $0.put(card, on: removedFrom?.shelf ?? .watchlist, at: removedFrom?.index ?? 0)
                 }
             }
-            // Handing back added_at keeps it in its place on the watchlist.
-            _ = try? await client.post("show/\(card.id)/follow",
-                                       body: FollowRequest(addedAt: card.addedAt),
-                                       as: Empty.self)
+            do {
+                // Handing back added_at keeps it in its place on the watchlist.
+                try await client.post("show/\(card.id)/follow",
+                                      body: FollowRequest(addedAt: card.addedAt), as: Empty.self)
+            } catch {
+                withAnimation(.snappy) {
+                    data.mutate { _ = $0.take(card.id) }
+                }
+                failure = error.localizedDescription
+            }
         }
     }
 

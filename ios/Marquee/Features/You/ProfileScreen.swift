@@ -8,7 +8,7 @@ struct YouTab: View {
             ProfileScreen(username: nil)
                 .marqueeDestinations()
         }
-        .routed(into: $path)
+        .routed(into: $path, tab: .you)
     }
 }
 
@@ -40,6 +40,7 @@ struct ProfileScreen: View {
     @State private var pickingBanner = false
     @State private var pickingFavorite = false
     @State private var confirmingUnpair = false
+    @State private var failure: String?
 
     private var isMe: Bool {
         guard let username else { return true }
@@ -142,6 +143,7 @@ struct ProfileScreen: View {
                 .accessibilityLabel("Settings")
             }
         }
+        .failureBanner($failure)
         .task { await loadAll() }
         .sheet(isPresented: $editing) {
             EditProfileSheet(profile: profile) { await loadProfile() }
@@ -517,11 +519,7 @@ struct ProfileScreen: View {
         .confirmationDialog("Unpair this device?", isPresented: $confirmingUnpair,
                             titleVisibility: .visible) {
             Button("Unpair", role: .destructive) {
-                Task {
-                    WidgetBridge.clear()
-                    Notifications.shared.clearAll()
-                    await session.unpair()
-                }
+                Task { await session.unpair() }
             }
         } message: {
             Text("Marquee forgets your server address and signs this device out. Your history stays on the server.")
@@ -594,10 +592,16 @@ struct ProfileScreen: View {
     }
 
     private func removeFavorite(_ favorite: Favorite) async {
-        guard let client = session.client else { return }
+        guard let client = session.client, let before = profile?.favorites else { return }
         profile?.favorites.removeAll { $0.uniqueID == favorite.uniqueID }
-        _ = try? await client.delete("favorites/\(favorite.type)/\(favorite.id)",
-                                     as: FavoritesResponse.self)
+        failure = nil
+        do {
+            try await client.delete("favorites/\(favorite.type)/\(favorite.id)",
+                                    as: FavoritesResponse.self)
+        } catch {
+            profile?.favorites = before
+            failure = error.localizedDescription
+        }
     }
 }
 
