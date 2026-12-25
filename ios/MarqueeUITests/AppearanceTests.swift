@@ -7,12 +7,6 @@ final class AppearanceTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -51,10 +45,7 @@ final class AppearanceTests: XCTestCase {
 
     /// The whole app in light mode, once there's a server to talk to.
     func testAppInLightMode() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"),
-                                 "set TEST_RUNNER_MARQUEE_TEST_SERVER to run this")
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         XCUIDevice.shared.appearance = .light
         app.launch()
@@ -89,10 +80,7 @@ final class AppearanceTests: XCTestCase {
     /// Everything at an accessibility text size, where a fixed-height row or a
     /// non-wrapping chip row shows up immediately.
     func testAppAtAccessibilityTextSize() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"),
-                                 "set TEST_RUNNER_MARQUEE_TEST_SERVER to run this")
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         app.launchArguments += ["-UIPreferredContentSizeCategoryName",
                                 "UICTContentSizeCategoryAccessibilityXL"]

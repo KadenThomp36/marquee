@@ -22,8 +22,20 @@ struct MarkNextEpisodeIntent: AppIntent {
     @Parameter(title: "Show")
     var show: ShowEntity
 
+    /// The episode a widget's button was drawn for. Naming it makes a second tap repeat
+    /// the same mark instead of crossing off the episode after it.
+    @Parameter(title: "Season")
+    var season: Int?
+
+    @Parameter(title: "Episode")
+    var number: Int?
+
     init() {}
-    init(show: ShowEntity) { self.show = show }
+    init(show: ShowEntity, season: Int?, number: Int?) {
+        self.show = show
+        self.season = season
+        self.number = number
+    }
 
     static var parameterSummary: some ParameterSummary {
         Summary("Mark the next episode of \(\.$show) watched")
@@ -36,25 +48,53 @@ struct MarkNextEpisodeIntent: AppIntent {
         }
         let client = MarqueeClient(server: server)
 
-        // Ask the server what's next rather than trusting a snapshot that may be
-        // hours old — the whole point is that this works from a locked screen.
-        let dashboard: Dashboard = try await client.get("dashboard")
-        guard let card = (dashboard.upNext + dashboard.stale)
-            .first(where: { $0.id == show.id }) else {
-            throw MarqueeIntentError.noSuchShow
-        }
-        guard let episode = card.nextEp else {
-            return .result(dialog: "\(card.displayTitle) is all caught up.")
+        let episode: NextEpisode
+        if let season, let number {
+            episode = NextEpisode(season: season, number: number)
+        } else {
+            // Ask the server what's next rather than trusting a snapshot that may be
+            // hours old — the whole point is that this works from a locked screen.
+            let dashboard: Dashboard = try await client.get("dashboard")
+            guard let card = (dashboard.upNext + dashboard.stale)
+                .first(where: { $0.id == show.id }) else {
+                throw MarqueeIntentError.noSuchShow
+            }
+            guard let next = card.nextEp else {
+                return .result(dialog: "\(card.displayTitle) is all caught up.")
+            }
+            episode = next
         }
         let response: MarkResponse = try await client.post(
             "show/\(show.id)/watch",
             body: MarkEpisodeRequest(season: episode.season, number: episode.number))
 
+        if let card = response.show { Self.advanceWidget(to: card) }
         MarqueeWidgetRefresh.request()
-        let remaining = response.show?.remaining ?? max(0, card.remaining - 1)
-        return .result(dialog: "Marked \(episode.code) of \(card.displayTitle) watched. \(remaining) to go.")
+        let remaining = response.show.map { " \($0.remaining) to go." } ?? ""
+        return .result(dialog: "Marked \(episode.code) of \(show.name) watched.\(remaining)")
     }
 
+    /// The widget draws from the snapshot, not the server, so the card just punched has
+    /// to move on there too.
+    private static func advanceWidget(to card: ShowCard) {
+        guard var snapshot = OfflineStore.shared.readWidgetSnapshot(),
+              let index = snapshot.upNext.firstIndex(where: { $0.id == card.id }) else { return }
+        var show = snapshot.upNext[index]
+        let waitingBefore = show.aired - show.watched
+        snapshot.episodesWaiting = max(0, snapshot.episodesWaiting - waitingBefore + card.remaining)
+        if let next = card.nextEp {
+            show.episodeCode = next.code
+            show.episodeTitle = next.title
+            show.season = next.season
+            show.number = next.number
+            show.watched = card.watched
+            show.aired = card.aired
+            snapshot.upNext[index] = show
+        } else {
+            snapshot.upNext.remove(at: index)
+        }
+        OfflineStore.shared.writeWidgetSnapshot(snapshot)
+    }
 }
 
 /// "What's up next?"
@@ -159,6 +199,12 @@ struct EndReadingSessionIntent: AppIntent {
         let stored = Self.storedPosition(position, for: live)
         _ = try await client.post("\(live.readingKind.path)/\(live.itemID)/session/end",
                                   body: EndSessionRequest(pos: stored), as: Empty.self)
+        if var snapshot = OfflineStore.shared.readWidgetSnapshot(),
+           let index = snapshot.reading.firstIndex(where: { $0.id == live.itemID && $0.kind == live.kind }) {
+            // Ending a session never moves the shelf backwards, server-side either.
+            snapshot.reading[index].progress = max(snapshot.reading[index].progress, stored)
+            OfflineStore.shared.writeWidgetSnapshot(snapshot)
+        }
         MarqueeWidgetRefresh.request()
 
         let title = live.title ?? "your book"
@@ -222,7 +268,7 @@ struct ShowEntityQuery: EntityQuery {
     func suggestedEntities() async throws -> [ShowEntity] {
         guard let server = Vault.load() else { return [] }
         let client = MarqueeClient(server: server)
-        guard let dashboard: Dashboard = try? await client.get("dashboard") else { return [] }
+        let dashboard: Dashboard = try await client.get("dashboard")
         return (dashboard.upNext + dashboard.stale).map {
             ShowEntity(id: $0.id, name: $0.displayTitle,
                        subtitle: $0.nextEp.map { next in "Next: \(next.code)" })
@@ -249,7 +295,7 @@ struct ReadingEntityQuery: EntityQuery {
     func suggestedEntities() async throws -> [ReadingEntity] {
         guard let server = Vault.load() else { return [] }
         let client = MarqueeClient(server: server)
-        guard let shelves: ReadingShelves = try? await client.get("reading") else { return [] }
+        let shelves: ReadingShelves = try await client.get("reading")
         return shelves.books.reading.map { ReadingEntity(id: $0.id, kind: "book", name: $0.displayTitle) }
             + shelves.manga.reading.map { ReadingEntity(id: $0.id, kind: "manga", name: $0.displayTitle) }
     }

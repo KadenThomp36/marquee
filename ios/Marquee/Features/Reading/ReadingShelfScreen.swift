@@ -15,10 +15,13 @@ struct ReadingShelfScreen: View {
     @State private var addQuery = ""
     @State private var bookResults: [BookSearchResult] = []
     @State private var mangaResults: [MangaSearchResult] = []
+    @State private var searchFailure: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var progressTarget: ReadingProgressTarget?
     @State private var showingStats = false
     @State private var undo: UndoToast?
+    /// Why the last quick-add didn't go through.
+    @State private var failure: String?
     @State private var incrementTick = 0
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
@@ -76,6 +79,10 @@ struct ReadingShelfScreen: View {
         .task { await loadActive() }
         .task { await session.loadBookRequestConfig() }
         .onChange(of: addQuery) { _, new in scheduleSearch(new) }
+        .onChange(of: kind) { _, _ in
+            searchFailure = nil
+            scheduleSearch(addQuery)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showingStats = true } label: {
@@ -86,6 +93,7 @@ struct ReadingShelfScreen: View {
         }
         .sensoryFeedback(.increase, trigger: incrementTick)
         .undoBanner($undo)
+        .failureBanner($failure)
         .sheet(isPresented: $showingStats) { ReadingStatsScreen() }
         .sheet(item: $progressTarget) { target in
             ReadingProgressSheet(target: target) { outcome in
@@ -199,6 +207,12 @@ struct ReadingShelfScreen: View {
     private var searchResults: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Results").mqEyebrowStyle().padding(.horizontal, MQ.gutter)
+            if let searchFailure {
+                Label(searchFailure, systemImage: "exclamationmark.triangle")
+                    .font(.mqCaption)
+                    .foregroundStyle(Color.mqVelvet)
+                    .padding(.horizontal, MQ.gutter)
+            }
             LazyVGrid(columns: columns, spacing: 16) {
                 if kind == .book {
                     ForEach(bookResults) { result in
@@ -284,9 +298,10 @@ struct ReadingShelfScreen: View {
     }
 
     private func loadActive() async {
-        guard let client = session.client else { return }
-        active = (try? await client.get("reading/active", as: ActiveSessionsResponse.self))?
-            .sessions ?? []
+        guard let client = session.client,
+              let response = try? await client.get("reading/active", as: ActiveSessionsResponse.self)
+        else { return }
+        active = response.sessions
     }
 
     private func scheduleSearch(_ text: String) {
@@ -295,39 +310,66 @@ struct ReadingShelfScreen: View {
         guard trimmed.count >= 3 else {
             bookResults = []
             mangaResults = []
+            searchFailure = nil
             return
         }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, let client = session.client else { return }
-            if kind == .book {
-                let response: BookSearchResponse? = try? await client.get(
-                    "books/search", query: ["q": trimmed])
-                if !Task.isCancelled { bookResults = response?.results ?? [] }
-            } else {
-                let response: MangaSearchResponse? = try? await client.get(
-                    "manga/search", query: ["q": trimmed])
-                if !Task.isCancelled { mangaResults = response?.results ?? [] }
+            do {
+                if kind == .book {
+                    let response: BookSearchResponse = try await client.get(
+                        "books/search", query: ["q": trimmed])
+                    guard !Task.isCancelled else { return }
+                    bookResults = response.results
+                    searchFailure = response.unavailable == true
+                        ? "Hardcover didn\u{2019}t answer. Try again in a moment." : nil
+                } else {
+                    let response: MangaSearchResponse = try await client.get(
+                        "manga/search", query: ["q": trimmed])
+                    guard !Task.isCancelled else { return }
+                    mangaResults = response.results
+                    searchFailure = nil
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                bookResults = []
+                mangaResults = []
+                searchFailure = error.localizedDescription
             }
         }
     }
 
-    private func addBook(_ result: BookSearchResult, state: ReadingState) async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("books/add",
-                                   body: AddBookRequest(from: result, state: state),
-                                   as: AddedResponse.self)
+    private func addBook(_ result: BookSearchResult, state: ReadingState) async -> Bool {
+        guard let client = session.client else { return false }
+        failure = nil
+        do {
+            try await client.post("books/add",
+                                  body: AddBookRequest(from: result, state: state),
+                                  as: AddedResponse.self)
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
         addQuery = ""
         await load(force: true)
+        return true
     }
 
-    private func addManga(_ result: MangaSearchResult, state: ReadingState) async {
-        guard let client = session.client else { return }
-        _ = try? await client.post("manga/add",
-                                   body: AddMangaRequest(id: result.id, state: state),
-                                   as: AddedResponse.self)
+    private func addManga(_ result: MangaSearchResult, state: ReadingState) async -> Bool {
+        guard let client = session.client else { return false }
+        failure = nil
+        do {
+            try await client.post("manga/add",
+                                  body: AddMangaRequest(id: result.id, state: state),
+                                  as: AddedResponse.self)
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
         addQuery = ""
         await load(force: true)
+        return true
     }
 
     private func perform(_ action: ReadingTile.Action, on item: ReadingItem) async {
@@ -364,6 +406,10 @@ struct ReadingShelfScreen: View {
                                       body: ReadingStateRequest(state: .finished, progress: total),
                                       as: Empty.self)
             } catch {
+                if let total {
+                    OfflineStore.shared.enqueue(PendingWrite(
+                        .readingProgress(kind: kind.path, itemID: item.id, progress: total)))
+                }
                 OfflineStore.shared.enqueue(PendingWrite(
                     .readingState(kind: kind.path, itemID: item.id, state: "finished")))
             }
@@ -408,16 +454,14 @@ struct ReadingShelfScreen: View {
                 if removedKind == .book { value.books = sections } else { value.manga = sections }
             }
             let request = RestoreReadingRequest(from: item, state: was?.state ?? .want)
-            do {
-                try await client.post("\(removedKind.path)/\(item.id)/restore",
-                                      body: request, as: Empty.self)
-            } catch {
-                // An older server has no /restore — the plain state write gets the
-                // title back on its shelf, if not its dates.
-                _ = try? await client.post("\(removedKind.path)/\(item.id)/state",
-                                           body: ReadingStateRequest(state: was?.state ?? .want,
-                                                                     progress: item.progress),
-                                           as: Empty.self)
+            let write = PendingWrite(
+                .readingRestore(kind: removedKind.path, itemID: item.id, request: request))
+            // Queued before it's sent: it replaces a remove that's still waiting, which
+            // would otherwise replay later and delete the title again.
+            OfflineStore.shared.enqueue(write)
+            if (try? await client.post("\(removedKind.path)/\(item.id)/restore",
+                                       body: request, as: Empty.self)) != nil {
+                OfflineStore.shared.remove(write.id)
             }
         }
     }
@@ -442,7 +486,11 @@ struct ReadingShelfScreen: View {
         case .discarded:
             break
         }
-        if target.live != nil { await loadActive() }
+        if let live = target.live {
+            // Every live outcome ends the session, whether or not the reload gets through.
+            active.removeAll { $0.id == live.id }
+            await loadActive()
+        }
         if let value = shelves.value { WidgetBridge.publish(reading: value, session: session) }
     }
 
@@ -665,7 +713,8 @@ struct AddableTile: View {
     let subtitle: String
     let score: Double?
     let route: Navigator.Route
-    let add: (ReadingState) async -> Void
+    /// False when the server didn't take it; the screen says why.
+    let add: (ReadingState) async -> Bool
 
     @State private var added = false
 
@@ -719,9 +768,9 @@ struct AddableTile: View {
     }
 
     private func button(_ symbol: String, _ label: String,
-                        action: @escaping () async -> Void) -> some View {
+                        action: @escaping () async -> Bool) -> some View {
         Button {
-            Task { await action(); added = true }
+            Task { added = await action() }
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .bold))

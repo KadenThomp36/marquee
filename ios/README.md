@@ -17,9 +17,10 @@ from the Devices panel in your existing web UI.
   against the 26.x SDK is killed by dyld before its first frame. 26.2 is the oldest
   version this has been verified on.
 - Xcode 27.1 or newer (the Duo APIs require the iOS 27.1 SDK), and [xcodegen](https://github.com/yonaskolb/XcodeGen).
-- A Marquee server running build `20260727a` or newer — that build adds the token and
-  pairing endpoints below. Older servers are detected and told to update rather than
-  failing with something cryptic.
+- A Marquee server running build `20261011a` or newer — that build adds the show shelves
+  (`GET /api/shows`) behind the Library tab. A server from before the token and pairing
+  endpoints below (`20260727a`) is detected and told to update rather than failing with
+  something cryptic.
 
 ## Building
 

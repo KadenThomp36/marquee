@@ -19,6 +19,7 @@ struct ReviewsSection: View {
     @State private var editing: EditingReview?
     @State private var replyingTo: Review?
     @State private var deleteTarget: Review?
+    @State private var deleteFailure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,6 +31,11 @@ struct ReviewsSection: View {
                                    onEdit: { editing = EditingReview(existing: mine) },
                                    onDelete: { deleteTarget = mine },
                                    onReply: { replyingTo = mine })
+                        if let deleteFailure {
+                            Label(deleteFailure, systemImage: "exclamationmark.triangle")
+                                .font(.mqCaption)
+                                .foregroundStyle(Color.mqVelvet)
+                        }
                     } else {
                         Button {
                             editing = EditingReview(existing: nil)
@@ -94,7 +100,7 @@ struct ReviewsSection: View {
         }
         .sheet(item: $replyingTo) { review in
             ReplyEditor(review: review) { body in
-                await reply(to: review, body: body)
+                try await reply(to: review, body: body)
             }
         }
         .confirmationDialog("Delete your review?", isPresented: .init(
@@ -122,6 +128,7 @@ struct ReviewsSection: View {
 
     private func post(rating: Int?, body: String) async {
         guard let client = session.client else { return }
+        deleteFailure = nil
         do {
             try await client.post("reviews/\(itemType)/\(itemID)",
                                   body: PostReviewRequest(rating: rating, body: body),
@@ -133,16 +140,21 @@ struct ReviewsSection: View {
         await load()
     }
 
-    private func reply(to review: Review, body: String) async {
+    private func reply(to review: Review, body: String) async throws {
         guard let client = session.client else { return }
-        _ = try? await client.post("review/\(review.id)/reply",
-                                   body: PostReplyRequest(body: body), as: Empty.self)
+        try await client.post("review/\(review.id)/reply",
+                              body: PostReplyRequest(body: body), as: Empty.self)
         await load()
     }
 
     private func delete(_ review: Review) async {
         guard let client = session.client else { return }
-        _ = try? await client.delete("review/\(review.id)", as: Empty.self)
+        deleteFailure = nil
+        do {
+            try await client.delete("review/\(review.id)", as: Empty.self)
+        } catch {
+            deleteFailure = error.localizedDescription
+        }
         await load()
     }
 }
@@ -298,6 +310,8 @@ private struct ReviewEditor: View {
     @State private var text = ""
     @State private var busy = false
 
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         NavigationStack {
             MarqueeScreen {
@@ -344,12 +358,12 @@ private struct ReviewEditor: View {
                     Button(draft.existing == nil ? "Post" : "Save") {
                         busy = true
                         Task {
-                            await save(rating, text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            await save(rating, trimmed)
                             dismiss()
                         }
                     }
                     .fontWeight(.bold)
-                    .disabled(busy || (rating == nil && text.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .disabled(busy || (rating == nil && trimmed.isEmpty))
                 }
             }
         }
@@ -363,10 +377,14 @@ private struct ReviewEditor: View {
 
 private struct ReplyEditor: View {
     let review: Review
-    let save: (String) async -> Void
+    let save: (String) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var busy = false
+    @State private var failure: String?
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -384,6 +402,11 @@ private struct ReplyEditor: View {
                         .background(Color.mqPanel, in: .rect(cornerRadius: MQ.radiusSmall))
                         .overlay(RoundedRectangle(cornerRadius: MQ.radiusSmall)
                             .strokeBorder(Color.mqHairline, lineWidth: 1))
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqVelvet)
+                    }
                     Spacer()
                 }
                 .padding(MQ.gutter)
@@ -394,13 +417,20 @@ private struct ReplyEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Post") {
+                        busy = true
+                        failure = nil
                         Task {
-                            await save(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                            dismiss()
+                            do {
+                                try await save(trimmed)
+                                dismiss()
+                            } catch {
+                                failure = error.localizedDescription
+                                busy = false
+                            }
                         }
                     }
                     .fontWeight(.bold)
-                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(busy || trimmed.isEmpty)
                 }
             }
         }

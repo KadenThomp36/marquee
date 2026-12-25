@@ -12,7 +12,7 @@ struct HistoryScreen: View {
     @State private var movieItems: [MovieHistoryItem] = []
     @State private var cursor: String?
     @State private var done = false
-    @State private var loading = false
+    @State private var error: String?
 
     enum Kind: String, CaseIterable, Identifiable {
         case tv = "Shows"
@@ -36,12 +36,17 @@ struct HistoryScreen: View {
 
                     if tab == .tv { tvTimeline } else { movieTimeline }
 
-                    if !done {
+                    if let error {
+                        // Clearing it brings the spinner back, and the spinner loads.
+                        LoadFailure(message: error) { self.error = nil }
+                    } else if !done {
                         ProgressView()
                             .tint(Color.mqBrass)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
-                            .task { await loadMore() }
+                            // Keyed, because the spinner outlives a tab switch, and a
+                            // page too short to push it off screen.
+                            .task(id: [tab.query, cursor]) { await loadMore() }
                     } else if tvGroups.isEmpty && movieItems.isEmpty {
                         EmptyLine("Nothing here yet.")
                     } else {
@@ -64,19 +69,12 @@ struct HistoryScreen: View {
 
     @ViewBuilder
     private var tvTimeline: some View {
-        var lastMonth = ""
-        var lastDay = ""
-        ForEach(tvGroups) { group in
-            let month = String(group.day.prefix(7))
-            let showMonth = month != lastMonth
-            let showDay = group.day != lastDay
-            let _ = {
-                lastMonth = month
-                lastDay = group.day
-            }()
+        let groups = tvGroups
+        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+            let previousDay = index > 0 ? groups[index - 1].day : ""
 
-            if showMonth { MonthRule(day: group.day) }
-            if showDay { DayRule(day: group.day) }
+            if group.day.prefix(7) != previousDay.prefix(7) { MonthRule(day: group.day) }
+            if group.day != previousDay { DayRule(day: group.day) }
 
             NavigationLink(value: Navigator.Route.show(group.showID)) {
                 HStack(spacing: 12) {
@@ -114,20 +112,13 @@ struct HistoryScreen: View {
 
     @ViewBuilder
     private var movieTimeline: some View {
-        var lastMonth = ""
-        var lastDay = ""
-        ForEach(movieItems) { item in
+        let items = movieItems
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             let day = String(item.watchedAt.prefix(10))
-            let month = String(day.prefix(7))
-            let showMonth = month != lastMonth
-            let showDay = day != lastDay
-            let _ = {
-                lastMonth = month
-                lastDay = day
-            }()
+            let previousDay = index > 0 ? String(items[index - 1].watchedAt.prefix(10)) : ""
 
-            if showMonth { MonthRule(day: day) }
-            if showDay { DayRule(day: day) }
+            if day.prefix(7) != previousDay.prefix(7) { MonthRule(day: day) }
+            if day != previousDay { DayRule(day: day) }
 
             NavigationLink(value: Navigator.Route.movie(item.id)) {
                 HStack(spacing: 12) {
@@ -203,43 +194,43 @@ struct HistoryScreen: View {
         movieItems = []
         cursor = nil
         done = false
+        error = nil
     }
 
+    /// Cancelled means the tab changed or the spinner scrolled away. Either way the
+    /// page is dropped, and the spinner asks again when it's next on screen.
     private func loadMore() async {
-        guard !loading, !done, let client = session.client else { return }
-        loading = true
-        defer { loading = false }
-
+        guard let client = session.client else { return }
         var query = ["type": tab.query]
         if let cursor { query["cursor"] = cursor }
 
-        if tab == .tv {
-            guard let page: TVHistoryPage = try? await client.get("history", query: query) else {
-                done = true
-                return
-            }
-            // A giant day can be split across pages; merge the halves rather than
-            // showing the same show twice under the same date.
-            for group in page.items {
-                if let index = tvGroups.firstIndex(where: {
-                    $0.day == group.day && $0.showID == group.showID
-                }) {
-                    tvGroups[index].eps.append(contentsOf: group.eps)
-                    tvGroups[index].minutes += group.minutes
-                } else {
-                    tvGroups.append(group)
+        do {
+            if tab == .tv {
+                let page: TVHistoryPage = try await client.get("history", query: query)
+                guard !Task.isCancelled else { return }
+                // A giant day can be split across pages; merge the halves rather than
+                // showing the same show twice under the same date.
+                for group in page.items {
+                    if let index = tvGroups.firstIndex(where: {
+                        $0.day == group.day && $0.showID == group.showID
+                    }) {
+                        tvGroups[index].eps.append(contentsOf: group.eps)
+                        tvGroups[index].minutes += group.minutes
+                    } else {
+                        tvGroups.append(group)
+                    }
                 }
+                cursor = page.cursor
+                done = page.cursor == nil
+            } else {
+                let page: MovieHistoryPage = try await client.get("history", query: query)
+                guard !Task.isCancelled else { return }
+                movieItems.append(contentsOf: page.items)
+                cursor = page.cursor
+                done = page.cursor == nil
             }
-            cursor = page.cursor
-            done = page.cursor == nil
-        } else {
-            guard let page: MovieHistoryPage = try? await client.get("history", query: query) else {
-                done = true
-                return
-            }
-            movieItems.append(contentsOf: page.items)
-            cursor = page.cursor
-            done = page.cursor == nil
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }
@@ -281,9 +272,11 @@ struct WatchedGridScreen: View {
 
     @Environment(Session.self) private var session
     @State private var items: [WatchedItem] = []
-    @State private var total = 0
+    /// Nil until the selected kind has answered.
+    @State private var total: Int?
     @State private var next: Int?
     @State private var loading = false
+    @State private var error: String?
     @State private var selected: String
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
@@ -323,9 +316,16 @@ struct WatchedGridScreen: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal, MQ.gutter)
 
-                    Text("\(total) \(selected == "shows" ? "series" : "films")")
-                        .mqEyebrowStyle()
-                        .padding(.horizontal, MQ.gutter)
+                    if let total {
+                        Text("\(total) \(selected == "shows" ? "series" : "films")")
+                            .mqEyebrowStyle()
+                            .padding(.horizontal, MQ.gutter)
+                    } else if error == nil {
+                        ProgressView()
+                            .tint(Color.mqBrass)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    }
 
                     ForEach(years, id: \.year) { group in
                         VStack(alignment: .leading, spacing: 10) {
@@ -351,11 +351,16 @@ struct WatchedGridScreen: View {
                         }
                     }
 
-                    if next != nil {
+                    if let error {
+                        LoadFailure(message: error) {
+                            if total == nil { await load() } else { await loadMore() }
+                        }
+                    } else if next != nil {
                         Button { Task { await loadMore() } } label: {
                             Text(loading ? "Loading…" : "Load more")
                         }
                         .buttonStyle(.mqChip)
+                        .disabled(loading)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
                     }
@@ -371,23 +376,38 @@ struct WatchedGridScreen: View {
 
     private func load() async {
         guard let client = session.client else { return }
+        let asked = selected
         items = []
+        total = nil
         next = nil
-        guard let page: WatchedPage = try? await client.get(
-            "watched/\(who)/\(selected)", query: ["limit": "48"]) else { return }
-        items = page.items
-        total = page.total
-        next = page.next
+        error = nil
+        do {
+            let page: WatchedPage = try await client.get("watched/\(who)/\(asked)",
+                                                         query: ["limit": "48"])
+            guard asked == selected else { return }
+            items = page.items
+            total = page.total
+            next = page.next
+        } catch {
+            if asked == selected, !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     private func loadMore() async {
-        guard let client = session.client, let offset = next else { return }
+        guard !loading, let client = session.client, let offset = next else { return }
+        let asked = selected
         loading = true
         defer { loading = false }
-        guard let page: WatchedPage = try? await client.get(
-            "watched/\(who)/\(selected)",
-            query: ["limit": "48", "offset": String(offset)]) else { return }
-        items.append(contentsOf: page.items)
-        next = page.next
+        error = nil
+        do {
+            let page: WatchedPage = try await client.get(
+                "watched/\(who)/\(asked)", query: ["limit": "48", "offset": String(offset)])
+            // The picker can move on while a page is in flight.
+            guard asked == selected, next == offset else { return }
+            items.append(contentsOf: page.items)
+            next = page.next
+        } catch {
+            if asked == selected { self.error = error.localizedDescription }
+        }
     }
 }

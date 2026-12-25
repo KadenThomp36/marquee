@@ -239,7 +239,7 @@ struct EpisodeScreen: View {
 
     private var shareURL: URL {
         session.server.map {
-            $0.baseURL.appendingPathComponent("#/show/\(showID)/e/\(season)/\(number)")
+            $0.baseURL.appendingPathComponent("show/\(showID)/e/\(season)/\(number)")
         } ?? URL(string: "https://example.invalid")!
     }
 

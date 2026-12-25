@@ -38,6 +38,8 @@ public actor SyncCoordinator {
 
         var celebrations: [Celebration] = []
         for write in queue {
+            // An undo or a newer write may have taken this one off the queue since the replay began.
+            guard OfflineStore.shared.pending().contains(where: { $0.id == write.id }) else { continue }
             do {
                 if let earned = try await perform(write, with: client) {
                     celebrations.append(contentsOf: earned)
@@ -82,8 +84,8 @@ public actor SyncCoordinator {
             return response.celebrate
 
         case let .rateShow(showID, rating):
-            try await client.post("show/\(showID)/follow",
-                                  body: FollowRequest(rating: rating), as: Empty.self)
+            let request = rating.map { FollowRequest(rating: $0) } ?? FollowRequest.clearRating
+            try await client.post("show/\(showID)/follow", body: request, as: Empty.self)
             return nil
 
         case let .archiveShow(showID, archived):
@@ -91,9 +93,11 @@ public actor SyncCoordinator {
                                   body: FollowRequest(archived: archived), as: Empty.self)
             return nil
 
-        case let .movieState(movieID, state, rating):
+        case let .movieState(movieID, state, rating, watchedAt, addedAt, clearsRating):
             try await client.post("movie/\(movieID)/state",
-                                  body: MovieStateRequest(state: state, rating: rating),
+                                  body: MovieStateRequest(state: state, rating: rating,
+                                                          watchedAt: watchedAt, addedAt: addedAt,
+                                                          clearsRating: clearsRating == true),
                                   as: Empty.self)
             return nil
 
@@ -124,6 +128,15 @@ public actor SyncCoordinator {
                 ? ReadingStateRequest.remove
                 : ReadingStateRequest(state: ReadingState(rawValue: state))
             try await client.post("\(kind)/\(itemID)/state", body: request, as: Empty.self)
+            return nil
+
+        case let .readingRestore(kind, itemID, request):
+            try await client.post("\(kind)/\(itemID)/restore", body: request, as: Empty.self)
+            return nil
+
+        case let .storyEnd(bookID, page):
+            try await client.post("book/\(bookID)/end",
+                                  body: StoryEndRequest(endPage: page), as: Empty.self)
             return nil
 
         case let .review(itemType, itemID, rating, body):

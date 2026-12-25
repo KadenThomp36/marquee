@@ -7,12 +7,6 @@ final class RefreshStretchDiagnosticTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -20,9 +14,7 @@ final class RefreshStretchDiagnosticTests: XCTestCase {
     }
 
     func testBannerDuringRefreshSpinner() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"))
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         app.launch()
         pair(host: host, user: user, secret: secret)

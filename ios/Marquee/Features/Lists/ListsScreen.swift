@@ -146,6 +146,9 @@ struct ListScreen: View {
     @State private var adding = false
     @State private var confirmingDelete = false
     @State private var members: [Person] = []
+    @State private var membersError: String?
+    /// Why the last change to the list itself didn't go through.
+    @State private var failure: String?
 
     enum ListSort: String, CaseIterable, Identifiable {
         case added = "Recently added"
@@ -200,6 +203,7 @@ struct ListScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 10)
                 }
+                .failureBanner($failure)
             } else if let error {
                 LoadFailure(message: error) { await load() }
             } else {
@@ -302,14 +306,19 @@ struct ListScreen: View {
                     .accessibilityAddTraits(picked ? .isSelected : [])
                 }
             }
+            if let membersError {
+                HStack(spacing: 12) {
+                    FailureLine(message: membersError)
+                    Spacer(minLength: 6)
+                    Button("Try again") { Task { await loadMembers() } }
+                        .buttonStyle(.mqChip)
+                }
+            }
             Text("No one picked means everyone in the household.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
         }
-        .task {
-            guard members.isEmpty, let client = session.client else { return }
-            members = (try? await client.get("members", as: MembersResponse.self))?.members ?? []
-        }
+        .task { await loadMembers() }
     }
 
     private var sortControl: some View {
@@ -326,7 +335,7 @@ struct ListScreen: View {
     }
 
     private var shareURL: URL? {
-        session.server.map { $0.baseURL.appendingPathComponent("#/list/\(listID)") }
+        session.server.map { $0.baseURL.appendingPathComponent("list/\(listID)") }
     }
 
     // MARK: - Actions
@@ -340,6 +349,16 @@ struct ListScreen: View {
             if list == nil { error = failure.errorDescription }
         } catch {
             if list == nil { self.error = error.localizedDescription }
+        }
+    }
+
+    private func loadMembers() async {
+        guard members.isEmpty, let client = session.client else { return }
+        do {
+            members = try await client.get("members", as: MembersResponse.self).members
+            membersError = nil
+        } catch {
+            if !Task.isCancelled { membersError = error.localizedDescription }
         }
     }
 
@@ -359,9 +378,16 @@ struct ListScreen: View {
 
     private func setVisibility(_ visibility: ListVisibility) async {
         guard let client = session.client else { return }
+        let previous = list?.visibility
         list?.visibility = visibility
-        _ = try? await client.post("list/\(listID)/visibility",
-                                   body: VisibilityRequest(visibility: visibility), as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("list/\(listID)/visibility",
+                                  body: VisibilityRequest(visibility: visibility), as: Empty.self)
+        } catch {
+            list?.visibility = previous
+            failure = error.localizedDescription
+        }
         await load()
     }
 
@@ -371,16 +397,42 @@ struct ListScreen: View {
         var shared = list.sharedWith ?? []
         if picked { shared.removeAll { $0 == id } } else { shared.append(id) }
         self.list?.sharedWith = shared
-        _ = try? await client.post("list/\(listID)/visibility",
-                                   body: VisibilityRequest(visibility: list.visibility ?? .public,
-                                                           sharedWith: shared),
-                                   as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("list/\(listID)/visibility",
+                                  body: VisibilityRequest(visibility: list.visibility ?? .public,
+                                                          sharedWith: shared),
+                                  as: Empty.self)
+        } catch {
+            self.list?.sharedWith = list.sharedWith
+            failure = error.localizedDescription
+            // Another chip may have been saved while this one was failing.
+            await load()
+        }
     }
 
     private func deleteList() async {
         guard let client = session.client else { return }
-        _ = try? await client.delete("list/\(listID)", as: Empty.self)
+        failure = nil
+        do {
+            try await client.delete("list/\(listID)", as: Empty.self)
+        } catch APIError.http(let status, _) where status == 404 {
+            // Already deleted on another device.
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         dismiss()
+    }
+}
+
+private struct FailureLine: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.mqCaption)
+            .foregroundStyle(Color.mqVelvet)
     }
 }
 
@@ -474,6 +526,7 @@ struct NewListSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var visibility: ListVisibility = .private
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -483,6 +536,8 @@ struct NewListSheet: View {
                         .font(.mqBody)
                         .padding(13)
                         .mqPanel()
+
+                    if let failure { FailureLine(message: failure) }
 
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(ListVisibility.allCases, id: \.self) { option in
@@ -535,10 +590,16 @@ struct NewListSheet: View {
 
     private func create() async {
         guard let client = session.client else { return }
-        _ = try? await client.post("lists",
-                                   body: CreateListRequest(name: name.trimmingCharacters(in: .whitespaces),
-                                                           visibility: visibility),
-                                   as: CreatedList.self)
+        failure = nil
+        do {
+            try await client.post("lists",
+                                  body: CreateListRequest(name: name.trimmingCharacters(in: .whitespaces),
+                                                          visibility: visibility),
+                                  as: CreatedList.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onCreated()
         dismiss()
     }
@@ -555,13 +616,16 @@ struct AddTitlesSheet: View {
     @State private var results: [SearchResult] = []
     @State private var added: Set<String> = []
     @State private var searchTask: Task<Void, Never>?
+    @State private var searchError: String?
+    /// Why the last title tapped couldn't go on the list.
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             MarqueeScreen {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(results) { result in
+                        ForEach(results, id: \.uniqueKey) { result in
                             Button { Task { await add(result) } } label: {
                                 HStack(spacing: 11) {
                                     PosterArt(url: result.poster, radius: 6).frame(width: 40)
@@ -586,7 +650,9 @@ struct AddTitlesSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        if results.isEmpty {
+                        if let searchError {
+                            LoadFailure(message: searchError) { schedule(query) }
+                        } else if results.isEmpty {
                             Text(query.count < 2 ? "Type to search shows and films."
                                                  : "No matches.")
                                 .font(.mqSub)
@@ -596,6 +662,7 @@ struct AddTitlesSheet: View {
                     }
                     .padding(MQ.gutter)
                 }
+                .failureBanner($failure)
             }
             .navigationTitle("Add titles")
             .navigationBarTitleDisplayMode(.inline)
@@ -613,21 +680,38 @@ struct AddTitlesSheet: View {
     private func schedule(_ text: String) {
         searchTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else { results = []; return }
+        guard trimmed.count >= 2 else { results = []; searchError = nil; return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let client = session.client else { return }
-            let response: SearchResponse? = try? await client.get("search", query: ["q": trimmed])
-            if !Task.isCancelled { results = response?.results ?? [] }
+            do {
+                let response: SearchResponse = try await client.get("search", query: ["q": trimmed])
+                guard !Task.isCancelled else { return }
+                results = response.results
+                searchError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                results = []
+                searchError = error.localizedDescription
+            }
         }
     }
 
     private func add(_ result: SearchResult) async {
         guard let client = session.client else { return }
         added.insert(result.uniqueKey)
-        _ = try? await client.post("list/\(listID)/item",
-                                   body: ListItemToggle(itemType: result.type, itemID: result.id),
-                                   as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("list/\(listID)/item",
+                                  body: ListItemToggle(itemType: result.type, itemID: result.id),
+                                  as: Empty.self)
+        } catch let refusal as APIError where !refusal.isTransient {
+            added.remove(result.uniqueKey)
+            failure = refusal.localizedDescription
+        } catch {
+            OfflineStore.shared.enqueue(PendingWrite(
+                .listToggle(listID: listID, itemType: result.type, itemID: result.id, remove: false)))
+        }
         await session.refreshListMembership()
         await onChanged()
     }

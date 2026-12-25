@@ -45,7 +45,10 @@ struct RemoteImage: View {
             }
             .clipped()
         .task(id: url) {
-            guard let parsed, ArtLoader.shared.cached(parsed) == nil else { return }
+            // `fetched` outranks the cache in `image`, so it has to follow the url even
+            // when there's nothing to download.
+            guard let parsed else { fetched = nil; return }
+            if let hit = ArtLoader.shared.cached(parsed) { fetched = hit; return }
             let loaded = await ArtLoader.shared.load(parsed)
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {

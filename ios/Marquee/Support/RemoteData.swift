@@ -52,9 +52,10 @@ public final class RemoteData<Value: Codable & Sendable & Equatable> {
         } catch let failure as APIError {
             // Offline with something cached isn't an error state — it's yesterday's
             // paper, and the caller says so in a footer rather than a red banner.
-            if value == nil { error = failure.errorDescription }
+            // Leaving the screen mid-request isn't one either: it loads again on return.
+            if value == nil, !Task.isCancelled { error = failure.errorDescription }
         } catch {
-            if value == nil { self.error = error.localizedDescription }
+            if value == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 

@@ -369,7 +369,7 @@ struct StatsSection: View {
             if let topRated = stats.topRated, !topRated.isEmpty {
                 ChartCard(title: "All-timers", badge: nil, subtitle: "your highest-rated") {
                     VStack(spacing: 0) {
-                        ForEach(topRated) { title in
+                        ForEach(Array(topRated.enumerated()), id: \.offset) { index, title in
                             HStack {
                                 Text(title.title)
                                     .font(.mqSub)
@@ -385,7 +385,7 @@ struct StatsSection: View {
                             }
                             .padding(.vertical, 7)
                             .accessibilityElement(children: .combine)
-                            if title.id != topRated.last?.id {
+                            if index < topRated.count - 1 {
                                 Divider().overlay(Color.mqHairline)
                             }
                         }
@@ -467,8 +467,7 @@ struct StatsSection: View {
 
 // MARK: - Ranked bars
 
-struct RankedBar: Identifiable {
-    let id = UUID()
+struct RankedBar {
     var name: String
     var value: Double
     var display: String
@@ -486,7 +485,7 @@ struct RankedBars: View {
 
     var body: some View {
         VStack(spacing: 9) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 HStack(spacing: 9) {
                     Text("\(index + 1)")
                         .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))

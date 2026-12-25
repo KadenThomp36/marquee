@@ -393,8 +393,12 @@ struct BookRequestControl: View {
 
     private func act(_ verb: String) async {
         guard let client = session.client, let id = request?.id else { return }
-        if let updated = try? await client.post("book-requests/\(id)/\(verb)", as: BookRequest.self) {
-            request = updated
+        failure = nil
+        notFound = false
+        do {
+            request = try await client.post("book-requests/\(id)/\(verb)", as: BookRequest.self)
+        } catch {
+            failure = error.localizedDescription
         }
     }
 
@@ -454,6 +458,7 @@ struct BookRequestsScreen: View {
     @State private var pending: ShelfmarkBook?
     @State private var creating: String?
     @State private var notice: String?
+    @State private var failure: String?
     @State private var createdTick = 0
     @FocusState private var searchFocused: Bool
 
@@ -544,12 +549,19 @@ struct BookRequestsScreen: View {
                     .symbolRenderingMode(.hierarchical)
                     .transition(.opacity)
             }
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.mqSub)
+                    .foregroundStyle(Color.mqVelvet)
+                    .transition(.opacity)
+            }
 
             searchBody
         }
         .padding(.horizontal, MQ.gutter)
         .padding(.top, 10)
         .animation(.easeOut(duration: 0.2), value: notice)
+        .animation(.easeOut(duration: 0.2), value: failure)
     }
 
     @ViewBuilder
@@ -713,6 +725,8 @@ struct BookRequestsScreen: View {
     private func create(_ book: ShelfmarkBook) async {
         guard let client = session.client else { return }
         creating = book.id
+        notice = nil
+        failure = nil
         defer { creating = nil }
         do {
             let created = try await client.post("book-requests", body: CreateBookRequest(book),
@@ -726,7 +740,7 @@ struct BookRequestsScreen: View {
                 createdTick += 1
             }
         } catch {
-            notice = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
     }
 }
@@ -904,8 +918,9 @@ struct BookRequestDetailSheet: View {
     private var shown: BookRequest? { current ?? request }
     private var phase: BookRequestPhase? { shown?.phase }
     private var canManage: Bool { shown?.isMine == true || session.me?.isAdmin == true }
-    private var copy: BookRequestCopy? { detail?.copy ?? shown?.copy }
-    private var choices: [BookRequestChoice] { detail?.choices ?? [] }
+    private var copy: BookRequestCopy? { shown?.copy }
+    /// Only the detail fetch and a pick send these, so a retry falls back to the fetch.
+    private var choices: [BookRequestChoice] { current?.choices ?? detail?.choices ?? [] }
     /// The book sits in Calibre, either because this request put it there or because
     /// it came in some other way.
     private var isInCalibre: Bool { inCalibre != nil || phase == .done }
@@ -1131,7 +1146,7 @@ struct BookRequestDetailSheet: View {
 
     private var deleteTitle: String {
         guard let shown else { return "Delete this request?" }
-        return shown.isMine ? "Delete your request?" : "Delete \(shown.requestedBy ?? "their")\u{2019}s request?"
+        return shown.isMine ? "Delete your request?" : "Delete \(shown.requestedBy.map { "\($0)\u{2019}s" } ?? "their") request?"
     }
 
     private var deleteMessage: String {

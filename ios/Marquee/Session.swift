@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import os
 
 /// App-wide state: who we're paired with, who we are, and the queue of celebrations
 /// waiting to be shown. Everything that needs the server goes through `client`, which
@@ -37,6 +38,8 @@ public final class Session {
     /// screening room — so Home refetches instead of showing the old card.
     public private(set) var watchRevision = 0
 
+    private let logger = Logger(subsystem: "dev.kadenthompson.marquee", category: "session")
+
     public var client: MarqueeClient? { server.map { MarqueeClient(server: $0) } }
     public var isPaired: Bool { server != nil }
 
@@ -66,8 +69,8 @@ public final class Session {
         server = stored
         me = Person(id: nil, username: stored.username, displayName: stored.displayName,
                     avatar: nil, banner: nil, features: nil, isAdmin: stored.isAdmin, isMe: true)
+        // MainTabView re-reads /api/me as soon as it appears.
         phase = .ready
-        await refreshMe()
     }
 
     /// Re-read `/api/me`: it's the session check *and* the source of the feature flags
@@ -85,9 +88,13 @@ public final class Session {
                 Vault.save(server)
             }
         } catch APIError.unauthorized {
+            OfflineStore.shared.keep(for: client.server.username)
             signOutLocally(reason: "That device was unpaired from the server.")
-        } catch {
+        } catch let error as APIError where error.isTransient {
             // Offline: keep going with what the Keychain remembered.
+        } catch {
+            // Carry on the same way, but `me` may be missing its feature flags.
+            logger.error("couldn't refresh /api/me: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -98,6 +105,7 @@ public final class Session {
         guard status == errSecSuccess else {
             throw VaultError.keychain(status)
         }
+        OfflineStore.shared.claim(for: server.username)
         self.server = server
         self.me = person
         signedOutReason = nil
@@ -119,10 +127,13 @@ public final class Session {
         // Art is cached to disk now, and some of it — banners, uploads — came from
         // the server itself. Unpairing forgets everything, including the pictures.
         ArtLoader.shared.clear()
+        WidgetBridge.clear()
+        Notifications.shared.clearAll()
         server = nil
         me = nil
         listMembership = [:]
         requestConfig = nil
+        bookRequestConfig = nil
         celebrationQueue = []
         signedOutReason = reason
         phase = .unpaired
@@ -149,11 +160,13 @@ public final class Session {
     /// Asked again on `force` — an admin can switch the downloader on mid-session.
     public func loadBookRequestConfig(force: Bool = false) async {
         guard force || bookRequestConfig == nil, let client else { return }
-        if let fresh = try? await client.get("book-requests/config", as: BookRequestConfig.self) {
-            bookRequestConfig = fresh
-        } else if bookRequestConfig == nil {
+        do {
+            bookRequestConfig = try await client.get("book-requests/config", as: BookRequestConfig.self)
+        } catch APIError.http(status: 404, detail: _) {
             // An older server has no such endpoint: treat it as off.
             bookRequestConfig = BookRequestConfig(enabled: false)
+        } catch {
+            // Not an answer: leave it as it was, so the next screen asks again.
         }
     }
 

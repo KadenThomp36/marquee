@@ -41,9 +41,7 @@ struct RecapScreen: View {
                     ProgressView().tint(Color.mqBrass)
                 }
             }
-            .overlay(alignment: .top) {
-                if !slides.isEmpty { segments(step: spread == nil ? 1 : 2) }
-            }
+            .overlay(alignment: .top) { topBar(step: spread == nil ? 1 : 2) }
         }
         .environment(\.colorScheme, .dark)
         .navigationBarBackButtonHidden(true)
@@ -106,17 +104,10 @@ struct RecapScreen: View {
                     : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
     }
 
-    private func segments(step: Int) -> some View {
+    /// The bar stays up with no show to run: its Close is the only way out.
+    private func topBar(step: Int) -> some View {
         HStack(spacing: 12) {
-            HStack(spacing: 4) {
-                ForEach(slides.indices, id: \.self) { slot in
-                    Capsule()
-                        .fill(slot <= index + (step - 1) ? RecapGel.ink : RecapGel.ink.opacity(0.22))
-                        .frame(height: 3)
-                }
-            }
-            .accessibilityElement()
-            .accessibilityLabel("Slide \(index + 1) of \(slides.count)")
+            if slides.isEmpty { Spacer() } else { segments(visibleSlots(step: step)) }
             Button { close() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
@@ -130,6 +121,20 @@ struct RecapScreen: View {
         }
         .padding(.horizontal, MQ.gutter)
         .padding(.top, 8)
+    }
+
+    private func segments(_ visible: Range<Int>) -> some View {
+        HStack(spacing: 4) {
+            ForEach(slides.indices, id: \.self) { slot in
+                Capsule()
+                    .fill(slot < visible.upperBound ? RecapGel.ink : RecapGel.ink.opacity(0.22))
+                    .frame(height: 3)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(visible.count == 2
+            ? "Slides \(visible.lowerBound + 1) and \(visible.upperBound) of \(slides.count)"
+            : "Slide \(visible.upperBound) of \(slides.count)")
     }
 
     /// Left third goes back, the rest goes on — the grammar every story uses. Buttons
@@ -166,10 +171,14 @@ struct RecapScreen: View {
         isMe ? (session.me?.name ?? "") : (username ?? "")
     }
 
-    private func visible(step: Int) -> [RecapSlide] {
+    /// The slots on screen: a spread always opens on an even one, whatever `index` was
+    /// when the phone unfolded.
+    private func visibleSlots(step: Int) -> Range<Int> {
         let start = step == 2 ? index - index % 2 : index
-        return Array(slides[start..<min(slides.count, start + step)])
+        return start..<min(slides.count, start + step)
     }
+
+    private func visible(step: Int) -> [RecapSlide] { Array(slides[visibleSlots(step: step)]) }
 
     /// The unanswered quiz is on screen — its own buttons take the taps.
     private func onQuiz(step: Int) -> Bool { quizAnswer == nil && visible(step: step).contains(.quiz) }
@@ -204,13 +213,14 @@ struct RecapScreen: View {
         let path = isMe ? "recap/\(year)" : "profile/\(username ?? "")/recap/\(year)"
         do {
             let fresh: Recap = try await client.get(path)
-            recap = fresh
+            // A locked year has no data either.
+            recap = fresh.hasData ? fresh : nil
             failure = fresh.locked == true
                 ? "\(year)'s Year in Review premieres \(fresh.release.map { "on " + MQTime.medium($0) } ?? "at the end of the year")."
-                : fresh.hasData == false ? "There's nothing to look back on for \(year) yet." : nil
-            if fresh.locked == true { recap = nil }
-            // Seeing it counts as seen, so it doesn't pop up again on any device.
-            if isMe, fresh.hasData == true {
+                : fresh.hasData ? nil : "There's nothing to look back on for \(year) yet."
+            // Seeing it counts as seen, even an empty one, so it doesn't pop up again on
+            // any device.
+            if isMe, fresh.locked != true {
                 _ = try? await client.post("recap/\(year)/seen", as: Empty.self)
             }
         } catch let error as APIError {

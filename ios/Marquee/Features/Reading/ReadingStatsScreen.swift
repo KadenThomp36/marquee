@@ -22,7 +22,9 @@ struct ReadingStatsScreen: View {
                             if session.me?.features?.tracksManga == true, let manga = value.manga {
                                 block("Manga", manga, unit: "chapters")
                             }
-                        } else if stats.isEmpty {
+                        } else if let error = stats.error {
+                            LoadFailure(message: error) { await load() }
+                        } else {
                             VStack(spacing: 12) {
                                 ForEach(0..<3, id: \.self) { _ in SkeletonBlock(height: 92) }
                             }
@@ -182,9 +184,10 @@ struct ReadingStatsScreen: View {
 // MARK: - Shared stat pieces
 
 struct StatTile: Identifiable {
-    let id = UUID()
+    var id: String { label }
     var value: String
     var unit: String?
+    /// Unique within a grid: it's what keeps a tile the same tile between body passes.
     var label: String
     var detail: String?
     var tint: Color

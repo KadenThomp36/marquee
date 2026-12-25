@@ -15,7 +15,7 @@ struct ArtworkGallery: View {
     @State private var artwork: ArtworkResponse?
     @State private var index = 0
     @State private var paged: Int?
-    @State private var loadFailed = false
+    @State private var error: String?
     @State private var chromeVisible = true
 
     private var images: [Artwork] { artwork?.all ?? [] }
@@ -25,7 +25,10 @@ struct ArtworkGallery: View {
             Color.black.ignoresSafeArea()
 
             if images.isEmpty {
-                if loadFailed {
+                if let error {
+                    LoadFailure(message: error) { await load() }
+                        .environment(\.colorScheme, .dark)
+                } else if artwork != nil {
                     ContentUnavailableView("No other artwork",
                                            systemImage: "photo.on.rectangle",
                                            description: Text("TMDB doesn't have any more art for this one."))
@@ -61,11 +64,12 @@ struct ArtworkGallery: View {
                 }
             }
 
-            if chromeVisible, !images.isEmpty {
+            // The bar stays up with no art to show: its Close is the only way out.
+            if chromeVisible {
                 VStack {
                     topBar
                     Spacer()
-                    thumbnailStrip
+                    if !images.isEmpty { thumbnailStrip }
                 }
                 .transition(.opacity)
             }
@@ -82,10 +86,12 @@ struct ArtworkGallery: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text("\(index + 1) / \(images.count)")
-                    .font(.mqCaption)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .monospacedDigit()
+                if !images.isEmpty {
+                    Text("\(index + 1) / \(images.count)")
+                        .font(.mqCaption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .monospacedDigit()
+                }
                 Button { dismiss() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 15, weight: .bold))
@@ -139,12 +145,12 @@ struct ArtworkGallery: View {
     }
 
     private func load() async {
-        guard let client = session.client else { loadFailed = true; return }
+        guard let client = session.client else { return }
+        error = nil
         do {
             artwork = try await client.get("images/\(itemType)/\(itemID)", as: ArtworkResponse.self)
-            if artwork?.count == 0 { loadFailed = true }
         } catch {
-            loadFailed = true
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

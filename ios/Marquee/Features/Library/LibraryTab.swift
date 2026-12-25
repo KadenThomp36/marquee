@@ -61,7 +61,7 @@ struct LibraryTab: View {
                         prompt: "Filter your library")
             .marqueeDestinations()
         }
-        .routed(into: $path)
+        .routed(into: $path, tab: .library)
         .onChange(of: available) { _, _ in
             if !available.contains(section) { section = .shows }
         }
@@ -205,18 +205,23 @@ struct FilmsShelf: View {
                 shelves.watchlist.insert(moved, at: 0)
             }
         }
+        let queued: PendingWrite?
         do {
             try await client.post("movie/\(film.id)/state",
                                   body: MovieStateRequest(state: action), as: Empty.self)
+            queued = nil
         } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .movieState(movieID: film.id, state: action, rating: nil)))
+            let write = PendingWrite(.movieState(movieID: film.id, state: action, rating: nil))
+            OfflineStore.shared.enqueue(write)
+            queued = write
         }
         guard action == "none" else { return }
         // Removing drops the rating and the watch date with it, so the undo hands
         // both back rather than re-adding a blank film.
         let was = spot
         undo = UndoToast(message: "Removed \(film.displayTitle)") {
+            // A removal still waiting to be sent would take the film away again.
+            if let queued { OfflineStore.shared.remove(queued.id) }
             data.mutate { shelves in
                 if was?.watched == true {
                     shelves.watched.insert(film, at: min(was?.index ?? 0, shelves.watched.count))
@@ -224,13 +229,18 @@ struct FilmsShelf: View {
                     shelves.watchlist.insert(film, at: min(was?.index ?? 0, shelves.watchlist.count))
                 }
             }
-            _ = try? await client.post(
-                "movie/\(film.id)/state",
-                body: MovieStateRequest(state: film.state ?? (was?.watched == true ? "watched" : "watchlist"),
-                                        rating: film.rating,
-                                        watchedAt: film.watchedAt,
-                                        addedAt: film.addedAt),
-                as: Empty.self)
+            let state = film.state ?? (was?.watched == true ? "watched" : "watchlist")
+            do {
+                try await client.post("movie/\(film.id)/state",
+                                      body: MovieStateRequest(state: state, rating: film.rating,
+                                                              watchedAt: film.watchedAt,
+                                                              addedAt: film.addedAt),
+                                      as: Empty.self)
+            } catch {
+                OfflineStore.shared.enqueue(PendingWrite(
+                    .movieState(movieID: film.id, state: state, rating: film.rating,
+                                watchedAt: film.watchedAt, addedAt: film.addedAt)))
+            }
         }
     }
 }
@@ -363,95 +373,6 @@ private struct FilmTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-}
-
-/// Every show you've watched anything of, newest first, with how far in you are.
-///
-/// What the Shows side of the Library was before the server grew `/api/shows`; kept
-/// as the fallback for a server that hasn't been updated yet.
-struct LegacyShowsGrid: View {
-    var query: String = ""
-
-    @Environment(Session.self) private var session
-    @State private var data = RemoteData<WatchedPage>(cacheKey: "watched-shows")
-    @State private var loadingMore = false
-
-    @Environment(\.dynamicTypeSize) private var gridTypeSize
-
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12)
-
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if let page = data.value {
-                    let items = query.isEmpty ? page.items : page.items.filter {
-                        $0.displayTitle.localizedCaseInsensitiveContains(query)
-                    }
-
-                    Text(query.isEmpty ? "\(page.total) series"
-                                       : "\(items.count) of \(page.total) series")
-                        .mqEyebrowStyle()
-                        .padding(.horizontal, MQ.gutter)
-
-                    if items.isEmpty {
-                        EmptyLine("No series matches \u{201C}\(query)\u{201D}.")
-                    }
-
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(items) { item in
-                            WatchedTile(item: item, kind: "shows")
-                        }
-                    }
-                    .padding(.horizontal, MQ.gutter)
-
-                    if page.next != nil {
-                        Button {
-                            Task { await loadMore() }
-                        } label: {
-                            Text(loadingMore ? "Loading…" : "Load more")
-                        }
-                        .buttonStyle(.mqChip)
-                        .disabled(loadingMore)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 6)
-                    }
-                } else if data.isEmpty {
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(0..<12, id: \.self) { _ in
-                            SkeletonBlock(height: 160, radius: MQ.radiusSmall)
-                        }
-                    }
-                    .padding(.horizontal, MQ.gutter)
-                }
-            }
-            .padding(.vertical, 6)
-        }
-        .refreshable { await load(force: true) }
-        .task { await load() }
-    }
-
-    private func load(force: Bool = false) async {
-        guard let client = session.client else { return }
-        await data.load(force: force) {
-            try await client.get("watched/me/shows", query: ["limit": "48"], as: WatchedPage.self)
-        }
-    }
-
-    private func loadMore() async {
-        guard let client = session.client, let offset = data.value?.next else { return }
-        loadingMore = true
-        defer { loadingMore = false }
-        guard let page: WatchedPage = try? await client.get(
-            "watched/me/shows", query: ["limit": "48", "offset": String(offset)]) else { return }
-        data.mutate { current in
-            current.items.append(contentsOf: page.items)
-            current.next = page.next
-        }
     }
 }
 

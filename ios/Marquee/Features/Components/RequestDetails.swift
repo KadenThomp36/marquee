@@ -394,7 +394,7 @@ struct RequestDetailsPanel: View {
     private var confirmTitle: String {
         guard let confirming else { return "Delete this request?" }
         if confirming.mine == true { return "Delete your request?" }
-        return "Delete \(confirming.requestedBy ?? "their")\u{2019}s request?"
+        return "Delete \(confirming.requestedBy.map { "\($0)\u{2019}s" } ?? "their") request?"
     }
 
     private func load() async {
@@ -404,8 +404,11 @@ struct RequestDetailsPanel: View {
             return
         }
         guard let client = session.client else { return }
-        if let fetched = try? await client.get("request/detail/\(itemType)/\(itemID)", as: RequestDetail.self) {
-            detail = fetched
+        do {
+            detail = try await client.get("request/detail/\(itemType)/\(itemID)", as: RequestDetail.self)
+            failure = nil
+        } catch {
+            if detail == nil, !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 

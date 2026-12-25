@@ -15,6 +15,10 @@ struct MarqueeApp: App {
 
     init() {
         BackgroundRefresh.register(id: refreshTaskID)
+        // Without a delegate installed, a notification raised while the app is open
+        // never appears and tapping one does nothing. It has to be there before launch
+        // finishes, or the tap that opened the app is lost.
+        Notifications.shared.start()
     }
 
     var body: some Scene {
@@ -23,10 +27,7 @@ struct MarqueeApp: App {
                 .environment(session)
                 .refreshesOrientationsWithSizeClass()
                 .tint(.mqBrass)
-                // Without a delegate installed, a notification raised while the app is
-                // open never appears and tapping one does nothing.
                 .task {
-                    Notifications.shared.start()
                     // Also queue one on launch, not only on the way out — an app that
                     // is opened and never backgrounded would otherwise never ask.
                     BackgroundRefresh.schedule(id: refreshTaskID)

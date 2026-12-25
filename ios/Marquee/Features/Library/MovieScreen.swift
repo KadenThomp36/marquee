@@ -188,7 +188,7 @@ struct MovieScreen: View {
     }
 
     private var shareURL: URL {
-        session.server.map { $0.baseURL.appendingPathComponent("#/movie/\(movieID)") }
+        session.server.map { $0.baseURL.appendingPathComponent("movie/\(movieID)") }
             ?? URL(string: "https://example.invalid")!
     }
 
@@ -246,15 +246,17 @@ struct MovieScreen: View {
     }
 
     private func rate(_ value: Int?) async {
-        guard let client = session.client, let value else { return }
+        guard let client = session.client else { return }
         movie?.myRating = value
         do {
             try await client.post("movie/\(movieID)/state",
-                                  body: MovieStateRequest(state: "watched", rating: value),
+                                  body: MovieStateRequest(state: "watched", rating: value,
+                                                          clearsRating: value == nil),
                                   as: Empty.self)
         } catch {
             OfflineStore.shared.enqueue(PendingWrite(
-                .movieState(movieID: movieID, state: "watched", rating: value)))
+                .movieState(movieID: movieID, state: "watched", rating: value,
+                            clearsRating: value == nil)))
         }
     }
 }

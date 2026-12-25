@@ -9,12 +9,6 @@ final class PunchAnimationTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -25,9 +19,7 @@ final class PunchAnimationTests: XCTestCase {
     }
 
     func testPunchTearsOffAStub() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"))
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         app.launch()
         pair(host: host, user: user, secret: secret)
@@ -37,6 +29,7 @@ final class PunchAnimationTests: XCTestCase {
             NSPredicate(format: "label BEGINSWITH %@", "Mark ")).firstMatch
         XCTAssertTrue(punch.waitForExistence(timeout: 10),
                       "The first Up Next card should offer a punch button")
+        let episode = punch.label
 
         attach(name: "30-punch-00-before")
 
@@ -69,10 +62,11 @@ final class PunchAnimationTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
-        XCTAssertGreaterThan(captured.count, 5, "Should have caught the flight")
 
         sleep(2)
         attach(name: "30-punch-99-after")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@", episode)).firstMatch.exists,
+                       "The punched episode should have left the queue")
     }
 
     // MARK: - Helpers

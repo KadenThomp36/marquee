@@ -63,10 +63,8 @@ struct MainTabView: View {
         .onChange(of: hinge.posture) { _, posture in
             if posture != .halfOpen { leftScreeningRoom = false }
         }
-        .task(id: session.me?.features?.tracksReading) {
-            // The Library tab's Reading section appears and disappears with the
-            // per-user feature flag, so keep /api/me fresh.
-            await session.refreshMe()
-        }
+        // The first load of /api/me after a launch or a sign-in: the feature flags in it
+        // decide whether the Library has Reading and Games at all.
+        .task { await session.refreshMe() }
     }
 }

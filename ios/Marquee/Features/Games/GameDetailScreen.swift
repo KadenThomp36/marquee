@@ -130,13 +130,16 @@ struct GameDetailScreen: View {
         }
         let ttb = detail.item.ttb
         let finished = detail.state?.completed == true || detail.state?.state == GameShelfState.finished.rawValue
-        let goal = finished ? (ttb?.complete ?? ttb?.extra ?? ttb?.main) : (ttb?.main ?? ttb?.extra)
-        if let goal, goal > 0, minutes > 0 {
-            let fraction = min(1, Double(minutes) / 60 / goal)
+        let main = ttb?.main.map { (hours: $0, label: "Main story") }
+        let extra = ttb?.extra.map { (hours: $0, label: "With extras") }
+        let complete = ttb?.complete.map { (hours: $0, label: "To 100%") }
+        let goal = finished ? (complete ?? extra ?? main) : (main ?? extra)
+        if let goal, goal.hours > 0, minutes > 0 {
+            let fraction = min(1, Double(minutes) / 60 / goal.hours)
             cells.append(.init(value: "\(Int((fraction * 100).rounded()))%",
-                               label: finished && ttb?.complete != nil ? "To 100%" : "Main story",
+                               label: goal.label,
                                fraction: fraction,
-                               accessibility: "\(Int((fraction * 100).rounded())) percent of about \(Int(goal)) hours"))
+                               accessibility: "\(Int((fraction * 100).rounded())) percent of about \(Int(goal.hours)) hours"))
         } else if let last = detail.state?.lastPlayedAt, let date = MQTime.date(from: last) {
             cells.append(.init(value: relativeDay(date), label: "Last played"))
         }

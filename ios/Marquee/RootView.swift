@@ -7,6 +7,14 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// This year's Year in Review, presented by itself once after it premieres.
     @State private var premiere: RecapPremiere?
+    /// A recap that's due but hasn't gone up yet.
+    @State private var duePremiere: RecapPremiere?
+
+    /// The due recap, once no finish-line fanfare is playing: the cover would hide the
+    /// fanfare, which still counts as seen when its time runs out.
+    private var curtainCall: RecapPremiere? {
+        session.celebrationQueue.isEmpty ? duePremiere : nil
+    }
 
     var body: some View {
         Group {
@@ -37,10 +45,20 @@ struct RootView: View {
             await SyncCoordinator.shared.replayPending(session: session)
             await checkPremiere()
         }
+        .task(id: curtainCall) {
+            guard let curtainCall else { return }
+            // let the app settle before the curtain goes up
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            duePremiere = nil
+            if session.phase == .ready { premiere = curtainCall }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, session.phase == .ready else { return }
-            // Plex may have finished a season for you while you were away.
+            // Plex may have finished a season for you while you were away, or a feature
+            // been switched on from another device.
             Task {
+                await session.refreshMe()
                 await session.checkCelebrations()
                 await SyncCoordinator.shared.replayPending(session: session)
                 await checkPremiere()
@@ -55,12 +73,10 @@ extension RootView {
     /// every device: whichever one you open first.
     fileprivate func checkPremiere() async {
         guard premiere == nil, session.phase == .ready, let client = session.client,
-              let index: RecapIndex = try? await client.get("recap"), let year = index.autoshow
+              let index: RecapIndex = try? await client.get("recap"), let year = index.autoshow,
+              premiere == nil
         else { return }
-        // let the app settle (and any finish-line fanfare play) before the curtain goes up
-        try? await Task.sleep(for: .seconds(1.2))
-        guard premiere == nil, session.phase == .ready else { return }
-        premiere = RecapPremiere(year: year)
+        duePremiere = RecapPremiere(year: year)
     }
 }
 

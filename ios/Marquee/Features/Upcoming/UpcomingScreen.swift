@@ -86,6 +86,8 @@ struct UpcomingScreen: View {
                             ForEach(0..<5, id: \.self) { _ in SkeletonBlock(height: 68) }
                         }
                         .padding(.horizontal, MQ.gutter)
+                    } else if let error = data.error {
+                        LoadFailure(message: error) { await load(force: true) }
                     }
                     if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
                 }
@@ -145,9 +147,12 @@ struct UpcomingScreen: View {
         }
         // Hand the air dates to the system while we have them. These fire on the day
         // whether or not the app is ever opened again, which is the only part of
-        // notifications that doesn't depend on iOS granting a background slot.
-        if let episodes = data.value?.episodes {
-            await Notifications.shared.scheduleAirDates(episodes)
+        // notifications that doesn't depend on iOS granting a background slot. Without
+        // an answer about the preference, whatever is already scheduled stands.
+        if let episodes = data.value?.episodes,
+           let response = try? await client.get("notifications/prefs", as: NotificationPrefsResponse.self),
+           let airing = response.prefs.first(where: { $0.type == "airing" }) {
+            await Notifications.shared.scheduleAirDates(episodes, for: airing)
         }
     }
 }

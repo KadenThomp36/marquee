@@ -7,12 +7,6 @@ final class ChartScrubDiagnosticTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -35,9 +29,7 @@ final class ChartScrubDiagnosticTests: XCTestCase {
     // MARK: - The scrub
 
     private func scrubAndShoot(appearance: XCUIDevice.Appearance, prefix: String) throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"))
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         XCUIDevice.shared.appearance = appearance
         app.launch()
@@ -73,12 +65,10 @@ final class ChartScrubDiagnosticTests: XCTestCase {
             nudges += 1
         }
         XCTAssertLessThan(chart.frame.maxY, safeBottom, "chart should sit above the tab bar")
-        sleep(1)
 
         // A tap selects that x-value and the selection persists after the finger
         // lifts, so the readout can be photographed at idle — no racing frames.
         chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
-        sleep(2)
         attach(app.screenshot().image, name: "\(prefix)-selected")
     }
 

@@ -22,6 +22,8 @@ struct ReadingDetailScreen: View {
 
     @State private var detail: ReadingDetail?
     @State private var error: String?
+    /// Why the last change didn't go through. `error` is only for a page that never loaded.
+    @State private var failure: String?
     @State private var editingSession: ReadingSession?
     @State private var showingMatches = false
     @State private var busy = false
@@ -70,6 +72,7 @@ struct ReadingDetailScreen: View {
         .navigationTitle(item?.displayTitle ?? (kind == .book ? "Book" : "Manga"))
         .navigationBarTitleDisplayMode(.inline)
         .environment(gate)
+        .failureBanner($failure)
         .onChange(of: state?.state) { _, value in gate.earned = value == ReadingState.finished.rawValue }
         .task { await load() }
         .sheet(item: $editingSession) { entry in
@@ -685,7 +688,12 @@ struct ReadingDetailScreen: View {
 
     private func save(_ request: ReadingStateRequest) async {
         guard let client = session.client, let id = item?.id else { return }
-        _ = try? await client.post("\(kind.path)/\(id)/state", body: request, as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("\(kind.path)/\(id)/state", body: request, as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+        }
         await load()
     }
 
@@ -721,35 +729,50 @@ struct ReadingDetailScreen: View {
         guard let client = session.client, let id = item?.id else { return }
         busy = true
         defer { busy = false }
-        _ = try? await client.post("\(kind.path)/\(id)/session/start",
-                                   as: SessionStartResponse.self)
+        failure = nil
+        do {
+            try await client.post("\(kind.path)/\(id)/session/start", as: SessionStartResponse.self)
+        } catch {
+            failure = error.localizedDescription
+        }
         await load()
     }
 
     private func add(_ state: ReadingState) async {
         guard let client = session.client, let item else { return }
-        if kind == .book, let hcID = item.hcID {
-            let request = AddBookRequest(
-                from: BookSearchResult(hcID: hcID, title: item.title, author: item.author,
-                                       year: item.year, pages: item.pages, cover: item.cover,
-                                       series: item.series, seriesPos: item.seriesPos,
-                                       communityRating: item.communityRating, ratingsCount: nil,
-                                       genres: item.genres, desc: item.desc, slug: item.slug),
-                state: state)
-            _ = try? await client.post("books/add", body: request, as: AddedResponse.self)
-        } else if kind == .manga, let id = item.id {
-            _ = try? await client.post("manga/add",
-                                       body: AddMangaRequest(id: id, state: state),
-                                       as: AddedResponse.self)
+        failure = nil
+        do {
+            if kind == .book, let hcID = item.hcID {
+                let request = AddBookRequest(
+                    from: BookSearchResult(hcID: hcID, title: item.title, author: item.author,
+                                           year: item.year, pages: item.pages, cover: item.cover,
+                                           series: item.series, seriesPos: item.seriesPos,
+                                           communityRating: item.communityRating, ratingsCount: nil,
+                                           genres: item.genres, desc: item.desc, slug: item.slug),
+                    state: state)
+                try await client.post("books/add", body: request, as: AddedResponse.self)
+            } else if kind == .manga, let id = item.id {
+                try await client.post("manga/add",
+                                      body: AddMangaRequest(id: id, state: state),
+                                      as: AddedResponse.self)
+            }
+        } catch {
+            failure = error.localizedDescription
         }
         await load()
     }
 
     private func removeFromShelf() async {
         guard let client = session.client, let id = item?.id else { return }
-        // The server drops a running session along with the title.
-        _ = try? await client.post("\(kind.path)/\(id)/state",
-                                   body: ReadingStateRequest.remove, as: Empty.self)
+        failure = nil
+        do {
+            // The server drops a running session along with the title.
+            try await client.post("\(kind.path)/\(id)/state",
+                                  body: ReadingStateRequest.remove, as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         live = nil
         dismiss()
     }
@@ -888,6 +911,9 @@ private struct RematchSheet: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var matches: BookMatchesResponse?
+    @State private var loadError: String?
+    /// Why the picked match didn't take.
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -928,7 +954,9 @@ private struct RematchSheet: View {
                             .buttonStyle(.plain)
                         }
 
-                        if matches == nil {
+                        if let loadError {
+                            LoadFailure(message: loadError) { await load() }
+                        } else if matches == nil {
                             ProgressView().tint(Color.mqBrass).padding(.top, 30)
                         } else if matches?.results.isEmpty == true {
                             EmptyLine("No other editions found.")
@@ -939,21 +967,35 @@ private struct RematchSheet: View {
             }
             .navigationTitle("Which book is it?")
             .navigationBarTitleDisplayMode(.inline)
+            .failureBanner($failure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
         .presentationBackground(Color.mqGround)
-        .task {
-            guard let client = session.client else { return }
-            matches = try? await client.get("book/\(bookID)/matches", as: BookMatchesResponse.self)
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let client = session.client else { return }
+        loadError = nil
+        do {
+            matches = try await client.get("book/\(bookID)/matches", as: BookMatchesResponse.self)
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
     private func pick(_ candidate: BookSearchResult) async {
         guard let client = session.client else { return }
-        _ = try? await client.post("book/\(bookID)/rematch",
-                                   body: RematchRequest(hcID: candidate.hcID), as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("book/\(bookID)/rematch",
+                                  body: RematchRequest(hcID: candidate.hcID), as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onDone()
         dismiss()
     }
@@ -975,10 +1017,18 @@ struct SessionEditorSheet: View {
     @State private var minutes = 0
     @State private var from = 0
     @State private var to = 0
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             Form {
+                if let failure {
+                    Section {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqVelvet)
+                    }
+                }
                 DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
                 Stepper("Minutes: \(minutes)", value: $minutes, in: 0...600, step: 5)
                 HStack {
@@ -1032,7 +1082,13 @@ struct SessionEditorSheet: View {
                                  // display rounding can't shift a stored value.
                                  from: from == entry.from ? entry.from : from,
                                  to: to == entry.to ? entry.to : to)
-        _ = try? await client.post("reading/session/\(entry.id)", body: request, as: Empty.self)
+        failure = nil
+        do {
+            try await client.post("reading/session/\(entry.id)", body: request, as: Empty.self)
+        } catch {
+            failure = error.localizedDescription
+            return
+        }
         await onDone()
         dismiss()
     }

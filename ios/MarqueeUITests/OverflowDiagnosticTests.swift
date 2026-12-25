@@ -8,12 +8,6 @@ final class OverflowDiagnosticTests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func environment(_ key: String) -> String? {
-        let value = ProcessInfo.processInfo.environment[key]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
     override func setUp() {
         continueAfterFailure = true
         app = XCUIApplication()
@@ -21,9 +15,7 @@ final class OverflowDiagnosticTests: XCTestCase {
     }
 
     func testNothingOverflowsTheShowPage() throws {
-        let host = try XCTUnwrap(environment("MARQUEE_TEST_SERVER"))
-        let user = try XCTUnwrap(environment("MARQUEE_TEST_USER"))
-        let secret = try XCTUnwrap(environment("MARQUEE_TEST_PASSWORD"))
+        let (host, user, secret) = try pairingCredentials()
 
         app.launch()
         pair(host: host, user: user, secret: secret)
@@ -32,6 +24,13 @@ final class OverflowDiagnosticTests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH %@", "card.show.")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         card.tap()
+
+        let poster = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Opens the artwork gallery")).firstMatch
+        guard poster.waitForExistence(timeout: 15) else {
+            return XCTFail("The show page never loaded, so there is nothing to measure")
+        }
+        // Ratings, providers and request status each arrive after the page itself.
         sleep(4)
 
         report(label: "SHOW")

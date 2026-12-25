@@ -38,7 +38,9 @@ enum PunchTiming {
     static let hold = Duration.milliseconds(430)
     static let lift = Duration.milliseconds(200)
     static let away = Duration.milliseconds(460)
-    static let total = Duration.milliseconds(190 + 430 + 200 + 460 + 40)
+    /// The extra 40ms is slack: the screen sleeps the four beats one by one, and each
+    /// wakes a little late.
+    static let total = bite + hold + lift + away + .milliseconds(40)
 }
 
 /// A punch in progress: the face that was punched, and where on screen it started.

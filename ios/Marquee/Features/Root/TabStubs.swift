@@ -8,7 +8,7 @@ struct UpcomingTab: View {
         NavigationStack(path: $path) {
             UpcomingScreen().marqueeDestinations()
         }
-        .routed(into: $path)
+        .routed(into: $path, tab: .upcoming)
     }
 }
 
@@ -19,7 +19,7 @@ struct SearchTab: View {
         NavigationStack(path: $path) {
             SearchScreen().marqueeDestinations()
         }
-        .routed(into: $path)
+        .routed(into: $path, tab: .search)
     }
 }
 

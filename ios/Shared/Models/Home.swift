@@ -76,6 +76,9 @@ public struct ReviewTeaser: Codable, Sendable, Hashable, Identifiable {
     public var updatedAt: String?
     public var by: Person
 
+    /// `id` is the title's, and two people can review the same one.
+    public var uniqueID: String { "\(type):\(id):\(by.name):\(updatedAt ?? "")" }
+
     enum CodingKeys: String, CodingKey {
         case type, id, title, poster, rating, body, by
         case updatedAt = "updated_at"

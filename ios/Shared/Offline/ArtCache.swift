@@ -37,9 +37,12 @@ public final class ArtCache: @unchecked Sendable {
         try? data.write(to: destination, options: .atomic)
     }
 
-    private func exists(_ destination: URL) -> Bool {
+    /// Dates a stored file as just used, so `prune` takes it last. False when there's no
+    /// such file.
+    private func touch(_ destination: URL) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return FileManager.default.fileExists(atPath: destination.path)
+        return (try? FileManager.default.setAttributes([.modificationDate: Date()],
+                                                       ofItemAtPath: destination.path)) != nil
     }
 
     public func image(for url: String?) -> UIImage? {
@@ -55,7 +58,7 @@ public final class ArtCache: @unchecked Sendable {
     public func warm(_ urls: [String?], session: URLSession = .marqueeShared) async {
         for case let url? in urls where !url.isEmpty {
             let destination = location(for: url)
-            if exists(destination) { continue }
+            if touch(destination) { continue }
             guard let parsed = URL(string: url),
                   let (data, response) = try? await session.data(from: parsed),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
@@ -99,7 +102,10 @@ extension UIImage {
         guard longest > maxDimension else { return self }
         let scale = maxDimension / longest
         let target = CGSize(width: size.width * scale, height: size.height * scale)
-        return UIGraphicsImageRenderer(size: target).image { _ in
+        // The default format renders at the screen's scale, up to three times this size.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
             draw(in: CGRect(origin: .zero, size: target))
         }
     }

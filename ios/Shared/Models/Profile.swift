@@ -235,10 +235,10 @@ public struct DecadeCount: Codable, Sendable, Hashable, Identifiable {
     public var label: String { dec.map { "\($0)s" } ?? "Unknown" }
 }
 
-public struct RatedTitle: Codable, Sendable, Hashable, Identifiable {
+/// Not Identifiable: a film and a show can share a title, and that's all there is to go on.
+public struct RatedTitle: Codable, Sendable, Hashable {
     public var title: String
     public var rating: Int
-    public var id: String { title }
 }
 
 public struct Streak: Codable, Sendable, Hashable {

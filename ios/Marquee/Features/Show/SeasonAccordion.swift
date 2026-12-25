@@ -8,6 +8,7 @@ struct SeasonAccordion: View {
     let seasonStates: [SeasonRequestState]
     let onTick: (EpisodeRow, Bool) async -> Void
     let onSeasonToggle: (Int, Bool) async -> Void
+    let onOpenDetails: (EpisodeRow) -> Void
 
     @Environment(Session.self) private var session
     @State private var sheetEpisode: EpisodeRow?
@@ -33,7 +34,7 @@ struct SeasonAccordion: View {
         }
         .padding(.horizontal, MQ.gutter)
         .sheet(item: $sheetEpisode) { episode in
-            EpisodeActionSheet(episode: episode, showID: model.showID) { action in
+            EpisodeActionSheet(episode: episode, onOpenDetails: { onOpenDetails(episode) }) { action in
                 switch action {
                 case .toggle:
                     await onTick(episode, !episode.watched)
@@ -275,7 +276,8 @@ struct SeasonStateBadge: View {
 /// The long-press sheet: toggle, or correct the date you actually watched it.
 private struct EpisodeActionSheet: View {
     let episode: EpisodeRow
-    let showID: Int
+    /// Pushes the episode on the show's own stack: the sheet is too short to hold it.
+    let onOpenDetails: () -> Void
     let perform: (Action) async -> Void
 
     enum Action {
@@ -317,9 +319,10 @@ private struct EpisodeActionSheet: View {
                         }
                     }
 
-                    NavigationLink(value: Navigator.Route.episode(showID: showID,
-                                                                  season: episode.season,
-                                                                  number: episode.number)) {
+                    Button {
+                        dismiss()
+                        onOpenDetails()
+                    } label: {
                         Label("Episode details", systemImage: "info.circle")
                     }
                     .buttonStyle(.mqChip)
