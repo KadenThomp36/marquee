@@ -89,6 +89,7 @@ import dev.kadenthompson.marquee.features.detail.BackdropWash
 import dev.kadenthompson.marquee.features.detail.LinkChip
 import dev.kadenthompson.marquee.features.detail.ReviewsSection
 import dev.kadenthompson.marquee.features.detail.mqFieldColors
+import dev.kadenthompson.marquee.features.requests.ErrorLine
 import dev.kadenthompson.marquee.features.requests.SheetTitle
 import dev.kadenthompson.marquee.model.ActiveSession
 import dev.kadenthompson.marquee.model.ActiveSessionsResponse
@@ -191,8 +192,10 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
         val it = item ?: return@launch
         val c = session.client ?: return@launch
         runCatching {
-            if (kind == ReadingKind.BOOK && it.hcId != null) c.send("books/add", bookAddBody(BookSearchResult(it.hcId, it.title, it.author, it.year, it.pages, it.cover, it.series, it.seriesPos, it.communityRating, null, it.genres, it.desc, it.slug), s))
-            else if (it.id != null) c.send("manga/add", body("id" to it.id, "state" to s.key))
+            if (kind == ReadingKind.MANGA) c.send("manga/add", body("id" to it.id, "state" to s.key))
+            else if (it.hcId != null) c.send("books/add", bookAddBody(BookSearchResult(it.hcId, it.title, it.author, it.year, it.pages, it.cover, it.series, it.seriesPos, it.communityRating, null, it.genres, it.desc, it.slug), s))
+            // older Open Library books that never matched on Hardcover are known by their olid
+            else c.send("books/add", body("olid" to it.olid, "title" to it.title, "author" to it.author, "state" to s.key))
         }.onFailure { snackbar.showSnackbar(it.friendly) }
         reload()
     }
@@ -296,7 +299,12 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                             val l = live
                             if (l != null) LiveStrip(l) { openProgress() }
                             else PrimaryButton("Start a reading session", {
-                                scope.launch { busy = true; runCatching { session.client?.send("${kind.path}/$id/session/start") }; busy = false; reload() }
+                                scope.launch {
+                                    busy = true
+                                    val started = runCatching { session.client?.send("${kind.path}/$id/session/start") }
+                                    busy = false; reload()
+                                    started.onFailure { snackbar.showSnackbar(it.friendly) }
+                                }
                             }, icon = Icons.Filled.PlayArrow, busy = busy)
                             if (l == null) d.recentFolio?.let { FolioSyncedLine(it) }
                             if (kind == ReadingKind.BOOK && id != null) d.reading?.takeIf { it.minutes > 0 || d.sessions.isNotEmpty() }?.let { r ->
@@ -363,7 +371,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                             if (d.tracked) ChipButton("Remove", Icons.Filled.Delete, destructive = true) { confirmRemove = true }
                         }
                     }
-                    if (d.tracked && id != null) ReviewsSection(kind.path, id, "this", st?.readingState == ReadingState.FINISHED)
+                    if (d.tracked && id != null) ReviewsSection(kind.path, id.toLong(), "this", st?.readingState == ReadingState.FINISHED)
                 })
             }
             data.error != null -> ErrorState(data.error!!) { data.refresh() }
@@ -384,7 +392,14 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
     if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false }, containerColor = C.panelRaised,
         title = { Text("Remove ${item?.displayTitle ?: "this"} from your shelf?", style = T.headline, color = C.ink) },
         text = { Text("Your progress, dates and rating go with it${if (live != null) ", and the running session is dropped" else ""}.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmRemove = false; scope.launch { runCatching { session.client?.send("${kind.path}/$id/state", body("state" to "none")) }; session.noteReading(); nav.popBackStack() } }) { Text("Remove", color = C.velvet) } },
+        confirmButton = { TextButton({
+            confirmRemove = false
+            scope.launch {
+                val removed = runCatching { session.client?.send("${kind.path}/$id/state", body("state" to "none")) }
+                session.noteReading()   // even if the screen closed meanwhile: the server may have removed it
+                removed.onSuccess { nav.popBackStack() }.onFailure { snackbar.showSnackbar(it.friendly) }
+            }
+        }) { Text("Remove", color = C.velvet) } },
         dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel", color = C.brass) } })
     datePick?.let { key ->
         val initial = MQTime.date(if (key == "started_at") st?.startedAt else st?.finishedAt)?.atStartOfDay()?.toInstant(ZoneOffset.UTC)?.toEpochMilli() ?: System.currentTimeMillis()
@@ -522,18 +537,25 @@ private fun RematchSheet(bookId: Int, onDismiss: () -> Unit, onDone: () -> Unit)
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     var m by remember { mutableStateOf<BookMatchesResponse?>(null) }
-    LaunchedEffect(Unit) { m = runCatching { session.client?.get<BookMatchesResponse>("book/$bookId/matches") }.getOrNull() ?: BookMatchesResponse() }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { runCatching { session.client!!.get<BookMatchesResponse>("book/$bookId/matches") }.onSuccess { m = it }.onFailure { error = it.friendly } }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding()) {
             SheetTitle("Wrong book?", onClose = onDismiss)
+            error?.let { Box(Modifier.padding(horizontal = MQ.gutter).padding(bottom = 10.dp)) { ErrorLine(it) } }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Pick the right edition from Hardcover. Your progress and sittings stay.", style = T.caption, color = C.inkMuted)
                 val r = m
-                if (r == null) LoadingList(2) else if (r.results.isEmpty()) Text("No other matches found.", style = T.sub, color = C.inkMuted)
+                if (r == null) { if (error == null) LoadingList(2) } else if (r.results.isEmpty()) Text("No other matches found.", style = T.sub, color = C.inkMuted)
                 else r.results.forEach { b ->
                     val cur = b.hcId == r.current
                     Row(Modifier.fillMaxWidth().mqPanel().clickable(enabled = !cur) {
-                        scope.launch { runCatching { session.client?.send("book/$bookId/rematch", body("hc_id" to b.hcId)) }; onDone(); onDismiss() }
+                        scope.launch {
+                            error = null
+                            // reload even when the sheet was closed mid-request: the server may have switched it
+                            try { session.client?.send("book/$bookId/rematch", body("hc_id" to b.hcId)); onDismiss() }
+                            catch (e: Exception) { error = e.friendly } finally { onDone() }
+                        }
                     }.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Poster(b.cover, Modifier.width(42.dp), radius = 6.dp)
                         Column(Modifier.weight(1f)) {

@@ -128,7 +128,7 @@ object LibraryFormat {
 
     /** "1.2M", "48k" */
     fun compact(votes: Int): String = when {
-        votes >= 1_000_000 -> String.format(Locale.US, if (votes < 10_000_000) "%.1fM" else "%.0fM", votes / 1_000_000.0)
+        votes >= 999_500 -> String.format(Locale.US, if (votes < 10_000_000) "%.1fM" else "%.0fM", votes / 1_000_000.0)
         votes >= 1_000 -> "${(votes / 1000.0).roundToInt()}k"
         else -> "$votes"
     }

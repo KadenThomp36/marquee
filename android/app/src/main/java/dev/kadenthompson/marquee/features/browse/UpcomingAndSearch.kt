@@ -81,11 +81,16 @@ import dev.kadenthompson.marquee.nav.MangaRoute
 import dev.kadenthompson.marquee.nav.MovieRoute
 import dev.kadenthompson.marquee.nav.push
 import dev.kadenthompson.marquee.net.body
+import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
@@ -154,6 +159,7 @@ fun SearchScreen(initial: String?) {
     val session = LocalSession.current
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
     var query by rememberSaveable { mutableStateOf(initial ?: "") }
     val scopes = buildList { add("All"); add("Shows & films"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
     var scopeIdx by rememberSaveable { mutableIntStateOf(0) }
@@ -169,18 +175,29 @@ fun SearchScreen(initial: String?) {
     val memoS = remember { HashMap<String, List<SearchResult>>() }
     val memoB = remember { HashMap<String, List<BookSearchResult>>() }
     val memoM = remember { HashMap<String, List<MangaSearchResult>>() }
+    // Sources that failed this query, and why: an outage must not read as "nothing found".
+    var failed by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var attempt by remember { mutableIntStateOf(0) }
     val discover = rememberRemote<DiscoverResponse>("discover", true) { it.get("discover") }
     LaunchedEffect(initial) { if (initial != null) query = initial }
     // Each source answers at its own pace (TMDB fast, Hardcover and AniList slower). The
     // results paint as soon as the first lands plus a short grace for the rest to join in
     // order; anything slower fills in its section after. A new keystroke cancels this
     // effect, and with it the previous query's requests.
-    LaunchedEffect(query) {
+    LaunchedEffect(query, attempt) {
         val q = query.trim()
         if (q.length < 2) { screen = null; books = emptyList(); manga = emptyList(); loading = false; stale = false; return@LaunchedEffect }
         delay(200)
         val c = session.client ?: return@LaunchedEffect
         if (memoS.size > 60) { memoS.clear(); memoB.clear(); memoM.clear() }
+        failed = emptyMap()
+        suspend fun <T> ask(kind: String, fetch: suspend () -> List<T>): List<T> = try {
+            fetch()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()      // superseded by a new keystroke, not failed
+            failed = failed + (kind to e.friendly)
+            emptyList()
+        }
         var gs: List<SearchResult>? = memoS[q]
         var gb: List<BookSearchResult>? = if (session.tracksBooks) memoB[q] else emptyList()
         var gm: List<MangaSearchResult>? = if (session.tracksManga) memoM[q] else emptyList()
@@ -209,24 +226,33 @@ fun SearchScreen(initial: String?) {
                 else if (grace == null) grace = launch { delay(450); paint() }
             }
             if (gs == null) launch {
-                val r = runCatching { c.get<SearchResponse>("search", mapOf("q" to q)).results }.getOrNull()
-                if (!r.isNullOrEmpty()) memoS[q] = r
-                gs = r ?: emptyList(); if (painted) screen = gs!! else landed()
+                val r = ask("screen") { c.get<SearchResponse>("search", mapOf("q" to q)).results }
+                if (r.isNotEmpty()) memoS[q] = r
+                gs = r; if (painted) screen = r else landed()
             }
             if (gb == null) launch {
-                val r = runCatching { c.get<BookSearchResponse>("books/search", mapOf("q" to q)).results }.getOrNull()
-                if (!r.isNullOrEmpty()) memoB[q] = r
-                gb = r ?: emptyList(); if (painted) books = gb!! else landed()
+                val r = ask("books") {
+                    val a = c.get<BookSearchResponse>("books/search", mapOf("q" to q))
+                    if (a.unavailable == true) failed = failed + ("books" to "Hardcover didn’t answer. Try again in a bit.")
+                    a.results
+                }
+                if (r.isNotEmpty()) memoB[q] = r
+                gb = r; if (painted) books = r else landed()
             }
             if (gm == null) launch {
-                val r = runCatching { c.get<MangaSearchResponse>("manga/search", mapOf("q" to q)).results }.getOrNull()
-                if (!r.isNullOrEmpty()) memoM[q] = r
-                gm = r ?: emptyList(); if (painted) manga = gm!! else landed()
+                val r = ask("manga") { c.get<MangaSearchResponse>("manga/search", mapOf("q" to q)).results }
+                if (r.isNotEmpty()) memoM[q] = r
+                gm = r; if (painted) manga = r else landed()
             }
             landed()      // some came from the memo: start the grace clock now
         }
         paint()
         loading = false
+    }
+    fun quickAdd(path: String, what: JsonObject, undo: () -> Unit) = scope.launch {
+        val r = runCatching { session.client?.send(path, what) }
+        session.noteReading()
+        r.onFailure { undo(); snackbar.showSnackbar(it.friendly) }
     }
     val sel = scopes.getOrElse(scopeIdx) { "All" }
     val dim = Modifier.alpha(if (stale) 0.5f else 1f)
@@ -258,6 +284,12 @@ fun SearchScreen(initial: String?) {
                 "Manga" -> manga.isEmpty()
                 else -> s.isEmpty() && books.isEmpty() && manga.isEmpty()
             }
+            val failure = when (sel) {
+                "Shows & films" -> failed["screen"]
+                "Books" -> failed["books"]
+                "Manga" -> failed["manga"]
+                else -> failed.entries.firstOrNull()?.let { (k, why) -> "Couldn't search ${if (k == "screen") "shows and films" else k}: $why" }
+            }
             val ordered = if (sel == "All") order else listOf("screen", "books", "manga")
             ordered.forEach { k ->
                 when (k) {
@@ -267,17 +299,18 @@ fun SearchScreen(initial: String?) {
                     }
                     "books" -> if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Books", count = "${books.size}") }
-                        items(books, key = { "b${it.hcId}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st ->
-                            scope.launch { runCatching { session.client?.send("books/add", bookAddBody(r, st)) }; session.noteReading() } } } }
+                        items(books, key = { "b${it.hcId}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st, undo ->
+                            quickAdd("books/add", bookAddBody(r, st), undo) } } }
                     }
                     else -> if ((sel == "All" || sel == "Manga") && manga.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Manga", count = "${manga.size}") }
-                        items(manga, key = { "m${it.id}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st ->
-                            scope.launch { runCatching { session.client?.send("manga/add", body("id" to r.id, "state" to st.key)) }; session.noteReading() } } } }
+                        items(manga, key = { "m${it.id}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st, undo ->
+                            quickAdd("manga/add", body("id" to r.id, "state" to st.key), undo) } } }
                     }
                 }
             }
             if (shownEmpty && loading) items(6) { Skeleton(height = 180.dp) }
+            else if (failure != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(failure) { attempt++ } }
             else if (shownEmpty) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Search, "Nothing found", "Try fewer words, or the original title.") }
         }
     }
@@ -288,12 +321,17 @@ fun SearchScreen(initial: String?) {
 private fun AddingPosterTile(r: SearchResult, width: androidx.compose.ui.unit.Dp? = dev.kadenthompson.marquee.design.MQ.tileWidth) {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
     var added by remember(r.type, r.id) { mutableStateOf(r.alreadyHave) }
     PosterTile(r.copy(followed = if (added && r.isShow) true else r.followed, state = if (added && !r.isShow) r.state ?: "watchlist" else r.state), width) {
         Box(Modifier.align(Alignment.BottomStart).padding(6.dp).size(30.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill)
             .clickable(enabled = !added) {
                 added = true
-                scope.launch { runCatching { session.client?.send("add", body("type" to r.type, "id" to r.id, "state" to if (r.isShow) null else "watchlist")) }; session.noteWatched(); session.refreshListMembership() }
+                scope.launch {
+                    val sent = runCatching { session.client?.send("add", body("type" to r.type, "id" to r.id, "state" to if (r.isShow) null else "watchlist")) }
+                    session.noteWatched()
+                    sent.onSuccess { session.refreshListMembership() }.onFailure { added = false; snackbar.showSnackbar(it.friendly) }
+                }
             }, contentAlignment = Alignment.Center) {
             Icon(if (added) Icons.Filled.Check else Icons.Filled.Add, if (r.isShow) "Add to watchlist" else "Add to film watchlist", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(17.dp))
         }

@@ -228,8 +228,8 @@ data class EpisodeDetail(
 ) {
     val code get() = "S$season · E$number"
     val displayTitle get() = title?.takeIf { it.isNotEmpty() } ?: "Episode $number"
-    /** Reviews on an episode key off a packed id — the same one the server uses. */
-    val reviewKey get() = showId * 1_000_000 + season * 1_000 + number
+    /** Reviews on an episode key off a packed id — the same one the server uses. Too big for an Int. */
+    val reviewKey get() = showId * 1_000_000L + season * 1_000 + number
     val imdb get() = imdbRating?.let { IMDbRating(it, imdbVotes) }
 }
 

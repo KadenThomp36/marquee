@@ -88,7 +88,10 @@ import dev.kadenthompson.marquee.nav.push
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import dev.kadenthompson.marquee.session.LocalSnackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -134,7 +137,13 @@ fun SettingsScreen() {
     var confirmUnpair by remember { mutableStateOf(false) }
     var confirmOthers by remember { mutableStateOf(false) }
     var pairCode by remember { mutableStateOf<PairCode?>(null) }
+    val snackbar = LocalSnackbar.current
 
+    fun attempt(undo: () -> Unit = {}, request: suspend () -> Unit) = scope.launch {
+        try { request() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { undo(); snackbar.showSnackbar(e.friendly) }
+    }
     suspend fun load() {
         val c = session.client ?: return
         plex = runCatching { c.get<PlexStatus>("plex/status") }.getOrNull()
@@ -180,13 +189,15 @@ fun SettingsScreen() {
                             }
                             if (!s.current) Text("Sign out", style = T.body(12f, 700), color = C.velvet, modifier = Modifier.clickable {
                                 devices = d.copy(sessions = d.sessions.filterNot { it.id == s.id })
-                                scope.launch { runCatching { session.client?.sendDelete("sessions/${s.id}") } }
+                                attempt(undo = { devices = devices?.let { now -> now.copy(sessions = d.sessions.filter { it.id == s.id || it in now.sessions }) } }) {
+                                    session.client?.sendDelete("sessions/${s.id}")
+                                }
                             })
                         }
                         if (i < d.sessions.lastIndex) HorizontalDivider(color = C.hairline)
                     }
                     ChipRow {
-                        ChipButton("Pair a new device", on = true) { scope.launch { pairCode = runCatching { session.client?.post<PairCode>("pair/start") }.getOrNull() } }
+                        ChipButton("Pair a new device", on = true) { attempt { pairCode = session.client?.post<PairCode>("pair/start") } }
                         if ((devices?.sessions?.size ?: 0) > 1) ChipButton("Sign out every other device", destructive = true) { confirmOthers = true }
                     }
                 }
@@ -199,7 +210,7 @@ fun SettingsScreen() {
                     if (p?.isLinked == true) {
                         ValueRow("Linked to ${p.plexUsername}", null, p.lastEvent?.let { "Last sync ${MQTime.medium(it)}" })
                         ChipRow { ChipButton("Re-link") { scope.launch { pin = runCatching { session.client?.post<PlexPin>("plex/pin") }.getOrNull(); pin?.let { runCatching { uri.openUri(it.url) } } } }
-                            ChipButton("Unlink", destructive = true) { scope.launch { runCatching { session.client?.send("plex/unlink") }; plex = p.copy(plexUsername = null) } } }
+                            ChipButton("Unlink", destructive = true) { attempt { session.client?.send("plex/unlink"); plex = p.copy(plexUsername = null) } } }
                     } else if (pin != null) {
                         Text("Waiting for you to approve it in Plex… code ${pin!!.code}", style = T.sub, color = C.inkSoft)
                         ChipButton("Open Plex again") { runCatching { uri.openUri(pin!!.url) } }
@@ -372,7 +383,16 @@ private fun FolioMatchSheet(w: FolioWaiting, onDismiss: () -> Unit, onPick: (Jso
     var shelf by remember { mutableStateOf<List<dev.kadenthompson.marquee.model.ReadingItem>>(emptyList()) }
     var results by remember { mutableStateOf<List<BookSearchResult>>(emptyList()) }
     LaunchedEffect(Unit) { shelf = runCatching { session.client?.get<ReadingShelves>("reading")?.books?.all }.getOrNull() ?: emptyList() }
-    LaunchedEffect(q) { delay(450); if (q.trim().length >= 3) results = runCatching { session.client?.get<BookSearchResponse>("books/search", mapOf("q" to q.trim()))?.results }.getOrNull() ?: emptyList() }
+    LaunchedEffect(q) {
+        val query = q.trim()
+        if (query.length < 3) { results = emptyList(); return@LaunchedEffect }
+        delay(450)
+        results = try { session.client?.get<BookSearchResponse>("books/search", mapOf("q" to query))?.results ?: emptyList() }
+        catch (_: Exception) {
+            ensureActive()   // a newer query replaced this one; its results stand
+            emptyList()
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding()) {
             SheetTitle("Match “${w.title}”", onClose = onDismiss)

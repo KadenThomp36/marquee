@@ -154,9 +154,7 @@ class Session(private val context: Context) {
     suspend fun loadBookRequestConfig(force: Boolean = false) {
         val c = client ?: return
         if (!force && bookRequestConfig != null) return
-        val fresh = runCatching { c.get<BookRequestConfig>("book-requests/config") }.getOrNull()
-        if (fresh != null) bookRequestConfig = fresh
-        else if (bookRequestConfig == null) bookRequestConfig = BookRequestConfig(false)
+        runCatching { c.get<BookRequestConfig>("book-requests/config") }.onSuccess { bookRequestConfig = it }
     }
 
     suspend fun checkCelebrations() {

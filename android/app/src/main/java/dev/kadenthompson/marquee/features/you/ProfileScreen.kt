@@ -78,6 +78,7 @@ import coil3.compose.AsyncImage
 import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
+import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.FoldSpread
 import dev.kadenthompson.marquee.design.LibraryFormat
@@ -98,6 +99,7 @@ import dev.kadenthompson.marquee.features.common.OnArtBadge
 import dev.kadenthompson.marquee.features.common.Rail
 import dev.kadenthompson.marquee.features.reading.BarChart
 import dev.kadenthompson.marquee.features.reading.StatTile
+import dev.kadenthompson.marquee.features.requests.ErrorLine
 import dev.kadenthompson.marquee.model.AdvancedStats
 import dev.kadenthompson.marquee.model.BannerOptionsResponse
 import dev.kadenthompson.marquee.model.ListCard
@@ -121,9 +123,14 @@ import dev.kadenthompson.marquee.nav.ShowRoute
 import dev.kadenthompson.marquee.nav.WatchedRoute
 import dev.kadenthompson.marquee.nav.push
 import dev.kadenthompson.marquee.net.body
+import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
@@ -141,6 +148,7 @@ fun ProfileScreen(username: String?) {
     val isMe = username == null || username.equals(session.me?.username, true)
     val who = if (isMe) "me" else username!!
     var profile by remember { mutableStateOf<ProfilePayload?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     var stats by remember { mutableStateOf<Stats?>(null) }
     var advanced by remember { mutableStateOf<AdvancedStats?>(null) }
     var shows by remember { mutableStateOf<WatchedPage?>(null) }
@@ -153,7 +161,10 @@ fun ProfileScreen(username: String?) {
 
     suspend fun loadAll() {
         val c = session.client ?: return
-        runCatching { c.get<ProfilePayload>(if (isMe) "profile" else "profile/$username") }.onSuccess { profile = it }
+        error = null
+        try { profile = c.get<ProfilePayload>(if (isMe) "profile" else "profile/$username") }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { session.handle(e); if (profile == null) { error = e.friendly; return } }
         val base = if (isMe) "stats" else "profile/$username/stats"
         runCatching { c.get<Stats>(base) }.onSuccess { stats = it }
         runCatching { c.get<AdvancedStats>(if (isMe) "stats/advanced" else "$base/advanced") }.onSuccess { advanced = it }
@@ -176,7 +187,9 @@ fun ProfileScreen(username: String?) {
     val p = profile
     val content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit = { pad ->
         PullToRefreshBox(refreshing, { scope.launch { refreshing = true; loadAll(); refreshing = false } }, Modifier.fillMaxSize()) {
-            if (p == null) Column(Modifier.padding(pad), verticalArrangement = Arrangement.spacedBy(14.dp)) { Skeleton(height = 190.dp, radius = 0.dp); Skeleton(Modifier.padding(horizontal = MQ.gutter), 90.dp) }
+            // Scrollable so pull-to-refresh works on it too.
+            if (p == null && error != null) Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad), contentAlignment = Alignment.Center) { ErrorState(error ?: "") { scope.launch { loadAll() } } }
+            else if (p == null) Column(Modifier.padding(pad), verticalArrangement = Arrangement.spacedBy(14.dp)) { Skeleton(height = 190.dp, radius = 0.dp); Skeleton(Modifier.padding(horizontal = MQ.gutter), 90.dp) }
             else FoldSpread(contentPadding = PaddingValues(top = pad.calculateTopPadding()), spacing = 24.dp, leading = {
                 Identity(p, isMe, onSettings = { nav.push(SettingsRoute) }, onAvatar = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onBanner = { banners = true })
                 if (p.favorites.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -330,20 +343,33 @@ private fun BannerSheet(onDismiss: () -> Unit, onChanged: () -> Unit) {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     var opts by remember { mutableStateOf<BannerOptionsResponse?>(null) }
-    LaunchedEffect(Unit) { opts = runCatching { session.client?.get<BannerOptionsResponse>("profile/banner/options") }.getOrNull() ?: BannerOptionsResponse() }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        try { opts = session.client?.get<BannerOptionsResponse>("profile/banner/options") }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure = "Couldn't load your backdrops: ${e.friendly}" }
+    }
+    fun save(choice: JsonObject) = scope.launch {
+        failure = null
+        try { session.client?.send("profile/banner", choice); onDismiss() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure = "Couldn't save: ${e.friendly}" }
+        finally { onChanged() }   // reload even if the sheet was closed mid-request: the server may have saved it
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
-        Column(Modifier.navigationBarsPadding().padding(horizontal = MQ.gutter).padding(bottom = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = MQ.gutter).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Choose a banner", style = T.headline, color = C.ink)
             Text("Backdrops from what you've watched.", style = T.caption, color = C.inkMuted)
-            opts?.options?.forEach { o ->
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 6f).clip(RoundedCornerShape(11.dp)).clickable {
-                    scope.launch { runCatching { session.client?.send("profile/banner", body("url" to o.backdrop)) }; onChanged(); onDismiss() }
-                }) {
-                    AsyncImage(o.backdrop, o.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    Text(o.title, style = T.body(12f, 700), color = Color.White, modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 8.dp, vertical = 4.dp))
+            failure?.let { ErrorLine(it) }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                opts?.options?.forEach { o ->
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 6f).clip(RoundedCornerShape(11.dp)).clickable { save(body("url" to o.backdrop)) }) {
+                        AsyncImage(o.backdrop, o.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        Text(o.title, style = T.body(12f, 700), color = Color.White, modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
                 }
+                ChipButton("Remove banner", destructive = true) { save(body("clear" to true)) }
             }
-            ChipButton("Remove banner", destructive = true) { scope.launch { runCatching { session.client?.send("profile/banner", body("clear" to true)) }; onChanged(); onDismiss() } }
         }
     }
 }
@@ -460,28 +486,30 @@ fun WatchedGridScreen(username: String?, kind: String) {
     val nav = LocalNav.current
     var items by remember { mutableStateOf<List<WatchedItem>>(emptyList()) }
     var next by remember { mutableStateOf<Int?>(0) }
-    var total by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
+    var total by remember { mutableStateOf<Int?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
     val who = username ?: "me"
+    // Only the skeleton row calls this. If it scrolls off the load is cancelled, and it asks again when it's back.
     suspend fun more() {
-        val off = next ?: return
-        if (loading) return
-        loading = true
-        runCatching { session.client?.get<WatchedPage>("watched/$who/$kind", mapOf("offset" to off.toString(), "limit" to "60")) }.getOrNull()?.let { p ->
+        val c = session.client ?: return
+        try {
+            val p = c.get<WatchedPage>("watched/$who/$kind", mapOf("offset" to next.toString(), "limit" to "60"))
             items = items + p.items; next = p.next; total = p.total
-        } ?: run { next = null }
-        loading = false
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()   // a cancelled load can still surface its own network error
+            failure = e.friendly
+        }
     }
-    LaunchedEffect(Unit) { more() }
     ScreenScaffold(if (kind == "shows") "Shows watched" else "Films watched", { nav.popBackStack() }) { pad ->
         LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            item(span = { GridItemSpan(maxLineSpan) }) { Text("${total.grouped} in all", style = T.caption, color = C.inkMuted) }
+            total?.let { n -> item(span = { GridItemSpan(maxLineSpan) }) { Text("${n.grouped} in all", style = T.caption, color = C.inkMuted) } }
             items.groupBy { it.watchedAt?.take(4) ?: "Undated" }.forEach { (year, group) ->
                 item(span = { GridItemSpan(maxLineSpan) }, key = "y$year") { SectionHeader(year, count = "${group.size}") }
                 items(group, key = { it.uniqueId }) { w -> WatchedTile(w) { nav.push(if (w.type == "show") ShowRoute(w.id) else MovieRoute(w.id)) } }
             }
-            if (next != null) item(span = { GridItemSpan(maxLineSpan) }) { LaunchedEffect(items.size) { more() }; Skeleton(height = 40.dp) }
+            if (failure != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(failure ?: "") { failure = null } }
+            else if (next != null) item(span = { GridItemSpan(maxLineSpan) }) { LaunchedEffect(items.size) { more() }; Skeleton(height = 40.dp) }
         }
     }
 }

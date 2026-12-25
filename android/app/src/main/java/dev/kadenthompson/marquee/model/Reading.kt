@@ -213,6 +213,7 @@ data class ReadingDetailItem(
     val toc: List<String>? = null,
     val chlist: List<@Serializable(MangaChapterSerializer::class) MangaChapter>? = null,
     val hcId: FlexInt = null,
+    val olid: String? = null,
     val slug: String? = null,
     val storyEnd: FlexInt = null,
     val storyEndBy: String? = null,

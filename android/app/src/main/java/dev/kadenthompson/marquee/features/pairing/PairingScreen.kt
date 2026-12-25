@@ -120,6 +120,7 @@ fun PairingScreen() {
 
     fun signIn() = scope.launch {
         val base = resolved ?: return@launch
+        if (busy || username.isEmpty() || password.isEmpty()) return@launch
         error = null; busy = true
         try {
             val r = ServerAddress.postAuth(base, "api/login", buildJsonObject {

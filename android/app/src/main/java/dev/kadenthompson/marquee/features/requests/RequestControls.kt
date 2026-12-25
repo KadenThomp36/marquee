@@ -95,6 +95,7 @@ import dev.kadenthompson.marquee.model.SeasonRequestState
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -254,9 +255,9 @@ private fun SeasonStrip(seasons: List<SeasonRequestState>) {
     }
 }
 
-/** Season picker + request details for a show. Delete lives in the details panel. */
+/** Season picker + request details for a show. Delete lives in the details panel. With a [sample], nothing reaches the server. */
 @Composable
-fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit, onDone: suspend () -> Unit) {
+fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit, sample: RequestDetail? = null, onDone: suspend () -> Unit) {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -274,10 +275,10 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
         busy = true; failure = null
         val nums = selected.sorted()
         try {
-            c.send("request", body("item_type" to "show", "item_id" to showId, "seasons" to nums))
+            if (sample == null) c.send("request", body("item_type" to "show", "item_id" to showId, "seasons" to nums))
             selected = emptySet(); confirmed = nums
-            onDone(); delay(1600); sheet.hide(); onDismiss(); delay(2000); onDone()
-        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+            onDone(); delay(1600); sheet.hide(); onDismiss()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
@@ -310,7 +311,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                             asked.takeIf { it > 0 }?.let { "$it requested" }, selectable.size.takeIf { it > 0 }?.let { "$it not requested" })
                         if (counts.isNotEmpty()) Text(counts.joinToString(", "), style = T.caption, color = C.inkMuted)
                     }
-                    RequestDetailsPanel("show", showId, onChanged = onDone)
+                    RequestDetailsPanel("show", showId, sample, onChanged = onDone)
                     if (seasons.isNotEmpty()) Eyebrow(if (selectable.isEmpty()) "Seasons" else "Request more")
                     if (selectable.isNotEmpty()) Row(
                         Modifier.fillMaxWidth().mqPanel(16.dp).clickable { selected = if (all) emptySet() else selectable.map { it.number }.toSet(); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
@@ -375,8 +376,8 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
         busy = true; failure = null
         try {
             c.send("request", body("item_type" to "movie", "item_id" to movieId))
-            sent = true; onDone(); delay(1600); sheet.hide(); onDismiss(); delay(2000); onDone()
-        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+            sent = true; onDone(); delay(1600); sheet.hide(); onDismiss()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Box {
@@ -533,7 +534,10 @@ fun RequestDetailsPanel(itemType: String, itemId: Int, sample: RequestDetail? = 
     val isShow = itemType == "show"
     suspend fun load() {
         if (sample != null) return
-        session.client?.let { c -> runCatching { c.get<RequestDetail>("request/detail/$itemType/$itemId") }.onSuccess { detail = it } }
+        val c = session.client ?: return
+        try { detail = c.get<RequestDetail>("request/detail/$itemType/$itemId") }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (detail == null) failure = e.friendly }
         loaded = true
     }
     LaunchedEffect(itemType, itemId) { load() }
@@ -570,7 +574,7 @@ fun RequestDetailsPanel(itemType: String, itemId: Int, sample: RequestDetail? = 
     confirming?.let { r ->
         AlertDialog(
             onDismissRequest = { confirming = null }, containerColor = C.panelRaised,
-            title = { Text(if (r.mine == true) "Delete your request?" else "Delete ${r.requestedBy ?: "their"}’s request?", style = T.headline, color = C.ink) },
+            title = { Text(if (r.mine == true) "Delete your request?" else "Delete ${r.requestedBy?.let { "${it}’s" } ?: "their"} request?", style = T.headline, color = C.ink) },
             text = { Text("Overseerr forgets the request${if (isShow) " for those seasons" else ""}. Whatever is already on Plex stays.", style = T.body, color = C.inkSoft) },
             confirmButton = {
                 TextButton({

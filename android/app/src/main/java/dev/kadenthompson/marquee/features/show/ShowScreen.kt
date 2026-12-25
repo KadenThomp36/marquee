@@ -120,6 +120,7 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -145,18 +146,20 @@ fun ShowScreen(showId: Int) {
     var ahead by remember { mutableStateOf<Pair<EpisodeRow, Int>?>(null) }
     var dateFor by remember { mutableStateOf<EpisodeRow?>(null) }
 
+    suspend fun refreshRequest() {
+        request = runCatching { session.client?.get<RequestStatus>("request/status/show/$showId") }.getOrNull() ?: request
+    }
     LaunchedEffect(showId) {
         val c = session.client ?: return@LaunchedEffect
         launch { ratings = runCatching { c.get<ShowRatings>("show/$showId/ratings") }.getOrNull() }
         launch { providers = runCatching { c.get<WatchProviders>("watch_providers/show/$showId") }.getOrNull() }
         launch {
             session.loadRequestConfig()
-            if (session.requestConfig?.enabled != true) return@launch
-            request = runCatching { c.get<RequestStatus>("request/status/show/$showId") }.getOrNull()
-            // Live progress while something is in flight.
-            while (request?.isBusy == true) { delay(8000); request = runCatching { c.get<RequestStatus>("request/status/show/$showId") }.getOrNull() ?: request }
+            if (session.requestConfig?.enabled == true) refreshRequest()
         }
     }
+    // Live progress while something is in flight, including a request made from the sheet.
+    LaunchedEffect(request?.isBusy) { while (request?.isBusy == true) { delay(8000); refreshRequest() } }
 
     val d = data.value?.let { it.copy(seasons = it.seasons.filter { s -> s.episodes.isNotEmpty() }) }
     val watchable = d?.seasons?.flatMap { it.episodes }?.filter { it.season > 0 && it.hasAired(today) }?.sortedWith(compareBy({ it.season }, { it.number })) ?: emptyList()
@@ -290,7 +293,7 @@ fun ShowScreen(showId: Int) {
                                 onLongPress = { e -> if (e.watched) dateFor = e })
                         }
                     }
-                    ReviewsSection("show", showId, d.displayTitle, complete)
+                    ReviewsSection("show", showId.toLong(), d.displayTitle, complete)
                     StaleFooter(data.stale && !data.loading)
                 })
             }
@@ -302,7 +305,9 @@ fun ShowScreen(showId: Int) {
     if (gallery) ArtworkGallery("show", showId, d?.displayTitle ?: "", onDismiss = { gallery = false })
     if (requestSheet) request?.let { st ->
         SeasonRequestSheet(showId, st, onDismiss = { requestSheet = false }) {
-            request = runCatching { session.client?.get<RequestStatus>("request/status/show/$showId") }.getOrNull() ?: request
+            // Overseerr takes a beat to reflect a new request, so ask twice. The second ask outlives the sheet.
+            scope.launch { delay(4000); refreshRequest() }
+            refreshRequest()
         }
     }
     if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false }, containerColor = C.panelRaised,
@@ -327,8 +332,13 @@ fun ShowScreen(showId: Int) {
                     val day = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                     val time = e.watchedAt?.takeIf { it.length >= 19 }?.substring(10, 19) ?: "T20:00:00"
                     val stamp = "$day$time"
-                    patch { sd -> sd.copy(seasons = sd.seasons.map { b -> b.copy(episodes = b.episodes.map { x -> if (x.key == e.key) x.copy(watchedAt = stamp) else x }) }) }
-                    scope.launch { runCatching { session.client?.send("show/$showId/watch", body("season" to e.season, "number" to e.number, "set_date" to stamp)) } }
+                    fun redate(at: String?) = patch { sd -> sd.copy(seasons = sd.seasons.map { b -> b.copy(episodes = b.episodes.map { x -> if (x.key == e.key) x.copy(watchedAt = at) else x }) }) }
+                    redate(stamp)
+                    scope.launch {
+                        try { session.client?.send("show/$showId/watch", body("season" to e.season, "number" to e.number, "set_date" to stamp)) }
+                        catch (ex: CancellationException) { throw ex }
+                        catch (ex: Exception) { redate(e.watchedAt); session.handle(ex); snackbar.showSnackbar("Couldn't save: ${ex.friendly}") }
+                    }
                 }
             }) { Text("Save", color = C.brass) }
         }, dismissButton = { TextButton({ dateFor = null }) { Text("Cancel", color = C.inkSoft) } }) { DatePicker(state, title = { Text("  ${e.code} watched on", style = T.headline, color = C.ink) }) }
@@ -472,15 +482,18 @@ private fun CustomEpisodesSheet(showId: Int, defaultSeason: Int, onDismiss: () -
             OutlinedTextField(titles, { titles = it }, Modifier.fillMaxWidth(), label = { Text("Titles, one per line (optional)") }, colors = mqFieldColors())
             OutlinedTextField(air, { air = it }, Modifier.fillMaxWidth(), label = { Text("Air date (YYYY-MM-DD)") }, singleLine = true, colors = mqFieldColors())
             error?.let { Text(it, style = T.caption, color = C.velvet) }
+            val seasonNumber = season.toIntOrNull()
+            // 0 tells the server to add one episode per title.
+            val howMany = count.toIntOrNull() ?: 0
             PrimaryButton("Add", {
                 scope.launch {
                     busy = true
                     try {
-                        session.client?.send("show/$showId/episodes/custom", body("season" to (season.toIntOrNull() ?: 1), "count" to (count.toIntOrNull() ?: 1), "titles" to titles, "air_date" to air))
+                        session.client?.send("show/$showId/episodes/custom", body("season" to seasonNumber, "count" to howMany, "titles" to titles, "air_date" to air))
                         onDone(); onDismiss()
                     } catch (e: Exception) { error = e.friendly } finally { busy = false }
                 }
-            }, busy = busy)
+            }, enabled = seasonNumber != null && (howMany > 0 || titles.isNotBlank()), busy = busy)
             Spacer(Modifier.height(8.dp))
         }
     }

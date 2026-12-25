@@ -25,6 +25,7 @@ import dev.kadenthompson.marquee.net.Http
 import dev.kadenthompson.marquee.net.MarqueeClient
 import dev.kadenthompson.marquee.notify.Background
 import dev.kadenthompson.marquee.notify.Notifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,21 +83,24 @@ object AppUpdater {
 
     private val inForeground get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
-    /** The newer release, if the server has one; null when up to date or unreachable. */
+    /** The newer release, if the server has one; null when up to date. Throws when the server can't be asked. */
     suspend fun check(client: MarqueeClient): AndroidRelease? =
-        runCatching { client.get<AndroidRelease>("android/latest") }.getOrNull()
-            ?.takeIf { it.versionCode > BuildConfig.VERSION_CODE && !it.sha256.isNullOrBlank() }
+        client.get<AndroidRelease>("android/latest")
+            .takeIf { it.versionCode > BuildConfig.VERSION_CODE && !it.sha256.isNullOrBlank() }
 
     /** Settings › Check for updates: report only. */
     suspend fun refresh(context: Context) {
         if (!enabled) return
         val client = Background.client(context) ?: return
         _state.value = State.Checking
-        val r = runCatching { client.get<AndroidRelease>("android/latest") }
-        _state.value = when {
-            r.isFailure -> State.Failed("Couldn't check for updates.")
-            r.getOrNull()!!.let { it.versionCode > BuildConfig.VERSION_CODE && !it.sha256.isNullOrBlank() } -> State.Available(r.getOrNull()!!)
-            else -> State.UpToDate
+        _state.value = try {
+            check(client)?.let { State.Available(it) } ?: State.UpToDate
+        } catch (e: CancellationException) {
+            _state.value = State.Idle
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "check failed", e)
+            State.Failed("Couldn't check for updates.")
         }
     }
 
@@ -109,11 +113,22 @@ object AppUpdater {
         val ctx = context.applicationContext
         val client = Background.client(ctx) ?: return false
         if (interactive) _state.value = State.Checking
-        val release = check(client) ?: run { if (interactive) _state.value = State.UpToDate; return false }
+        val newer = try { check(client) } catch (e: CancellationException) {
+            if (interactive) _state.value = State.Idle
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "check failed", e)
+            if (interactive) _state.value = State.Failed("Couldn't check for updates.")
+            return false
+        }
+        val release = newer ?: run { if (interactive) _state.value = State.UpToDate; return false }
         // Replacing the app kills it. Don't do that to someone mid-scroll unless they asked.
         if (!interactive && inForeground) { _state.value = State.Available(release); return false }
         _state.value = State.Downloading(release)
-        val apk = try { download(ctx, client, release) } catch (e: Exception) {
+        val apk = try { download(ctx, client, release) } catch (e: CancellationException) {
+            _state.value = State.Idle
+            throw e
+        } catch (e: Exception) {
             Log.w(TAG, "download failed", e)
             _state.value = State.Failed("The download didn't finish. Try again on a better connection.")
             return false

@@ -79,7 +79,9 @@ import dev.kadenthompson.marquee.model.SeriesPosition
 import dev.kadenthompson.marquee.nav.BookRoute
 import dev.kadenthompson.marquee.nav.LocalNav
 import dev.kadenthompson.marquee.nav.push
+import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -201,9 +203,13 @@ private fun BookRibbon(s: BookStats) {
 private fun ReadingCalendar(days: List<BookStats.Day>) {
     val byDate = days.associateBy { it.date.take(10) }
     val first = days.minOfOrNull { it.date.take(10) }?.let { LocalDate.parse(it) } ?: return
-    val last = maxOf(days.maxOf { LocalDate.parse(it.date.take(10)) }, first)
-    val start = first.minusDays((first.dayOfWeek.value % 7).toLong())
-    val weeks = ((java.time.temporal.ChronoUnit.DAYS.between(start, last) / 7) + 1).toInt().coerceAtMost(53)
+    val last = LocalDate.parse(days.maxOf { it.date.take(10) })
+    fun sundayOf(d: LocalDate) = d.minusDays((d.dayOfWeek.value % 7).toLong())
+    // 53 columns at most; a longer read keeps its newest weeks
+    val yearBack = sundayOf(last).minusWeeks(52)
+    val capped = first.isBefore(yearBack)
+    val start = if (capped) yearBack else sundayOf(first)
+    val weeks = ((java.time.temporal.ChronoUnit.DAYS.between(start, last) / 7) + 1).toInt()
     val max = days.maxOf { it.minutes }.coerceAtLeast(1.0)
     val brass = C.brass; val empty = C.panelRaised
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -216,7 +222,7 @@ private fun ReadingCalendar(days: List<BookStats.Day>) {
                 drawRoundRect(if (v > 0) brass.copy(alpha = (0.2 + 0.8 * v / max).toFloat()) else empty, Offset(w * cell + 1, d * cell + 1), Size(cell - 2, cell - 2), CornerRadius(3f))
             }
         }
-        Text("${days.size} day${if (days.size == 1) "" else "s"} · ${shortDate(first.toString())} – ${shortDate(last.toString())}", style = T.caption, color = C.inkMuted)
+        Text("${days.size} day${if (days.size == 1) "" else "s"} · ${shortDate(first.toString())} – ${shortDate(last.toString())}${if (capped) " · last 53 weeks shown" else ""}", style = T.caption, color = C.inkMuted)
     }
 }
 
@@ -269,6 +275,7 @@ fun BookBrowseScreen(by: String, name: String) {
     val session = LocalSession.current
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
     val data = rememberRemote<BrowseResponse>("browse-$by-$name") { it.get("books/browse", mapOf("by" to by, "name" to name)) }
     var added by remember { mutableStateOf(setOf<Int>()) }
     val b = data.value
@@ -303,7 +310,12 @@ fun BookBrowseScreen(by: String, name: String) {
                 if (b.more.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "The rest of the series", count = "${b.more.size}") }
                     items(b.more, key = { "m${it.hcId}" }) { r -> MoreTile(r, !b.isAuthor, r.hcId in added, { nav.push(BookRoute(r.hcId, preview = true)) }) { st ->
-                        added = added + r.hcId; scope.launch { runCatching { session.client?.send("books/add", bookAddBody(r, st)) }; session.noteReading() } } }
+                        added = added + r.hcId
+                        scope.launch {
+                            val sent = runCatching { session.client?.send("books/add", bookAddBody(r, st)) }
+                            session.noteReading()   // even if the screen closed meanwhile: the server may have added it
+                            sent.onFailure { added = added - r.hcId; snackbar.showSnackbar(it.friendly) }
+                        } } }
                 }
             }
             data.error != null -> ErrorState(data.error!!) { data.refresh() }
