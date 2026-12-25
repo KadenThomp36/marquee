@@ -57,23 +57,26 @@ final class ChartScrubDiagnosticTests: MarqueeUITestCase {
         XCTAssertLessThan(chart.frame.maxY, safeBottom, "chart should sit above the tab bar")
 
         // The readout only exists while a finger is on the plot, and `app.screenshot()`
-        // waits for idle, so the frame is grabbed from another thread mid-press.
+        // waits for idle, so frames are grabbed from another thread during the press.
+        // Several, because the press itself can start late.
         let frame = chart.frame
-        let atRest = XCUIScreen.main.screenshot()
-        var held: XCUIScreenshot?
-        let captured = expectation(description: "readout captured")
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) {
-            held = XCUIScreen.main.screenshot()
+        let atRest = pixels(of: XCUIScreen.main.screenshot(), in: frame)
+        var frames: [XCUIScreenshot] = []
+        let captured = expectation(description: "press photographed")
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<12 {
+                Thread.sleep(forTimeInterval: 0.5)
+                frames.append(XCUIScreen.main.screenshot())
+            }
             captured.fulfill()
         }
-        chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 3)
-        wait(for: [captured], timeout: 10)
+        chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 5)
+        wait(for: [captured], timeout: 30)
 
-        let shot = try XCTUnwrap(held)
-        attach(shot.image, name: "\(prefix)-selected")
         // Compared as pixels: Charts doesn't promise an annotation its own element.
-        XCTAssertNotEqual(pixels(of: shot, in: frame), pixels(of: atRest, in: frame),
-                          "Holding the chart should select a month and put its readout up")
+        let held = frames.first { pixels(of: $0, in: frame) != atRest }
+        let shot = try XCTUnwrap(held, "Holding the chart should select a month and put its readout up")
+        attach(shot.image, name: "\(prefix)-selected")
     }
 
     private func pixels(of shot: XCUIScreenshot, in frame: CGRect) -> Data? {
