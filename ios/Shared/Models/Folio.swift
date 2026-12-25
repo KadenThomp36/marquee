@@ -83,7 +83,6 @@ public struct FolioDevice: Codable, Sendable, Equatable, Identifiable {
     public var name: String?
     public var platform: String?
     public var appVersion: String?
-    public var pairedAt: String?
     public var lastSyncAt: String?
     public var sessionsSynced: Int
     /// False once the device was signed out from the general Devices list: it's still
@@ -95,7 +94,6 @@ public struct FolioDevice: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, platform
         case appVersion = "app_version"
-        case pairedAt = "paired_at"
         case lastSyncAt = "last_sync_at"
         case sessionsSynced = "sessions_synced"
         case signedIn = "signed_in"
@@ -220,12 +218,10 @@ public struct BookStats: Codable, Sendable, Equatable {
         public var days: Int
         public var pages: Int
         public var avgMinutes: Int?
-        public var longestMinutes: Int?
 
         enum CodingKeys: String, CodingKey {
             case minutes, sessions, checkpoints, days, pages
             case avgMinutes = "avg_minutes"
-            case longestMinutes = "longest_minutes"
         }
     }
 
@@ -268,7 +264,6 @@ public struct BookStats: Codable, Sendable, Equatable {
         public var pages: Int?
         public var startFraction: Double?
         public var endFraction: Double?
-        public var pagesTurned: Int?
         /// folio · ios · web · marquee (logged before sources were recorded)
         public var source: String
         public var sourceLabel: String
@@ -283,7 +278,6 @@ public struct BookStats: Codable, Sendable, Equatable {
             case wallMinutes = "wall_minutes"
             case startFraction = "start_fraction"
             case endFraction = "end_fraction"
-            case pagesTurned = "pages_turned"
             case sourceLabel = "source_label"
             case startChapter = "start_chapter"
             case endChapter = "end_chapter"
@@ -312,7 +306,6 @@ public struct BookStats: Codable, Sendable, Equatable {
     public struct Chapter: Codable, Sendable, Equatable, Identifiable {
         public var title: String
         public var minutes: Double
-        public var pagesTurned: Int
         public var perHour: Double?
         /// "pages" (printed, from chapter fractions), "pct" (no page count), or
         /// "screens" (pages turned on the reader — the fallback). Older servers: nil.
@@ -322,7 +315,6 @@ public struct BookStats: Codable, Sendable, Equatable {
 
         enum CodingKeys: String, CodingKey {
             case title, minutes
-            case pagesTurned = "pages_turned"
             case perHour = "per_hour"
             case paceUnit = "pace_unit"
         }
@@ -338,11 +330,9 @@ public struct BookStats: Codable, Sendable, Equatable {
     }
 
     public struct Live: Codable, Sendable, Equatable {
-        public var sessionID: Int
         public var startedAt: String
 
         enum CodingKeys: String, CodingKey {
-            case sessionID = "session_id"
             case startedAt = "started_at"
         }
     }

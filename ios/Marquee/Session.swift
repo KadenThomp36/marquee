@@ -141,6 +141,13 @@ public final class Session {
 
     // MARK: - Shared lookups
 
+    /// A page of the web client, for sharing. A plain path, which the web client turns
+    /// into its own hash route when it opens — a "#" in a path component would be
+    /// percent-encoded and land on Home.
+    public func webLink(_ route: String) -> URL? {
+        server?.baseURL.appendingPathComponent(route)
+    }
+
     public func refreshListMembership() async {
         guard let client else { return }
         if let response: ListMembership = try? await client.get("lists/members") {

@@ -23,7 +23,7 @@ from fontTools.varLib import instancer
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "Shared", "Resources", "Fonts")
 
-# (style name, weight axis value, OS/2 usWeightClass, mac style bit for bold)
+# (style name, weight axis value, OS/2 usWeightClass)
 WEIGHTS = [("Regular", 400, 400), ("Medium", 500, 500), ("SemiBold", 600, 600),
            ("Bold", 700, 700), ("ExtraBold", 800, 800)]
 
@@ -38,7 +38,7 @@ def set_names(font, family, style):
     name = font["name"]
     ps = f"{family}-{style}".replace(" ", "")
     full = f"{family} {style}"
-    # Regular is the only style allowed to occupy the legacy family slot on its own
+    # a legacy family only has room for Regular and Bold; other weights get their own
     legacy_family = family if style in ("Regular", "Bold") else full
     legacy_style = style if style in ("Regular", "Bold") else "Regular"
     for nid, value in ((FAMILY, legacy_family), (SUBFAMILY, legacy_style), (FULL, full),
@@ -76,15 +76,14 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     tmp = os.path.join(OUT, "_archivo-var.ttf")
     decompress(os.path.join(src_dir, "archivo.woff2"), tmp)
-    decompress(os.path.join(src_dir, "limelight.woff2"),
-               os.path.join(OUT, "Limelight-Regular.ttf"))
-    lime = TTFont(os.path.join(OUT, "Limelight-Regular.ttf"))
-    set_names(lime, "Limelight", "Regular")
-    lime.save(os.path.join(OUT, "Limelight-Regular.ttf"))
+    lime_path = os.path.join(OUT, "Limelight-Regular.ttf")
+    decompress(os.path.join(src_dir, "limelight.woff2"), lime_path)
+    lime = TTFont(lime_path)
+    lime_ps = set_names(lime, "Limelight", "Regular")
+    lime.save(lime_path)
     made = bake_archivo(tmp)
     os.remove(tmp)
-    made.insert(0, ("Limelight-Regular.ttf", "Limelight-Regular",
-                    os.path.getsize(os.path.join(OUT, "Limelight-Regular.ttf"))))
+    made.insert(0, (os.path.basename(lime_path), lime_ps, os.path.getsize(lime_path)))
     for fn, ps, size in made:
         print(f"{fn:32} {ps:24} {size:>7,} bytes")
 

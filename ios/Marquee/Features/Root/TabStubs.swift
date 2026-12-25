@@ -1,42 +1,19 @@
 import SwiftUI
 
-// The four tabs that aren't Watch Next yet. Each is replaced by its real screen.
+/// A tab with a navigation stack of its own, which also takes the routes opened for
+/// that tab from outside it.
+struct RoutedTab<Root: View>: View {
+    let tab: Navigator.Destination
+    /// Kept as a closure: making a root screen reads its cache off disk, which
+    /// shouldn't happen each time the tab bar redraws.
+    @ViewBuilder let root: () -> Root
 
-struct UpcomingTab: View {
     @State private var path = NavigationPath()
+
     var body: some View {
         NavigationStack(path: $path) {
-            UpcomingScreen().marqueeDestinations()
+            root().marqueeDestinations()
         }
-        .routed(into: $path, tab: .upcoming)
-    }
-}
-
-
-struct SearchTab: View {
-    @State private var path = NavigationPath()
-    var body: some View {
-        NavigationStack(path: $path) {
-            SearchScreen().marqueeDestinations()
-        }
-        .routed(into: $path, tab: .search)
-    }
-}
-
-
-/// Placeholder body for a destination that hasn't been built yet.
-struct ComingSoon: View {
-    let title: String
-    let detail: String
-
-    var body: some View {
-        MarqueeScreen {
-            ContentUnavailableView {
-                Label(title, systemImage: "popcorn")
-            } description: {
-                Text(detail)
-            }
-        }
-        .navigationTitle(title)
+        .routed(into: $path, tab: tab)
     }
 }

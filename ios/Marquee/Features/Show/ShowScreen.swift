@@ -7,9 +7,7 @@ struct ShowScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.mqTopInset) private var topInset
 
-    private var hasBackdrop: Bool { model.detail?.backdrop?.isEmpty == false }
     @State private var model: ShowModel
     @State private var showingGallery = false
     @State private var showingRequestSheet = false
@@ -18,7 +16,6 @@ struct ShowScreen: View {
     @State private var openedEpisode: EpisodeRow?
     @State private var aheadPrompt: AheadPrompt?
     @State private var rating: Int?
-    @Namespace private var artNamespace
     /// One decision for the page, shared by every review on it.
     @State private var gate = SpoilerGate()
 
@@ -53,11 +50,9 @@ struct ShowScreen: View {
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarTitleDisplayMode(.inline)
         .environment(gate)
         .failureBanner($model.failure)
-        .onChange(of: model.isComplete) { _, complete in gate.earned = complete }
-        .onAppear { gate.earned = model.isComplete }
+        .onChange(of: model.isComplete, initial: true) { _, complete in gate.earned = complete }
         .task { await model.load(session: session) }
         .task { await model.loadRatings(session: session) }
         .task { await model.loadProviders(session: session) }
@@ -120,65 +115,61 @@ struct ShowScreen: View {
 
     @ViewBuilder
     private func hero(_ detail: ShowDetail) -> some View {
-        ZStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 16) {
-                    Button { showingGallery = true } label: {
-                        PosterArt(url: detail.poster, radius: 14)
-                            .frame(width: MQ.heroPoster(typeSize))
-                            .overlay(alignment: .bottom) {
-                                // A nicety, not a necessity — at accessibility text
-                                // sizes it would wrap across the artwork it labels.
-                                if !typeSize.isAccessibilitySize {
-                                    Label("Artwork", systemImage: "photo.on.rectangle")
-                                        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 5)
-                                        .background(.ultraThinMaterial)
-                                }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
+                Button { showingGallery = true } label: {
+                    PosterArt(url: detail.poster, radius: 14)
+                        .frame(width: MQ.heroPoster(typeSize))
+                        .overlay(alignment: .bottom) {
+                            // A nicety, not a necessity — at accessibility text
+                            // sizes it would wrap across the artwork it labels.
+                            if !typeSize.isAccessibilitySize {
+                                Label("Artwork", systemImage: "photo.on.rectangle")
+                                    .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThinMaterial)
                             }
-                            .clipShape(.rect(cornerRadius: 14))
-                    }
-                    .buttonStyle(.plain)
-                    .matchedTransitionSource(id: "art-\(showID)", in: artNamespace)
-                    .accessibilityLabel("\(detail.displayTitle) poster. Opens the artwork gallery.")
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        if let tagline = detail.info?.tagline, !tagline.isEmpty {
-                            Text(tagline)
-                                .font(.mqCaption)
-                                .italic()
-                                .foregroundStyle(Color.mqInkMuted)
-                                .lineLimit(2)
                         }
-                        ChipRow { chips(detail) }
-                        Text(facts(detail))
+                        .clipShape(.rect(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(detail.displayTitle) poster. Opens the artwork gallery.")
+
+                VStack(alignment: .leading, spacing: 7) {
+                    if let tagline = detail.info?.tagline, !tagline.isEmpty {
+                        Text(tagline)
                             .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkSoft)
-                            .lineSpacing(2)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .italic()
+                            .foregroundStyle(Color.mqInkMuted)
+                            .lineLimit(2)
+                    }
+                    ChipRow { chips(detail) }
+                    Text(facts(detail))
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkSoft)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                        // Beside the poster rather than under it: the column next to a
-                        // 2:3 poster is taller than the facts that fill it, and the
-                        // stars were sitting in a band of empty space below instead.
-                        if detail.followed {
-                            StarRating(rating: $rating) { value in
-                                Task { await model.rate(value, session: session) }
-                            }
-                            .padding(.top, 2)
+                    // Beside the poster rather than under it: the column next to a
+                    // 2:3 poster is taller than the facts that fill it.
+                    if detail.followed {
+                        StarRating(rating: $rating) { value in
+                            Task { await model.rate(value, session: session) }
                         }
+                        .padding(.top, 2)
                     }
                 }
-
-                progressBlock(detail)
-                actions(detail)
             }
-            .padding(.horizontal, MQ.gutter)
-            .padding(.top, 12)
+
+            progressBlock
+            actions(detail)
         }
+        .padding(.horizontal, MQ.gutter)
+        .padding(.top, 12)
     }
 
     @ViewBuilder
@@ -221,7 +212,7 @@ struct ShowScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private func progressBlock(_ detail: ShowDetail) -> some View {
+    private var progressBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             ProgressBar(fraction: model.progress, tint: model.progressTint, height: 9)
             HStack(spacing: 5) {
@@ -258,12 +249,14 @@ struct ShowScreen: View {
 
             ChipRow {
                 FavoriteChip(itemType: "show", itemID: showID)
-                AddToListChip(itemType: "show", itemID: showID, title: model.title)
-                ShareLink(item: shareURL) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .labelStyle(.titleAndIcon)
+                AddToListChip(itemType: "show", itemID: showID)
+                if let url = session.webLink("show/\(showID)") {
+                    ShareLink(item: url) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.mqChip)
                 }
-                .buttonStyle(.mqChip)
 
                 if session.me?.isAdmin == true {
                     ChipButton(title: "Episodes", symbol: "square.and.pencil") {
@@ -340,13 +333,6 @@ struct ShowScreen: View {
         }
     }
 
-    /// A plain path, which the web client turns into its own hash route when it opens —
-    /// a "#" in a path component would be percent-encoded and land on Home.
-    private var shareURL: URL {
-        session.server.map { $0.baseURL.appendingPathComponent("show/\(showID)") }
-            ?? URL(string: "https://example.invalid")!
-    }
-
     // MARK: - Body
 
     /// The leading page: what the show is, where to see it, who's in it.
@@ -412,9 +398,7 @@ struct ShowScreen: View {
         let id = UUID()
         let episode: EpisodeRow
         let behind: Int
-        var message: String {
-            "You're ahead — \(behind) earlier episode\(behind == 1 ? " isn't" : "s aren't") marked yet."
-        }
+        var message: String { ShowModel.aheadMessage(behind: behind) }
     }
 
     /// Ticking an episode you haven't earned yet asks rather than assuming: the web

@@ -1,17 +1,5 @@
 import SwiftUI
 
-struct NextTab: View {
-    @State private var path = NavigationPath()
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            WatchNextScreen()
-                .marqueeDestinations()
-        }
-        .routed(into: $path, tab: .next)
-    }
-}
-
 /// The home screen, and the reason the app exists: what to watch next, one tap to
 /// cross it off, and the trail of everything already crossed off receding to the left.
 struct WatchNextScreen: View {
@@ -141,7 +129,7 @@ struct WatchNextScreen: View {
         if let watchlist = dashboard.watchlist, !watchlist.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 RailHeader(title: "On your watchlist") {
-                    ShowsShelfScreen(shelf: .watchlist)
+                    ShowsShelfScreen()
                 }
                 HorizontalRail {
                     ForEach(watchlist) { show in
@@ -174,11 +162,7 @@ struct WatchNextScreen: View {
                 PlainRailHeader(title: section.title)
                 HorizontalRail {
                     ForEach(section.items.prefix(14)) { item in
-                        NavigationLink(value: item.isShow ? Navigator.Route.show(item.id)
-                                                          : Navigator.Route.movie(item.id)) {
-                            PosterTile(result: item)
-                        }
-                        .buttonStyle(.plain)
+                        PosterTile(result: item)
                     }
                 }
             }
@@ -263,8 +247,8 @@ struct WatchNextScreen: View {
             SkeletonBlock(height: 18, radius: 6).frame(width: 140)
             HorizontalRail {
                 ForEach(0..<4, id: \.self) { _ in
-                    SkeletonBlock(height: MQ.upNextWidth * 1.5, radius: MQ.radius)
-                        .frame(width: MQ.upNextWidth)
+                    SkeletonBlock(height: MQ.showCardWidth * 1.5, radius: MQ.radius)
+                        .frame(width: MQ.showCardWidth)
                 }
             }
         }
@@ -318,7 +302,7 @@ struct WatchNextScreen: View {
             openProgress(for: item)
             return
         }
-        setReadingProgress(item, to: next)
+        updateReading(item.railID) { $0.progress = next }
         guard let client = session.client else { return }
         do {
             try await client.post("\(kind.path)/\(item.id)/state",
@@ -329,11 +313,11 @@ struct WatchNextScreen: View {
         }
     }
 
-    private func setReadingProgress(_ item: ReadingItem, to progress: Int) {
+    private func updateReading(_ railID: String, _ change: (inout ReadingItem) -> Void) {
         data.mutate { dashboard in
             guard var reading = dashboard.reading,
-                  let index = reading.firstIndex(where: { $0.railID == item.railID }) else { return }
-            reading[index].progress = progress
+                  let index = reading.firstIndex(where: { $0.railID == railID }) else { return }
+            change(&reading[index])
             dashboard.reading = reading
         }
     }
@@ -342,19 +326,9 @@ struct WatchNextScreen: View {
         let railID = "\(target.kind.rawValue):\(target.itemID)"
         switch outcome {
         case .progress(let value):
-            data.mutate { dashboard in
-                guard var reading = dashboard.reading,
-                      let index = reading.firstIndex(where: { $0.railID == railID }) else { return }
-                reading[index].progress = value
-                dashboard.reading = reading
-            }
+            updateReading(railID) { $0.progress = value }
         case .sessionEnded(let value):
-            data.mutate { dashboard in
-                guard var reading = dashboard.reading,
-                      let index = reading.firstIndex(where: { $0.railID == railID }) else { return }
-                reading[index].progress = max(value, reading[index].progress ?? 0)
-                dashboard.reading = reading
-            }
+            updateReading(railID) { $0.progress = max(value, $0.progress ?? 0) }
         case .finished:
             // Finished books leave "Continue reading".
             data.mutate { dashboard in
@@ -380,13 +354,7 @@ struct WatchNextScreen: View {
     private func punch(_ show: ShowCard) async {
         guard let episode = show.nextEp, let client = session.client else { return }
 
-        showReceipt(PunchReceipt(showID: show.id,
-                                 season: episode.season,
-                                 number: episode.number,
-                                 showTitle: show.displayTitle,
-                                 episodeTitle: episode.title,
-                                 code: episode.code,
-                                 art: show.poster))
+        showReceipt(PunchReceipt(show: show, episode: episode))
 
         // The history strip is optimistic. The card itself waits for the server, which
         // is the one that knows the next episode.
@@ -402,8 +370,7 @@ struct WatchNextScreen: View {
         do {
             let response: MarkResponse = try await client.post(
                 "show/\(show.id)/watch",
-                body: MarkEpisodeRequest(season: episode.season, number: episode.number),
-                as: MarkResponse.self)
+                body: MarkEpisodeRequest(season: episode.season, number: episode.number))
 
             if let updated = response.show {
                 data.mutate { dashboard in
@@ -422,7 +389,7 @@ struct WatchNextScreen: View {
                 .markEpisode(showID: show.id, season: episode.season,
                              number: episode.number, unwatch: false, previous: false)))
             data.mutate { dashboard in
-                advanceLocally(show.id, from: episode, in: &dashboard)
+                advanceLocally(show.id, in: &dashboard)
             }
         }
     }
@@ -504,7 +471,7 @@ struct WatchNextScreen: View {
     }
 
     /// The same advance, computed locally, for when the server never answered.
-    private func advanceLocally(_ showID: Int, from episode: NextEpisode, in dashboard: inout Dashboard) {
+    private func advanceLocally(_ showID: Int, in dashboard: inout Dashboard) {
         for keyPath in [\Dashboard.upNext, \Dashboard.stale] {
             guard let index = dashboard[keyPath: keyPath].firstIndex(where: { $0.id == showID })
             else { continue }
@@ -576,9 +543,8 @@ struct HorizontalRail<Content: View>: View {
             .padding(.horizontal, MQ.gutter)
             // Breathing room *inside* the clip so card shadows aren't shaved off,
             // taken back outside it so the rail keeps its place in the rhythm.
-            // Previously this was `.scrollClipDisabled()`, which let a scrolling rail
-            // draw its cards straight over the sections above and below it — the page
-            // read like an overflowing webview.
+            // Not `.scrollClipDisabled()`: that lets a scrolling rail draw its cards
+            // straight over the sections above and below it.
             .padding(.vertical, MQ.railShadowRoom)
             .scrollTargetLayout()
         }

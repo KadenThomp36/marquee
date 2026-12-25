@@ -32,7 +32,6 @@ def vertical_gradient(size, top, bottom):
 
 def diagonal_brass(size):
     """#ffd98a → #f0b544 on the 45° diagonal, matching the SVG's linearGradient."""
-    w, h = size
     img = Image.new("RGB", (64, 64))
     a, b = (0xFF, 0xD9, 0x8A), (0xF0, 0xB5, 0x44)
     for y in range(64):

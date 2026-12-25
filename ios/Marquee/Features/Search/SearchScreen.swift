@@ -24,7 +24,7 @@ struct SearchScreen: View {
     @State private var addFailure: String?
     @State private var scope: Scope = .all
     /// The order of the kinds under "All": best-ranked first, decided when results paint.
-    @State private var order: [Scope] = [.screen, .books, .games, .manga]
+    @State private var order = Self.defaultOrder
     /// The previous query's results, still up while the new ones load.
     @State private var stale = false
     /// Answers per "kind:query", so backspacing is instant.
@@ -52,11 +52,7 @@ struct SearchScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 108, maximum: 160, spacing: 13)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 108, maximum: 160, spacing: 13) }
 
     var body: some View {
         MarqueeScreen {
@@ -198,14 +194,7 @@ struct SearchScreen: View {
                     }
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(bookResults) { book in
-                            AddableTile(cover: book.cover, title: book.displayTitle,
-                                        subtitle: [book.author, book.year?.text]
-                                            .compactMap { $0 }.filter { !$0.isEmpty }
-                                            .joined(separator: " · "),
-                                        score: book.communityRating,
-                                        route: .bookPreview(book.hcID)) { state in
-                                await addBook(book, state: state)
-                            }
+                            AddableTile(book: book) { await addBook(book, state: $0) }
                         }
                     }
                     .padding(.horizontal, MQ.gutter)
@@ -230,14 +219,7 @@ struct SearchScreen: View {
                     }
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(mangaResults) { series in
-                            AddableTile(cover: series.cover, title: series.displayTitle,
-                                        subtitle: [series.origin, series.year?.text]
-                                            .compactMap { $0 }.filter { !$0.isEmpty }
-                                            .joined(separator: " · "),
-                                        score: series.score,
-                                        route: .manga(series.id)) { state in
-                                await addManga(series, state: state)
-                            }
+                            AddableTile(manga: series) { await addManga(series, state: $0) }
                         }
                     }
                     .padding(.horizontal, MQ.gutter)
@@ -571,33 +553,21 @@ struct QuickAddTile: View {
                 .accessibilityLabel(result.isShow ? "On your watchlist" : "On your shelf")
         } else {
             VStack(spacing: 6) {
-                tileButton(symbol: "plus",
-                           label: "Add to watchlist") {
-                    await add("watchlist")
+                PosterButton(symbol: "plus", label: "Add to watchlist", size: 30, glyph: 12) {
+                    tap("watchlist")
                 }
                 if !result.isShow {
-                    tileButton(symbol: "checkmark", label: "Mark watched") {
-                        await add("watched")
+                    PosterButton(symbol: "checkmark", label: "Mark watched", size: 30, glyph: 12) {
+                        tap("watched")
                     }
                 }
             }
+            .disabled(busy)
         }
     }
 
-    private func tileButton(symbol: String, label: String,
-                            action: @escaping () async -> Void) -> some View {
-        Button {
-            busy = true
-            Task { await action(); busy = false }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Color.mqInk)
-                .frame(width: 30, height: 30)
-                .background(.ultraThinMaterial, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .disabled(busy)
-        .accessibilityLabel(label)
+    private func tap(_ state: String) {
+        busy = true
+        Task { await add(state); busy = false }
     }
 }

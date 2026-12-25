@@ -66,7 +66,7 @@ struct EpisodeScreen: View {
         // show with no episode art still gets a hero rather than a grey box.
         let art = [episode.still, episode.seasonPoster, episode.showBackdrop, episode.showPoster]
             .compactMap { $0 }.first { !$0.isEmpty }
-        // Tall enough to cover the bar it now reaches up under as well as the hero.
+        // Tall enough to cover the bar it reaches up under as well as the hero.
         BackdropWash(url: art, height: 214 + 120, fadeFrom: 0.5)
     }
 
@@ -74,10 +74,8 @@ struct EpisodeScreen: View {
     private func details(_ episode: EpisodeDetail) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                // The way back up to the series. Previously the only route to it was
-                // the back button, which only works if that's where you came from —
-                // arrive here from search, a notification or a widget and the show
-                // this episode belongs to was unreachable.
+                // The way up to the series: Back doesn't lead there if you arrived from
+                // search, a notification or a widget.
                 NavigationLink(value: Navigator.Route.show(showID)) {
                     HStack(spacing: 4) {
                         Text(episode.showTitle ?? "Show")
@@ -199,12 +197,14 @@ struct EpisodeScreen: View {
             .disabled(busy)
             .sensoryFeedback(.success, trigger: episode.watched)
 
-            ShareLink(item: shareURL) {
-                Image(systemName: "square.and.arrow.up")
-                    .frame(width: 38, height: 38)
+            if let url = session.webLink("show/\(showID)/e/\(season)/\(number)") {
+                ShareLink(item: url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.mqChip)
+                .accessibilityLabel("Share episode")
             }
-            .buttonStyle(.mqChip)
-            .accessibilityLabel("Share episode")
         }
     }
 
@@ -237,15 +237,9 @@ struct EpisodeScreen: View {
         .padding(.top, 8)
     }
 
-    private var shareURL: URL {
-        session.server.map {
-            $0.baseURL.appendingPathComponent("show/\(showID)/e/\(season)/\(number)")
-        } ?? URL(string: "https://example.invalid")!
-    }
-
     private var aheadMessage: String {
         guard let behind = episode?.earlierUnwatched, behind > 0 else { return "" }
-        return "You're ahead — \(behind) earlier episode\(behind == 1 ? " isn't" : "s aren't") marked yet."
+        return ShowModel.aheadMessage(behind: behind)
     }
 
     // MARK: - Actions
@@ -256,8 +250,6 @@ struct EpisodeScreen: View {
             episode = try await client.get("show/\(showID)/episode/\(season)/\(number)",
                                            as: EpisodeDetail.self)
             error = nil
-        } catch let failure as APIError {
-            if episode == nil { error = failure.errorDescription }
         } catch {
             if episode == nil { self.error = error.localizedDescription }
         }
@@ -279,16 +271,7 @@ struct EpisodeScreen: View {
         if watched, episode?.watchedAt == nil { episode?.watchedAt = MQTime.stamp() }
         if previous { episode?.earlierUnwatched = 0 }
 
-        let request = MarkEpisodeRequest(season: season, number: number,
-                                         unwatch: watched ? nil : true,
-                                         previous: previous ? true : nil)
-        do {
-            let response: MarkResponse = try await client.post("show/\(showID)/watch", body: request)
-            if let earned = response.celebrate, !earned.isEmpty { session.enqueue(earned) }
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markEpisode(showID: showID, season: season, number: number,
-                             unwatch: !watched, previous: previous)))
-        }
+        await ShowModel.sendMark(watched, showID: showID, season: season, number: number,
+                                 previous: previous, client: client, session: session)
     }
 }

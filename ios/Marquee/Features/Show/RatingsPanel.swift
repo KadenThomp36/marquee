@@ -57,10 +57,8 @@ struct RatingsPanel: View {
 
     /// The band the *shown season* occupies, with a little air either side.
     ///
-    /// Taken from this season rather than the whole show: a run that dips once in
-    /// series three used to stretch every other season's axis down to meet it, so a
-    /// season sitting between 7.2 and 8.7 was drawn inside a 6-to-10 frame and spent
-    /// most of its height as empty space.
+    /// Taken from this season rather than the whole show, so one bad season doesn't
+    /// flatten the others.
     private var range: ClosedRange<Double> {
         let values = episodes.map(\.rating)
         guard let low = values.min(), let high = values.max() else { return 0...10 }
@@ -108,8 +106,6 @@ struct RatingsPanel: View {
                             selectedEpisode = nil
                         }
                     } label: {
-                        // The sliver that used to sit under each average is gone: it
-                        // encoded the same number twice, in a form too small to read.
                         VStack(spacing: 2) {
                             Text("S\(entry.season)")
                                 .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
@@ -144,13 +140,7 @@ struct RatingsPanel: View {
         .scrollIndicators(.hidden)
     }
 
-    private func fraction(of value: Double) -> Double {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0 else { return 0 }
-        return min(1, max(0, (value - range.lowerBound) / span))
-    }
-
-    /// The average is written on the chart itself now, so this says the things the
+    /// The average is written on the chart itself, so this says the things the
     /// picture can't: which season, how many episodes, and whose numbers they are.
     private var caption: some View {
         HStack(spacing: 6) {
@@ -173,8 +163,7 @@ struct RatingsPanel: View {
                 RuleMark(y: .value("Season average", average.avg))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(Color.mqBrass.opacity(0.45))
-                    // The number sits on the line it describes. An axis of bare
-                    // bounds told you the frame; this tells you the season.
+                    // The number sits on the line it describes.
                     .annotation(position: .top, alignment: .leading, spacing: 3) {
                         Text("avg \(String(format: "%.2f", average.avg))")
                             .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
@@ -199,9 +188,9 @@ struct RatingsPanel: View {
 
                 PointMark(x: .value("Episode", episode.number),
                           y: .value("Rating", episode.rating))
-                    // Hollow means "IMDb hasn't rated this one — the number is TMDB's".
-                    .symbol(episode.isIMDb ? .circle : .circle)
+                    .symbol(.circle)
                     .symbolSize(episodes.count <= 24 ? 26 : 14)
+                    // Hollow means "IMDb hasn't rated this one — the number is TMDB's".
                     .foregroundStyle(episode.isIMDb ? Color.mqBrass : Color.mqPanel)
                     .opacity(episode.isIMDb ? 0.9 : 1)
                     // The season's high point, named. One number worth reading beats
@@ -247,9 +236,7 @@ struct RatingsPanel: View {
             }
         }
 
-        // No y axis. Its only labels were the two ends of a computed frame, which
-        // said nothing about the show — the average rule and the season's high point
-        // carry the numbers now, and a couple of faint rules carry the shape.
+        // Gridlines only: the average rule and the season's high point carry the numbers.
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
                 AxisGridLine().foregroundStyle(Color.mqHairline.opacity(0.6))

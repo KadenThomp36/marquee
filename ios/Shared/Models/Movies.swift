@@ -27,7 +27,6 @@ public struct MovieCard: Codable, Sendable, Identifiable, Hashable {
     /// Content certification: "PG-13", "R".
     public var cert: String?
     public var prov: StreamingProvider?
-    public var provKnown: Bool?
     public var household: [HouseholdFilm]?
 
     public var displayTitle: String { title ?? "Untitled" }
@@ -45,7 +44,6 @@ public struct MovieCard: Codable, Sendable, Identifiable, Hashable {
         case releaseDate = "release_date"
         case watchedAt = "watched_at"
         case addedAt = "added_at"
-        case provKnown = "prov_known"
     }
 }
 
@@ -60,10 +58,7 @@ public struct HouseholdFilm: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String { username ?? name ?? "?" }
     public var displayName: String { name ?? username ?? "Someone" }
-    public var person: Person {
-        Person(id: nil, username: username, displayName: name, avatar: avatar,
-               banner: nil, features: nil, isAdmin: nil, isMe: false)
-    }
+    public var person: Person { Person(username: username, displayName: name, avatar: avatar, isMe: false) }
 }
 
 /// `GET /api/movie/{id}`

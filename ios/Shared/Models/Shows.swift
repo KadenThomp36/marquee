@@ -42,9 +42,6 @@ public struct ShowCard: Codable, Sendable, Identifiable, Hashable {
     public var nEpisodes: Int?
     /// The first streaming service it's on, from the server's weekly cache.
     public var prov: StreamingProvider?
-    /// False when the cache has never been asked — `prov == nil` then means
-    /// "unknown", not "nowhere".
-    public var provKnown: Bool?
     /// Everyone else in the house who follows it.
     public var household: [HouseholdShow]?
 
@@ -69,7 +66,6 @@ public struct ShowCard: Codable, Sendable, Identifiable, Hashable {
         case totalMin = "total_min"
         case leftMin = "left_min"
         case nEpisodes = "n_episodes"
-        case provKnown = "prov_known"
     }
 }
 
@@ -139,10 +135,7 @@ public struct HouseholdShow: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String { username ?? name ?? "?" }
     public var displayName: String { name ?? username ?? "Someone" }
-    public var person: Person {
-        Person(id: nil, username: username, displayName: name, avatar: avatar,
-               banner: nil, features: nil, isAdmin: nil, isMe: false)
-    }
+    public var person: Person { Person(username: username, displayName: name, avatar: avatar, isMe: false) }
     /// `S2 E3`, from `"2:3"`.
     public var lastEpCode: String? {
         let parts = (lastEp ?? "").split(separator: ":")
@@ -213,10 +206,7 @@ public struct ShowDetail: Codable, Sendable, Equatable {
 
     public var displayTitle: String { title ?? "Untitled" }
     public var isEnded: Bool { ShowStatus.isEnded(status) }
-    public var genreList: [String] {
-        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
+    public var genreList: [String] { genres?.commaList ?? [] }
 
     enum CodingKeys: String, CodingKey {
         case id, title, poster, backdrop, year, status, genres, info, followed, archived, rating, seasons
@@ -237,7 +227,6 @@ public struct ShowInfo: Codable, Sendable, Equatable {
     public var contentRating: String?
     public var imdbID: String?
     public var origin: String?
-    public var language: String?
     public var seasonCount: Int?
     public var episodeCount: Int?
     public var cast: [CastMember]?
@@ -253,7 +242,7 @@ public struct ShowInfo: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case overview, tagline, vote, votes, networks, origin, language, cast, imdb
+        case overview, tagline, vote, votes, networks, origin, cast, imdb
         case firstAir = "first_air"
         case lastAir = "last_air"
         case createdBy = "created_by"
@@ -499,15 +488,9 @@ public struct RatedEpisode: Codable, Sendable, Hashable, Identifiable {
     /// "imdb" or "tmdb" — drawn as a filled or hollow point.
     public var src: String
     public var votes: Int?
-    public var tmdbRating: Double?
 
     public var id: String { "\(season):\(number)" }
     public var isIMDb: Bool { src == "imdb" }
-
-    enum CodingKeys: String, CodingKey {
-        case season, number, title, rating, src, votes
-        case tmdbRating = "tmdb_rating"
-    }
 }
 
 public struct SeasonAverage: Codable, Sendable, Hashable, Identifiable {
@@ -544,13 +527,4 @@ public struct CustomEpisodesResponse: Codable, Sendable, Equatable {
     public var ok: Bool?
     public var added: Int
     public var season: Int
-}
-
-public struct DeleteCustomEpisode: Codable, Sendable, Equatable {
-    public var season: Int
-    public var number: Int
-    public init(season: Int, number: Int) {
-        self.season = season
-        self.number = number
-    }
 }

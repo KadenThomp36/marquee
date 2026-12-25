@@ -10,7 +10,6 @@ import Foundation
 /// An integer that may arrive as a number, a numeric string, or nothing at all.
 public struct FlexInt: Codable, Sendable, Hashable, ExpressibleByIntegerLiteral {
     public let value: Int?
-    public init(_ value: Int?) { self.value = value }
     public init(integerLiteral value: Int) { self.value = value }
 
     public init(from decoder: any Decoder) throws {
@@ -29,14 +28,19 @@ public struct FlexInt: Codable, Sendable, Hashable, ExpressibleByIntegerLiteral 
 }
 
 public extension FlexInt {
-    var orZero: Int { value ?? 0 }
     var text: String { value.map(String.init) ?? "" }
+}
+
+public extension String {
+    /// The names in a comma-joined field like `genres`.
+    var commaList: [String] {
+        split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 }
 
 /// A double that may arrive as a number or a numeric string.
 public struct FlexDouble: Codable, Sendable, Hashable {
     public let value: Double?
-    public init(_ value: Double?) { self.value = value }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -108,7 +112,7 @@ public struct Person: Codable, Sendable, Hashable, Identifiable {
         Double(name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 360)
     }
     public var monogram: String {
-        String(name.trimmingCharacters(in: .whitespaces).first.map(String.init)?.uppercased() ?? "?")
+        name.trimmingCharacters(in: .whitespaces).first.map(String.init)?.uppercased() ?? "?"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -165,12 +169,10 @@ public struct SignupOpen: Codable, Sendable, Equatable {
 /// `POST /api/pair/start`
 public struct PairCode: Codable, Sendable, Equatable {
     public var code: String
-    public var expiresAt: String?
     public var expiresIn: Int?
 
     enum CodingKeys: String, CodingKey {
         case code
-        case expiresAt = "expires_at"
         case expiresIn = "expires_in"
     }
 }

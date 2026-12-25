@@ -1,17 +1,5 @@
 import SwiftUI
 
-struct YouTab: View {
-    @State private var path = NavigationPath()
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            ProfileScreen(username: nil)
-                .marqueeDestinations()
-        }
-        .routed(into: $path, tab: .you)
-    }
-}
-
 /// Who you are on this server: the identity strip, the favourites you picked, what
 /// you've watched, and the numbers behind it. Someone else's profile is the same
 /// screen with the editing taken away.
@@ -62,7 +50,7 @@ struct ProfileScreen: View {
                         listsSection
                         if isMe { hubLinks }
                         household
-                        numbers
+                        numbers(profile)
                         if isMe { signOut }
                     } else {
                         VStack(spacing: 14) {
@@ -91,10 +79,12 @@ struct ProfileScreen: View {
                 // every awaited request in loadAll fail instantly. The work runs in
                 // its own task so nothing the system does to this one can gut it.
                 let job = Task {
+                    #if DEBUG
                     // Diagnostics only: hold the spinner open long enough to photograph.
                     if ProcessInfo.processInfo.arguments.contains("-mq-slow-refresh") {
                         try? await Task.sleep(for: .seconds(3))
                     }
+                    #endif
                     await loadAll()
                 }
                 await job.value
@@ -102,8 +92,7 @@ struct ProfileScreen: View {
 
         }
         .readsTabRail(into: $railWidth)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
+        .mqUntitledNavigationBar()
         .toolbar(railLayout ? .visible : .hidden, for: .navigationBar)
         .toolbar {
             if isMe, railLayout {
@@ -422,13 +411,13 @@ struct ProfileScreen: View {
 
     private var hubLinks: some View {
         VStack(spacing: 0) {
-            hubLink("My Lists", "bookmark", destination: .list(0), custom: AnyView(ListsScreen()))
+            NavigationLink { ListsScreen() } label: { hubLabel("My Lists", "bookmark") }
+                .buttonStyle(.plain)
             Divider().overlay(Color.mqHairline).padding(.leading, 46)
-            hubLink("History", "clock.arrow.circlepath", destination: .history, custom: nil)
+            hubLink("History", "clock.arrow.circlepath", destination: .history)
             if session.bookRequestConfig?.isEnabled == true {
                 Divider().overlay(Color.mqHairline).padding(.leading, 46)
-                hubLink("Book requests", "tray.and.arrow.down", destination: .bookRequests(query: nil),
-                        custom: nil)
+                hubLink("Book requests", "tray.and.arrow.down", destination: .bookRequests(query: nil))
             }
         }
         .mqPanel()
@@ -436,17 +425,10 @@ struct ProfileScreen: View {
         .task { await session.loadBookRequestConfig(force: true) }
     }
 
-    @ViewBuilder
     private func hubLink(_ title: String, _ symbol: String,
-                         destination: Navigator.Route, custom: AnyView?) -> some View {
-        Group {
-            if let custom {
-                NavigationLink { custom } label: { hubLabel(title, symbol) }
-            } else {
-                NavigationLink(value: destination) { hubLabel(title, symbol) }
-            }
-        }
-        .buttonStyle(.plain)
+                         destination: Navigator.Route) -> some View {
+        NavigationLink(value: destination) { hubLabel(title, symbol) }
+            .buttonStyle(.plain)
     }
 
     private func hubLabel(_ title: String, _ symbol: String) -> some View {
@@ -495,9 +477,9 @@ struct ProfileScreen: View {
     }
 
     @ViewBuilder
-    private var numbers: some View {
+    private func numbers(_ profile: ProfilePayload) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionHeader(isMe ? "Your numbers" : "\(profile?.person.shortName ?? "Their") numbers")
+            SectionHeader(isMe ? "Your numbers" : "\(profile.person.shortName) numbers")
                 .padding(.horizontal, MQ.gutter)
             if let stats {
                 StatsSection(stats: stats, advanced: advanced)
@@ -543,7 +525,7 @@ struct ProfileScreen: View {
 
     // Each loader keeps what it has unless the request actually delivers. A refresh
     // that fails — offline, cancelled, server hiccup — must never blank a page the
-    // person is already reading; `x = try? await …` did exactly that.
+    // person is already reading, so never write `x = try? await …`.
 
     private func loadProfile() async {
         guard let client = session.client else { return }
@@ -559,8 +541,7 @@ struct ProfileScreen: View {
         if let fresh = try? await client.get(base, as: Stats.self) {
             stats = fresh
         }
-        if let fresh = try? await client.get(isMe ? "stats/advanced" : "\(base)/advanced",
-                                             as: AdvancedStats.self) {
+        if let fresh = try? await client.get("\(base)/advanced", as: AdvancedStats.self) {
             advanced = fresh
         }
     }

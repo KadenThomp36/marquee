@@ -14,8 +14,8 @@ struct ReadingDetailScreen: View {
 
     @Environment(Session.self) private var session
     /// ReviewsSection and SpoilerCover read this from the environment, so it has to be
-    /// injected below — without it SwiftUI traps the moment the reviews render, which
-    /// is why opening any book crashed. Earned once you've finished it, like the web.
+    /// injected below — without it SwiftUI traps the moment the reviews render.
+    /// Earned once you've finished it, like the web.
     @State private var gate = SpoilerGate()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
@@ -39,13 +39,25 @@ struct ReadingDetailScreen: View {
     /// The finish line: a book's story end (short of the printed pages when there's back
     /// matter), a manga's chapters.
     private var total: Int? { kind == .book ? item?.bookEnd : item?.chapters }
-    /// The book's story ends before its last printed page.
-    private var endKnown: Bool {
-        guard kind == .book, let end = item?.storyEnd, let pages = item?.pages else { return false }
-        return end < pages
-    }
     private var mode: ProgressMode {
         ProgressMode(rawValue: state?.mode ?? "") ?? (kind == .manga ? .chapters : .pages)
+    }
+    /// This title as the progress sheet sees it, which owns the unit conversions.
+    private var target: ReadingProgressTarget? {
+        guard let item, let id = item.id else { return nil }
+        return ReadingProgressTarget(kind: kind, itemID: id, title: item.displayTitle,
+                                     progress: state?.progress ?? 0, pages: item.pages,
+                                     chapters: item.chapters, rawMode: state?.mode,
+                                     live: live, storyEnd: item.storyEnd)
+    }
+    /// Chapter number → title, from a book's table of contents or a manga's chapter list.
+    private var chapterTitles: [Int: String] {
+        if kind == .book {
+            return Dictionary(uniqueKeysWithValues:
+                (item?.toc ?? []).enumerated().map { ($0.offset + 1, $0.element) })
+        }
+        return Dictionary((item?.chlist ?? []).map { ($0.number, $0.displayTitle) },
+                          uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
@@ -76,8 +88,7 @@ struct ReadingDetailScreen: View {
         .onChange(of: state?.state) { _, value in gate.earned = value == ReadingState.finished.rawValue }
         .task { await load() }
         .sheet(item: $editingSession) { entry in
-            SessionEditorSheet(entry: entry, kind: kind, mode: mode, total: total,
-                               chapters: item?.chapters, pages: item?.pages) {
+            SessionEditorSheet(entry: entry) {
                 await load()
             }
         }
@@ -113,18 +124,8 @@ struct ReadingDetailScreen: View {
 
     /// The progress sheet, for this title — ending the live session if one's running.
     private func openProgress() {
-        guard let item, let id = item.id else { return }
-        var target = ReadingProgressTarget(kind: kind, itemID: id, title: item.displayTitle,
-                                           progress: state?.progress ?? 0, pages: item.pages,
-                                           chapters: item.chapters, rawMode: state?.mode,
-                                           live: live, storyEnd: item.storyEnd)
-        if kind == .book, let toc = item.toc, !toc.isEmpty {
-            target.chapterTitles = Dictionary(uniqueKeysWithValues:
-                toc.enumerated().map { ($0.offset + 1, $0.element) })
-        } else if let list = item.chlist, !list.isEmpty {
-            target.chapterTitles = Dictionary(list.map { ($0.number, $0.displayTitle) },
-                                              uniquingKeysWith: { first, _ in first })
-        }
+        guard var target else { return }
+        target.chapterTitles = chapterTitles
         progressTarget = target
     }
 
@@ -132,48 +133,46 @@ struct ReadingDetailScreen: View {
 
     @ViewBuilder
     private func hero(_ item: ReadingDetailItem) -> some View {
-        ZStack(alignment: .top) {
-            HStack(alignment: .top, spacing: 16) {
-                CoverArt(url: item.cover, radius: 12).frame(width: MQ.heroPoster(typeSize) - 2)
+        HStack(alignment: .top, spacing: 16) {
+            CoverArt(url: item.cover, radius: 12).frame(width: MQ.heroPoster(typeSize) - 2)
 
-                VStack(alignment: .leading, spacing: 7) {
-                    if kind == .book, let author = item.author, !author.isEmpty {
-                        AuthorLinks(author: author)
-                    } else if let origin = item.origin {
-                        Text([origin, item.status].compactMap { $0 }.joined(separator: " · "))
-                            .font(.mqSub)
-                            .foregroundStyle(Color.mqBrass)
+            VStack(alignment: .leading, spacing: 7) {
+                if kind == .book, let author = item.author, !author.isEmpty {
+                    AuthorLinks(author: author)
+                } else if let origin = item.origin {
+                    Text([origin, item.status].compactMap { $0 }.joined(separator: " · "))
+                        .font(.mqSub)
+                        .foregroundStyle(Color.mqBrass)
+                }
+                if kind == .book, let series = item.series, !series.isEmpty {
+                    SeriesChip(series: series, position: SeriesPosition.label(item.seriesPos))
+                }
+                ChipRow {
+                    // the book's length, not where its story ends
+                    if let length = kind == .book ? (item.pages ?? total) : total {
+                        MetaChip(text: "\(length) \(kind.unit)")
                     }
-                    if kind == .book, let series = item.series, !series.isEmpty {
-                        SeriesChip(series: series, position: SeriesPosition.label(item.seriesPos))
+                    if let volumes = item.volumes { MetaChip(text: "\(volumes) vols") }
+                    if let rating = item.communityRating ?? item.score {
+                        MetaChip(text: String(format: "%.1f", rating),
+                                 symbol: "star.fill", tinted: true)
                     }
-                    ChipRow {
-                        // the book's length, not where its story ends
-                        if let length = kind == .book ? (item.pages ?? total) : total {
-                            MetaChip(text: "\(length) \(kind.unit)")
-                        }
-                        if let volumes = item.volumes { MetaChip(text: "\(volumes) vols") }
-                        if let rating = item.communityRating ?? item.score {
-                            MetaChip(text: String(format: "%.1f", rating),
-                                     symbol: "star.fill", tinted: true)
-                        }
-                        ForEach(item.genreList.prefix(3), id: \.self) { MetaChip(text: $0) }
-                    }
-                    if let year = item.year?.value {
-                        Text(String(year))
-                            .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkMuted)
-                    }
-                    // the Request button lives in the hero, like a film's or a show's
-                    if kind == .book, let id = item.id, !isHardcoverPreview {
-                        BookRequestControl(bookID: id, title: item.displayTitle, cover: item.cover)
-                            .padding(.top, 4)
-                    }
+                    ForEach(item.genreList.prefix(3), id: \.self) { MetaChip(text: $0) }
+                }
+                if let year = item.year?.value {
+                    Text(String(year))
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkMuted)
+                }
+                // the Request button lives in the hero, like a film's or a show's
+                if kind == .book, let id = item.id, !isHardcoverPreview {
+                    BookRequestControl(bookID: id, title: item.displayTitle, cover: item.cover)
+                        .padding(.top, 4)
                 }
             }
-            .padding(.horizontal, MQ.gutter)
-            .padding(.top, 12)
         }
+        .padding(.horizontal, MQ.gutter)
+        .padding(.top, 12)
     }
 
     // MARK: - Tracked
@@ -185,7 +184,7 @@ struct ReadingDetailScreen: View {
 
             if state?.readingState != .want { progressControls }
 
-            sessionButton(detail)
+            sessionButton
 
             // Folio uploads after the fact, so "live" from the reader means "just synced".
             if live == nil, let recent = detail.recentFolio { FolioSyncedLine(recent: recent) }
@@ -363,17 +362,12 @@ struct ReadingDetailScreen: View {
     }
 
     private var displayedProgress: String {
-        let progress = state?.progress ?? 0
-        switch mode {
-        case .pct:
-            guard let total, total > 0 else { return "\(progress)" }
-            return "\(Int((Double(progress) / Double(total) * 100).rounded()))%"
-        case .chapters where kind == .book:
-            guard let pages = item?.pages, pages > 0, let chapters = item?.chapters
-            else { return "\(progress)" }
-            return "ch \(min(chapters, Int((Double(progress) / Double(pages) * Double(chapters)).rounded())))"
-        default:
-            return "\(progress)"
+        guard let target else { return "\(state?.progress ?? 0)" }
+        let shown = target.display(target.progress)
+        switch target.mode {
+        case .pct: return "\(shown)%"
+        case .chapters where kind == .book: return "ch \(shown)"
+        default: return "\(shown)"
         }
     }
 
@@ -384,7 +378,7 @@ struct ReadingDetailScreen: View {
         case .chapters where kind == .book:
             return "of \(item?.chapters ?? 0) chapters · \(Int(fraction * 100))%"
         default:
-            if endKnown { return "\(Int(fraction * 100))% · story ends on p. \(total)" }
+            if target?.endKnown == true { return "\(Int(fraction * 100))% · story ends on p. \(total)" }
             return "of \(total) \(kind.unit) · \(Int(fraction * 100))%"
         }
     }
@@ -392,7 +386,7 @@ struct ReadingDetailScreen: View {
     /// Start a session — or, with one running, see it ticking and end it into the
     /// progress sheet, which shows the session's own numbers above Save.
     @ViewBuilder
-    private func sessionButton(_ detail: ReadingDetail) -> some View {
+    private var sessionButton: some View {
         if let live {
             HStack(spacing: 10) {
                 Circle().fill(Color.mqBrassFill).frame(width: 8, height: 8)
@@ -464,8 +458,7 @@ struct ReadingDetailScreen: View {
     }
 
     /// A finish date only exists once it's finished — the server clears it for every
-    /// other state, and showing one on a book you're mid-way through (a DatePicker
-    /// can't be empty, so it used to show today) read as "finished today".
+    /// other state.
     private var dates: some View {
         HStack(alignment: .top, spacing: 14) {
             dateField("Started", value: state?.startedAt) { stamp in
@@ -528,9 +521,7 @@ struct ReadingDetailScreen: View {
     @ViewBuilder
     private func extras(_ detail: ReadingDetail, _ item: ReadingDetailItem) -> some View {
         if kind == .manga, detail.tracked, let chapters = item.chapters, chapters > 0 {
-            ChapterList(chapters: chapters,
-                        titles: Dictionary(uniqueKeysWithValues:
-                            (item.chlist ?? []).map { ($0.number, $0.displayTitle) }),
+            ChapterList(chapters: chapters, titles: chapterTitles,
                         current: state?.progress ?? 0) { chapter in
                 await save(ReadingStateRequest(progress: chapter))
             }
@@ -667,8 +658,6 @@ struct ReadingDetailScreen: View {
         do {
             detail = try await client.get(path, as: ReadingDetail.self)
             error = nil
-        } catch let failure as APIError {
-            if detail == nil { error = failure.errorDescription }
         } catch {
             if detail == nil { self.error = error.localizedDescription }
         }
@@ -710,13 +699,9 @@ struct ReadingDetailScreen: View {
         case .pct:
             step = max(1, (total ?? 100) / 100)
         case .chapters where kind == .book:
-            guard let pages = item?.pages, let chapters = item?.chapters, chapters > 0 else {
-                await save(ReadingStateRequest(progress: max(0, current + delta)))
-                return
-            }
-            let nextChapter = max(0, Int((Double(current) / Double(pages) * Double(chapters)).rounded()) + delta)
-            let asPages = min(pages, Int((Double(min(chapters, nextChapter)) / Double(chapters) * Double(pages)).rounded()))
-            await save(ReadingStateRequest(progress: max(0, asPages)))
+            guard let target else { return }
+            await save(ReadingStateRequest(
+                progress: max(0, target.stored(target.display(current) + delta))))
             return
         default:
             step = 1
@@ -783,9 +768,7 @@ struct ReadingDetailScreen: View {
 private struct AuthorLinks: View {
     let author: String
 
-    private var names: [String] {
-        author.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
+    private var names: [String] { author.commaList }
 
     var body: some View {
         FlowLayout(spacing: 0, lineSpacing: 3) {
@@ -863,7 +846,7 @@ private struct ChapterList: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(1...max(1, chapters), id: \.self) { number in
+                        ForEach(1...chapters, id: \.self) { number in
                             let read = number <= current
                             Button {
                                 Task { await markTo(number == current ? number - 1 : number) }
@@ -1004,11 +987,6 @@ private struct RematchSheet: View {
 /// Edit or delete one row of the reading log — here and on the stats page.
 struct SessionEditorSheet: View {
     let entry: ReadingSession
-    let kind: ReadingKind
-    let mode: ProgressMode
-    let total: Int?
-    let chapters: Int?
-    let pages: Int?
     let onDone: () async -> Void
 
     @Environment(Session.self) private var session
@@ -1078,10 +1056,7 @@ struct SessionEditorSheet: View {
         let request = delete
             ? EditSessionRequest(delete: true)
             : EditSessionRequest(date: MQTime.today(date), minutes: minutes,
-                                 // Only send a field the user actually changed, so
-                                 // display rounding can't shift a stored value.
-                                 from: from == entry.from ? entry.from : from,
-                                 to: to == entry.to ? entry.to : to)
+                                 from: from, to: to)
         failure = nil
         do {
             try await client.post("reading/session/\(entry.id)", body: request, as: Empty.self)

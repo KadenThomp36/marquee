@@ -49,12 +49,10 @@ public final class RemoteData<Value: Codable & Sendable & Equatable> {
             if let cacheKey {
                 OfflineStore.shared.cache(fresh, for: cacheKey)
             }
-        } catch let failure as APIError {
+        } catch {
             // Offline with something cached isn't an error state — it's yesterday's
             // paper, and the caller says so in a footer rather than a red banner.
             // Leaving the screen mid-request isn't one either: it loads again on return.
-            if value == nil, !Task.isCancelled { error = failure.errorDescription }
-        } catch {
             if value == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
@@ -158,7 +156,6 @@ extension SectionHeader where Trailing == EmptyView {
 /// these head the content you actually came for.
 struct RailHeader<Destination: View>: View {
     let title: String
-    var moreLabel = "All"
     @ViewBuilder var destination: Destination
 
     var body: some View {
@@ -171,7 +168,7 @@ struct RailHeader<Destination: View>: View {
                 destination
             } label: {
                 HStack(spacing: 2) {
-                    Text(moreLabel)
+                    Text("All")
                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
                 }
                 .font(.mqCaption)

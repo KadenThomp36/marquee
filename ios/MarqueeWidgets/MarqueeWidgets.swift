@@ -73,9 +73,9 @@ struct UpNextWidgetView: View {
         } else {
             switch family {
             case .accessoryInline:
-                Text(inlineText)
+                Text(inlineText(shows[0]))
             case .accessoryRectangular:
-                rectangular
+                rectangular(shows[0])
             case .systemSmall:
                 small(shows[0])
             case .systemLarge:
@@ -86,22 +86,19 @@ struct UpNextWidgetView: View {
         }
     }
 
-    private var inlineText: String {
-        guard let show = shows.first else { return "All caught up" }
-        return "\(show.title) \(show.episodeCode ?? "")"
+    private func inlineText(_ show: WidgetShow) -> String {
+        "\(show.title) \(show.episodeCode ?? "")"
     }
 
-    private var rectangular: some View {
+    private func rectangular(_ show: WidgetShow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("UP NEXT")
                 .font(.system(size: 10, weight: .bold))
                 .widgetAccentable()
-            if let show = shows.first {
-                Text(show.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Text(show.episodeTitle ?? show.episodeCode ?? "")
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-            }
+            Text(show.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+            Text(show.episodeTitle ?? show.episodeCode ?? "")
+                .font(.system(size: 12))
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

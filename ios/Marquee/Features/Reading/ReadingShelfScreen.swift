@@ -26,11 +26,7 @@ struct ReadingShelfScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12) }
 
     private var features: UserFeatures? { session.me?.features }
 
@@ -216,25 +212,11 @@ struct ReadingShelfScreen: View {
             LazyVGrid(columns: columns, spacing: 16) {
                 if kind == .book {
                     ForEach(bookResults) { result in
-                        AddableTile(cover: result.cover, title: result.displayTitle,
-                                    subtitle: [result.author, result.year?.text]
-                                        .compactMap { $0 }.filter { !$0.isEmpty }
-                                        .joined(separator: " · "),
-                                    score: result.communityRating,
-                                    route: .bookPreview(result.hcID)) { state in
-                            await addBook(result, state: state)
-                        }
+                        AddableTile(book: result) { await addBook(result, state: $0) }
                     }
                 } else {
                     ForEach(mangaResults) { result in
-                        AddableTile(cover: result.cover, title: result.displayTitle,
-                                    subtitle: [result.origin, result.year?.text]
-                                        .compactMap { $0 }.filter { !$0.isEmpty }
-                                        .joined(separator: " · "),
-                                    score: result.score,
-                                    route: .manga(result.id)) { state in
-                            await addManga(result, state: state)
-                        }
+                        AddableTile(manga: result) { await addManga(result, state: $0) }
                     }
                 }
             }
@@ -511,21 +493,15 @@ struct ReadingShelfScreen: View {
     /// Move an item between shelves in place, so the grid doesn't blink on every tap.
     private func patch(_ shelves: inout ReadingShelves, item: ReadingItem,
                        state: ReadingState? = nil, progress: Int? = nil) {
-        var sections = kind == .book ? shelves.books : shelves.manga
-        guard let found = sections.take(item.id) else { return }
-        var moved = found.item
-        if let progress { moved.progress = progress }
-        if let state {
+        patchByID(&shelves, kind: kind, id: item.id, moveTo: state) { moved in
+            if let progress { moved.progress = progress }
+            guard let state else { return }
             moved.state = state.rawValue
             if state == .finished, moved.finishedAt == nil { moved.finishedAt = MQTime.stamp() }
             if state == .reading || state == .finished, moved.startedAt == nil {
                 moved.startedAt = MQTime.stamp()
             }
-            sections.put(moved, in: state)
-        } else {
-            sections.put(moved, in: found.state, at: found.index)
         }
-        if kind == .book { shelves.books = sections } else { shelves.manga = sections }
     }
 }
 
@@ -555,12 +531,7 @@ struct ReadingTile: View {
                 CoverArt(url: item.cover)
                     .overlay(alignment: .topTrailing) {
                         if let rating = item.rating {
-                            Text("\(rating)/10")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .padding(6)
+                            PosterBadge(text: "\(rating)/10").padding(6)
                         }
                     }
                     .overlay(alignment: .topLeading) { actions.padding(6) }
@@ -677,32 +648,26 @@ struct ReadingTile: View {
             switch section {
             case .reading:
                 if item.supportsIncrement(for: kind) {
-                    tileButton("plus", "Read one more chapter") { await perform(.increment) }
+                    PosterButton(symbol: "plus", label: "Read one more chapter") {
+                        Task { await perform(.increment) }
+                    }
                 }
-                tileButton("slider.horizontal.3", isLive ? "End session" : "Update progress") {
-                    await perform(.progress)
+                PosterButton(symbol: "slider.horizontal.3",
+                             label: isLive ? "End session" : "Update progress") {
+                    Task { await perform(.progress) }
                 }
             case .want:
-                tileButton("book", "Start reading") { await perform(.move(.reading)) }
+                PosterButton(symbol: "book", label: "Start reading") {
+                    Task { await perform(.move(.reading)) }
+                }
             case .paused:
-                tileButton("play.fill", "Pick it back up") { await perform(.move(.reading)) }
+                PosterButton(symbol: "play.fill", label: "Pick it back up") {
+                    Task { await perform(.move(.reading)) }
+                }
             case .finished, .dnf:
                 EmptyView()
             }
         }
-    }
-
-    private func tileButton(_ symbol: String, _ label: String,
-                            action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.mqInk)
-                .frame(width: 28, height: 28)
-                .background(.ultraThinMaterial, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 
@@ -724,30 +689,13 @@ struct AddableTile: View {
                 CoverArt(url: cover)
                     .overlay(alignment: .topTrailing) {
                         if let score {
-                            Label(String(format: "%.1f", score), systemImage: "star.fill")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
+                            PosterBadge(text: String(format: "%.1f", score), symbol: "star.fill")
                                 .padding(6)
                         }
                     }
                     .overlay(alignment: .topLeading) {
-                        if added {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .frame(width: 28, height: 28)
-                                .background(.ultraThinMaterial, in: .circle)
-                                .padding(6)
-                                .accessibilityLabel("On your shelf")
-                        } else {
-                            VStack(spacing: 6) {
-                                button("bookmark", "Want to read") { await add(.want) }
-                                button("book", "Start reading now") { await add(.reading) }
-                            }
+                        QuickAddButtons(added: added) { state in added = await add(state) }
                             .padding(6)
-                        }
                     }
 
                 Text(title)
@@ -766,19 +714,20 @@ struct AddableTile: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(title). \(subtitle)")
     }
+}
 
-    private func button(_ symbol: String, _ label: String,
-                        action: @escaping () async -> Bool) -> some View {
-        Button {
-            Task { added = await action() }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.mqInk)
-                .frame(width: 28, height: 28)
-                .background(.ultraThinMaterial, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+extension AddableTile {
+    init(book: BookSearchResult, add: @escaping (ReadingState) async -> Bool) {
+        self.init(cover: book.cover, title: book.displayTitle,
+                  subtitle: [book.author, book.year?.text]
+                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                  score: book.communityRating, route: .bookPreview(book.hcID), add: add)
+    }
+
+    init(manga: MangaSearchResult, add: @escaping (ReadingState) async -> Bool) {
+        self.init(cover: manga.cover, title: manga.displayTitle,
+                  subtitle: [manga.origin, manga.year?.text]
+                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                  score: manga.score, route: .manga(manga.id), add: add)
     }
 }

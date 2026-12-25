@@ -153,7 +153,6 @@ public struct Stats: Codable, Sendable, Equatable {
     public var movies: Int
     public var movieMinutes: Int
     public var shows: Int
-    public var thisYear: ThisYear?
     public var monthly: [MonthCount]
     public var yearly: [YearCount]
     public var topShows: [TopShow]
@@ -178,7 +177,6 @@ public struct Stats: Codable, Sendable, Equatable {
         case episodes, movies, shows, monthly, yearly, genres, heatmap, streak, completion
         case tvMinutes = "tv_minutes"
         case movieMinutes = "movie_minutes"
-        case thisYear = "this_year"
         case topShows = "top_shows"
         case heatYears = "heat_years"
         case bigDay = "big_day"
@@ -188,12 +186,6 @@ public struct Stats: Codable, Sendable, Equatable {
         case ratingHist = "rating_hist"
         case topRated = "top_rated"
     }
-}
-
-public struct ThisYear: Codable, Sendable, Equatable {
-    public var episodes: Int
-    public var movies: Int
-    public var top: [TopShow]?
 }
 
 public struct MonthCount: Codable, Sendable, Hashable, Identifiable {
@@ -346,7 +338,6 @@ public struct Recap: Codable, Sendable, Equatable {
     /// Twelve counts, January first.
     public var months: [Int]?
     public var busiestMonth: String?
-    public var busiestMonthCount: Int?
     public var binge: BigDay?
     public var firstWatch: FirstWatch?
     public var lastWatch: FirstWatch?
@@ -358,9 +349,8 @@ public struct Recap: Codable, Sendable, Equatable {
     public var preview: Bool?
     public var reading: RecapReading?
     public var persona: RecapPersona?
-    /// Plays by hour of day (24, midnight first) and weekday (7, Monday first).
+    /// Plays by hour of day (24, midnight first).
     public var hours: [Int]?
-    public var weekdays: [Int]?
     public var peakHour: Int?
     public var peakWeekday: String?
     public var daysWatched: Int?
@@ -371,7 +361,7 @@ public struct Recap: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case year, locked, episodes, movies, minutes, genres, months, binge, years
-        case final, preview, reading, persona, hours, weekdays, streak, household, release
+        case final, preview, reading, persona, hours, streak, household, release
         case peakHour = "peak_hour"
         case peakWeekday = "peak_weekday"
         case daysWatched = "days_watched"
@@ -381,7 +371,6 @@ public struct Recap: Codable, Sendable, Equatable {
         case topShows = "top_shows"
         case topMovies = "top_movies"
         case busiestMonth = "busiest_month"
-        case busiestMonthCount = "busiest_month_count"
         case firstWatch = "first_watch"
         case lastWatch = "last_watch"
         case newShows = "new_shows"

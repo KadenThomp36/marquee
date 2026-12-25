@@ -40,8 +40,8 @@ struct UpNextRail: View {
                         DayDivider(label: label)
                     case .next(let show):
                         PunchCard(show: show, onPunch: onPunch, onLift: onLift)
-                            .frame(width: MQ.upNextWidth,
-                                   height: MQ.upNextWidth / MQ.posterAspect)
+                            .frame(width: MQ.showCardWidth,
+                                   height: MQ.showCardWidth / MQ.posterAspect)
                     }
                 }
             }
@@ -86,10 +86,8 @@ struct UpNextRail: View {
         }
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.85), trigger: barrierTicks)
         .onAppear(perform: park)
-        // `onAppear` fires before the lazy stack has built anything, so on a cold
-        // load there is no row yet for the anchor to resolve against and the rail
-        // settles wherever it likes — usually mid-history, with a card sliced off at
-        // the screen edge. Park again once the entries actually exist.
+        // The rail can appear with history and no queue yet, which leaves nothing to
+        // park on. Try again when the entries change.
         .onChange(of: entries.count) { _, _ in park() }
         .onChange(of: upNext.first?.id) { _, _ in
             // The first card changing means one was crossed off — re-park so the
@@ -112,12 +110,11 @@ struct UpNextRail: View {
     /// Park on the first queue card, so history starts off-screen to the left.
     private func park() {
         guard !hasParked else { return }
-        guard let first = entries.first(where: { if case .next = $0 { true } else { false } })
-        else { return }
+        guard let first = firstQueueID else { return }
         hasParked = true
-        guard anchor != first.id else { return }
-        parkingOn = first.id
-        anchor = first.id
+        guard anchor != first else { return }
+        parkingOn = first
+        anchor = first
     }
 
     /// Past watches oldest-first with a divider closing each bucket on its right,
@@ -191,7 +188,7 @@ struct ShowCardRail: View {
 struct PunchCard: View {
     let show: ShowCard
     let onPunch: (ShowCard) async -> Void
-    var onLift: ((PunchFlight) -> Void)?
+    let onLift: (PunchFlight) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -201,7 +198,7 @@ struct PunchCard: View {
     ///
     /// A plain box, not view state, and that is load-bearing: the rail scrolls this
     /// frame continuously, and a state write per scroll frame from every card fed a
-    /// layout loop — the lazy stack nudges its anchor translation, every card's
+    /// layout loop — a lazy stack nudges its anchor translation, every card's
     /// frame moves, every card writes, the graph re-runs, and the main thread never
     /// comes back. Nothing draws from this value; it's read exactly once, at the
     /// punch, so mutating the box invalidates nothing.
@@ -224,8 +221,11 @@ struct PunchCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("card.show.\(show.id)")
-        .overlay { scrim }
-        .overlay(alignment: .bottom) { info }
+        .overlay { CardScrim() }
+        .overlay(alignment: .bottom) {
+            CardCaption(title: show.displayTitle, line: episodeLine,
+                        subline: subline, progress: show.progress)
+        }
         // Clip the art and its scrim, then hang the controls on top — clipping last
         // would shave the punch button against the card's rounded corner.
         .clipShape(.rect(cornerRadius: MQ.radius))
@@ -248,50 +248,12 @@ struct PunchCard: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private var scrim: some View {
-        LinearGradient(
-            stops: [.init(color: .clear, location: 0.36),
-                    .init(color: Color.mqScrim.opacity(0.55), location: 0.62),
-                    .init(color: Color.mqScrim.opacity(0.95), location: 0.9)],
-            startPoint: .top, endPoint: .bottom)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var info: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(show.displayTitle)
-                .font(MarqueeFont.body(14.5, .bold, relativeTo: .subheadline))
-                .foregroundStyle(Color.mqInkOnArt)
-                .lineLimit(2)
-
-            Text(episodeLine)
-                .font(MarqueeFont.body(11.5, .semibold, relativeTo: .caption))
-                .foregroundStyle(Color.mqBrassOnArt)
-                .lineLimit(2)
-
-            if let subline {
-                Text(subline)
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkSoftOnArt)
-                    .lineLimit(1)
-            }
-
-            ProgressBar(fraction: show.progress, percentLabel: true, onArtwork: true)
-                .padding(.top, 5)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .allowsHitTesting(false)
-    }
-
     /// Punch, lift, sail. The mark itself goes to the server in parallel — the
     /// animation is not allowed to slow down the thing you actually asked for.
     /// Hand the punch to the screen, which owns the flight, and get this card's own
     /// button out of the way for the duration.
     private func punch() async {
-        guard !reduceMotion, let onLift, frameBox.rect != .zero else {
+        guard !reduceMotion, frameBox.rect != .zero else {
             punched.toggle()
             await onPunch(show)
             punching = false
@@ -327,8 +289,7 @@ struct PunchCard: View {
             } label: {
                 Image(systemName: "checkmark")
                     .font(.system(size: 17, weight: .bold))
-                    // Dark ink on brass glass: the tint carries the colour now, so the
-                    // mark itself needs to read against it rather than against art.
+                    // Dark ink, to read against the brass glass rather than the art.
                     .foregroundStyle(Color.mqBrassOnFill)
                     .frame(width: 44, height: 44)
                     .contentShape(.circle)
@@ -342,10 +303,9 @@ struct PunchCard: View {
             .opacity(punching ? 0.45 : 1)
             .scaleEffect(punching && !reduceMotion ? 0.86 : 1)
             .animation(.spring(duration: 0.3), value: punching)
+            .accessibilityLabel(show.nextEp.map { "Mark \($0.code) of \(show.displayTitle) watched" }
+                                ?? "Mark watched")
         }
-        .accessibilityLabel(show.nextEp.map { "Mark \($0.code) of \(show.displayTitle) watched" }
-                            ?? "Mark watched")
-        .accessibilityAddTraits(.isButton)
     }
 
     private var episodeLine: String {
@@ -371,9 +331,58 @@ struct PunchCard: View {
     }
 
     private var accessibilityLabel: String {
-        var parts = [show.displayTitle, episodeLine]
-        parts.append("\(show.watched) of \(show.aired) watched, \(show.percent) percent")
-        return parts.joined(separator: ". ")
+        [show.displayTitle, episodeLine,
+         "\(show.watched) of \(show.aired) watched, \(show.percent) percent"].joined(separator: ". ")
+    }
+}
+
+/// The dark foot of a card's poster, which its caption is read against.
+struct CardScrim: View {
+    var body: some View {
+        LinearGradient(
+            stops: [.init(color: .clear, location: 0.36),
+                    .init(color: Color.mqScrim.opacity(0.55), location: 0.62),
+                    .init(color: Color.mqScrim.opacity(0.95), location: 0.9)],
+            startPoint: .top, endPoint: .bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The words on a punch card. Shared with `PunchedTicket`, which has to wear the same
+/// face as the card it lifts off.
+struct CardCaption: View {
+    let title: String
+    let line: String
+    let subline: String?
+    let progress: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(MarqueeFont.body(14.5, .bold, relativeTo: .subheadline))
+                .foregroundStyle(Color.mqInkOnArt)
+                .lineLimit(2)
+
+            Text(line)
+                .font(MarqueeFont.body(11.5, .semibold, relativeTo: .caption))
+                .foregroundStyle(Color.mqBrassOnArt)
+                .lineLimit(2)
+
+            if let subline {
+                Text(subline)
+                    .font(.mqCaption)
+                    .foregroundStyle(Color.mqInkSoftOnArt)
+                    .lineLimit(1)
+            }
+
+            ProgressBar(fraction: progress, percentLabel: true, onArtwork: true)
+                .padding(.top, 5)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
     }
 }
 
@@ -400,6 +409,7 @@ struct ProgressBar: View {
     }
 
     var body: some View {
+        let clamped = min(max(fraction, 0), 1)
         HStack(spacing: 8) {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -407,13 +417,13 @@ struct ProgressBar: View {
                     Capsule()
                         .fill(LinearGradient(colors: tint.gradient,
                                              startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(0, geometry.size.width * min(max(fraction, 0), 1)))
+                        .frame(width: geometry.size.width * clamped)
                 }
             }
             .frame(height: height)
 
             if percentLabel {
-                Text("\(Int((min(max(fraction, 0), 1) * 100).rounded()))%")
+                Text("\(Int((clamped * 100).rounded()))%")
                     .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
                     .foregroundStyle(onArtwork ? Color.mqBrassOnArt : Color.mqBrassBright)
                     .monospacedDigit()
@@ -482,16 +492,7 @@ struct WatchedMiniCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 PosterArt(url: entry.poster)
                     .overlay {
-                        if isPast {
-                            ZStack(alignment: .bottom) {
-                                LinearGradient(colors: [.clear, Color.mqScrim.opacity(0.9)],
-                                               startPoint: .center, endPoint: .bottom)
-                                Text(MQTime.short(entry.watchedAt))
-                                    .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
-                                    .foregroundStyle(Color.mqBrassOnArt)
-                                    .padding(.bottom, 4)
-                            }
-                        }
+                        if isPast { PosterDate(date: entry.watchedAt) }
                     }
                 .overlay(alignment: .topTrailing) {
                     if entry.count > 1 {
@@ -559,6 +560,22 @@ struct WatchedMiniCard: View {
     }
 }
 
+/// When it was watched, or when it airs, along the foot of a small poster.
+private struct PosterDate: View {
+    let date: String
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            LinearGradient(colors: [.clear, Color.mqScrim.opacity(0.9)],
+                           startPoint: .center, endPoint: .bottom)
+            Text(MQTime.short(date))
+                .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                .foregroundStyle(Color.mqBrassOnArt)
+                .padding(.bottom, 4)
+        }
+    }
+}
+
 /// An episode airing soon.
 struct CalendarCard: View {
     let episode: UpcomingEpisode
@@ -569,16 +586,7 @@ struct CalendarCard: View {
                                                       number: episode.number)) {
             VStack(alignment: .leading, spacing: 6) {
                 PosterArt(url: episode.poster)
-                    .overlay {
-                        ZStack(alignment: .bottom) {
-                            LinearGradient(colors: [.clear, Color.mqScrim.opacity(0.9)],
-                                           startPoint: .center, endPoint: .bottom)
-                            Text(MQTime.short(episode.airDate))
-                                .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.bottom, 4)
-                        }
-                    }
+                    .overlay { PosterDate(date: episode.airDate) }
                     .clipShape(.rect(cornerRadius: MQ.radiusSmall))
 
                 Text(episode.showTitle ?? "")
@@ -649,7 +657,6 @@ struct ReviewTeaserRow: View {
 /// The search/discover tile: poster, type badge, list bookmark, quick-add.
 struct PosterTile: View {
     let result: SearchResult
-    var width: CGFloat = MQ.tileWidth
 
     @Environment(Session.self) private var session
 
@@ -663,12 +670,7 @@ struct PosterTile: View {
                     }
                     .overlay(alignment: .topTrailing) {
                         if let vote = result.vote, vote > 0 {
-                            Label(String(format: "%.1f", vote), systemImage: "star.fill")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
+                            PosterBadge(text: String(format: "%.1f", vote), symbol: "star.fill")
                                 .padding(6)
                         }
                     }
@@ -689,7 +691,7 @@ struct PosterTile: View {
                     .foregroundStyle(Color.mqInkMuted)
                     .mqSecondaryLine()
             }
-            .frame(width: width, alignment: .leading)
+            .frame(width: MQ.tileWidth, alignment: .leading)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -709,6 +711,74 @@ struct TypeBadge: View {
             .padding(.vertical, 3)
             .background(.ultraThinMaterial, in: .capsule)
             .accessibilityHidden(true)
+    }
+}
+
+/// A rating in a poster's corner: yours as "8/10", everyone's with a star.
+struct PosterBadge: View {
+    let text: String
+    var symbol: String?
+
+    var body: some View {
+        Group {
+            if let symbol {
+                Label(text, systemImage: symbol)
+            } else {
+                Text(text)
+            }
+        }
+        .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
+        .foregroundStyle(Color.mqBrassOnArt)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: .capsule)
+    }
+}
+
+/// The round button drawn on a poster, for something you'd do without opening it.
+struct PosterButton: View {
+    let symbol: String
+    let label: String
+    var size: CGFloat = 28
+    var glyph: CGFloat = 11
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: glyph, weight: .bold))
+                .foregroundStyle(Color.mqInk)
+                .frame(width: size, height: size)
+                .background(.ultraThinMaterial, in: .circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Want it or start it, on a book or manga cover, until it's on your shelf.
+struct QuickAddButtons: View {
+    let added: Bool
+    let add: (ReadingState) async -> Void
+
+    var body: some View {
+        if added {
+            Image(systemName: "checkmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color.mqBrassOnArt)
+                .frame(width: 28, height: 28)
+                .background(.ultraThinMaterial, in: .circle)
+                .accessibilityLabel("On your shelf")
+        } else {
+            VStack(spacing: 6) {
+                PosterButton(symbol: "bookmark", label: "Want to read") {
+                    Task { await add(.want) }
+                }
+                PosterButton(symbol: "book", label: "Start reading now") {
+                    Task { await add(.reading) }
+                }
+            }
+        }
     }
 }
 

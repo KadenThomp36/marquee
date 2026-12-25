@@ -141,7 +141,7 @@ struct GameDetailScreen: View {
                                fraction: fraction,
                                accessibility: "\(Int((fraction * 100).rounded())) percent of about \(Int(goal.hours)) hours"))
         } else if let last = detail.state?.lastPlayedAt, let date = MQTime.date(from: last) {
-            cells.append(.init(value: relativeDay(date), label: "Last played"))
+            cells.append(.init(value: NowPlayingCard.relative(date, short: true).capitalizedFirst, label: "Last played"))
         }
         return cells
     }
@@ -153,16 +153,6 @@ struct GameDetailScreen: View {
             : date.formatted(.dateTime.month(.abbreviated).year())
     }
 
-    private func relativeDay(_ date: Date) -> String {
-        switch MQTime.daysAgo(date) {
-        case 0: "Today"
-        case 1: "Yesterday"
-        case let days where days < 7: "\(days)d ago"
-        default: date.formatted(.dateTime.day().month(.abbreviated))
-        }
-    }
-
-    @ViewBuilder
     private func actions(_ game: GameDetails) -> some View {
         HStack(spacing: 8) {
             Menu {
@@ -219,7 +209,9 @@ struct GameDetailScreen: View {
         }
         if let champions = league.champions, !champions.isEmpty {
             DetailSection(title: "Top champions") {
-                ChampionRail(champions: champions)
+                HorizontalRail(spacing: 10) {
+                    ForEach(champions) { ChampionCard(champion: $0) }
+                }
             }
         }
     }
@@ -228,7 +220,7 @@ struct GameDetailScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader("Sessions", count: history.count.formatted())
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text((history.estimated ? "≈ " : "") + leagueTime(history.minutes))
+                Text((history.estimated ? "≈ " : "") + MQTime.clock(minutes: history.minutes))
                     .font(.mqNumeric)
                     .foregroundStyle(Color.mqBrass)
                 Text("in all · a \(history.breakMinutes)-minute break starts a new session")
@@ -356,16 +348,12 @@ struct GameDetailScreen: View {
             out.append(("Platforms", platforms.prefix(6).joined(separator: ", ")))
         }
         if let ttb = item.ttb, let main = ttb.main {
-            var line = "\(hours(main)) story"
-            if let extra = ttb.extra { line += " · \(hours(extra)) with extras" }
-            if let complete = ttb.complete { line += " · \(hours(complete)) to 100%" }
+            var line = "\(gameHours(hours: main)) story"
+            if let extra = ttb.extra { line += " · \(gameHours(hours: extra)) with extras" }
+            if let complete = ttb.complete { line += " · \(gameHours(hours: complete)) to 100%" }
             out.append(("To beat", line))
         }
         return out
-    }
-
-    private func hours(_ value: Double) -> String {
-        value < 10 ? String(format: "%.1f h", value).replacingOccurrences(of: ".0 h", with: " h") : "\(Int(value.rounded())) h"
     }
 
     private func errorLine(_ message: String) -> some View {
@@ -528,7 +516,7 @@ private struct GameEventRow: View {
                     .padding(.horizontal, 7).padding(.vertical, 2.5)
                     .background(Color.mqPanelRaised, in: .capsule)
             }
-            Text(leagueTime(event.minutes))
+            Text(MQTime.clock(minutes: event.minutes))
                 .font(.mqNumeric)
                 .foregroundStyle(Color.mqBrass)
                 .monospacedDigit()

@@ -1,17 +1,8 @@
 import XCTest
 
-/// Photographs a chart readout mid-scrub, in both appearances. The readout only
-/// exists while a finger is on the plot, so `app.screenshot()` — which waits for
-/// idle — can never catch it; frames are grabbed from another thread instead.
-final class ChartScrubDiagnosticTests: XCTestCase {
-
-    private var app: XCUIApplication!
-
-    override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-mq-reset-pairing"]
-    }
+/// Photographs a chart's readout in both appearances. A tap on the plot puts the
+/// readout up and leaves it there, so an ordinary screenshot at idle catches it.
+final class ChartScrubDiagnosticTests: MarqueeUITestCase {
 
     override func tearDown() {
         XCUIDevice.shared.appearance = .dark
@@ -68,56 +59,11 @@ final class ChartScrubDiagnosticTests: XCTestCase {
 
         // A tap selects that x-value and the selection persists after the finger
         // lifts, so the readout can be photographed at idle — no racing frames.
+        let unselected = chart.screenshot().pngRepresentation
         chart.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
-        attach(app.screenshot().image, name: "\(prefix)-selected")
-    }
-
-    // MARK: - Helpers
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-        dismissSystemPrompts()
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }
-    }
-
-    private func dismissSystemPrompts() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [app, springboard] {
-            for label in ["Not Now", "Not now"] {
-                let button = host!.buttons[label]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap()
-                    sleep(1)
-                    return
-                }
-            }
-        }
-    }
-
-    private func attach(_ image: UIImage, name: String) {
-        let shot = XCTAttachment(image: image)
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+        attach(name: "\(prefix)-selected")
+        // Compared as pixels: Charts doesn't promise an annotation its own element.
+        XCTAssertNotEqual(chart.screenshot().pngRepresentation, unselected,
+                          "Tapping the chart should select a month and put its readout up")
     }
 }

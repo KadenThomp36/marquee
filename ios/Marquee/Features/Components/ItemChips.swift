@@ -52,7 +52,6 @@ struct FavoriteChip: View {
 struct AddToListChip: View {
     let itemType: String
     let itemID: Int
-    let title: String
 
     @Environment(Session.self) private var session
     @State private var showingSheet = false
@@ -66,7 +65,7 @@ struct AddToListChip: View {
             showingSheet = true
         }
         .sheet(isPresented: $showingSheet) {
-            AddToListSheet(itemType: itemType, itemID: itemID, title: title)
+            AddToListSheet(itemType: itemType, itemID: itemID)
         }
     }
 
@@ -83,7 +82,6 @@ struct AddToListChip: View {
 struct AddToListSheet: View {
     let itemType: String
     let itemID: Int
-    let title: String
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -232,7 +230,6 @@ struct AddToListSheet: View {
 /// watch marks stay put.
 struct CustomEpisodesSheet: View {
     let showID: Int
-    let defaultSeason: Int
     let onAdded: () async -> Void
 
     @Environment(Session.self) private var session
@@ -247,7 +244,6 @@ struct CustomEpisodesSheet: View {
 
     init(showID: Int, defaultSeason: Int, onAdded: @escaping () async -> Void) {
         self.showID = showID
-        self.defaultSeason = defaultSeason
         self.onAdded = onAdded
         _season = State(initialValue: defaultSeason)
     }

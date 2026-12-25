@@ -11,6 +11,16 @@ struct PunchReceipt: Identifiable, Equatable {
     let code: String
     let art: String?
 
+    init(show: ShowCard, episode: NextEpisode) {
+        showID = show.id
+        season = episode.season
+        number = episode.number
+        showTitle = show.displayTitle
+        episodeTitle = episode.title
+        code = episode.code
+        art = show.poster
+    }
+
     var route: Navigator.Route {
         .episode(showID: showID, season: season, number: number)
     }
@@ -27,7 +37,6 @@ struct PunchReceiptBanner: View {
     let receipt: PunchReceipt
     let onDismiss: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drag: CGFloat = 0
 
     var body: some View {

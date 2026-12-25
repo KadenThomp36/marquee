@@ -31,7 +31,7 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.3), value: session.phase)
         .fullScreenCover(item: $premiere) { premiere in
-            NavigationStack { RecapScreen(year: premiere.year, presentedModally: true) }
+            NavigationStack { RecapScreen(year: premiere.year) }
         }
         .celebrationHost()
         .observesHinge()

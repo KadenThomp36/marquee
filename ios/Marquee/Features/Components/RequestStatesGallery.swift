@@ -54,8 +54,6 @@ struct RequestStatesGallery: View {
                     ForEach(BookRequestSamples.all) { request in
                         BookRequestCard(request: request) { _ in }
                     }
-                    SectionHeader("On a book\u{2019}s page")
-                    BookRequestCard(request: BookRequestSamples.all[1], compact: true) { _ in }
                     SectionHeader("Book sheets")
                     ChipRow {
                         Button("Downloading") { sheet = .bookDownloading }.buttonStyle(.mqChip)
@@ -108,10 +106,6 @@ struct RequestStatesGallery: View {
             content()
         }
     }
-}
-
-extension RequestStatus: Identifiable {
-    public var id: String { "\(status ?? "")-\(download?.progress ?? -1)" }
 }
 
 extension RequestSamples {

@@ -14,24 +14,13 @@ import XCTest
 /// With nothing set, every test that needs a server skips and only the ones that stay
 /// on the pairing screen run — so a checkout of this repo can be tested by a stranger
 /// without reaching anything.
-final class PairingWalkthroughTests: XCTestCase {
-
-    private var app: XCUIApplication!
-
-    override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        // Every test starts from genuinely unpaired, so one test's session can't make
-        // the next one pass (or fail) for the wrong reason.
-        app.launchArguments += ["-mq-reset-pairing"]
-    }
+final class PairingWalkthroughTests: MarqueeUITestCase {
 
     // MARK: - Always runs
 
     /// The guarantee that matters most: a fresh install shows a pairing screen with
     /// no server in it, and nothing about anyone's homelab on screen.
     func testFreshInstallRevealsNothing() {
-        app.launchArguments += ["-com.apple.CoreData.SQLDebug", "0"]
         app.launch()
 
         let address = app.textFields["pairing.address"]
@@ -119,10 +108,6 @@ final class PairingWalkthroughTests: XCTestCase {
         }
     }
 
-    override func tearDown() {
-        app = nil
-    }
-
     // MARK: - Helpers
 
     /// The control that selects a tab, wherever the platform decided to put it:
@@ -132,24 +117,6 @@ final class PairingWalkthroughTests: XCTestCase {
         if inBar.exists { return inBar }
         let inSidebar = app.buttons[name]
         return inSidebar.exists ? inSidebar : inBar
-    }
-
-    /// iOS offers to save the password after a sign-in; it sits over the app and
-    /// would otherwise photobomb every screenshot from here on.
-    private func dismissSystemPrompts() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for _ in 0..<3 {
-            for host in [app, springboard] {
-                for label in ["Not Now", "Not now", "Never for This Website"] {
-                    let button = host!.buttons[label]
-                    if button.waitForExistence(timeout: 2), button.isHittable {
-                        button.tap()
-                        sleep(1)
-                        return
-                    }
-                }
-            }
-        }
     }
 
     private func dismissCelebrationIfPresent() {
@@ -162,12 +129,5 @@ final class PairingWalkthroughTests: XCTestCase {
                 sleep(1)
             }
         }
-    }
-
-    private func attach(name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

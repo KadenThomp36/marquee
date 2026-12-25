@@ -26,7 +26,6 @@ final class ShowModel {
     /// Aired episodes, in order — the spine everything else indexes into.
     private(set) var watchable: [EpisodeRow] = []
 
-    private var session: Session?
     private let today = MQTime.today()
     private var cacheKey: String { "show-\(showID)" }
 
@@ -79,6 +78,10 @@ final class ShowModel {
         }
     }
 
+    nonisolated static func aheadMessage(behind: Int) -> String {
+        "You're ahead — \(behind) earlier episode\(behind == 1 ? " isn't" : "s aren't") marked yet."
+    }
+
     func episode(season: Int, number: Int) -> EpisodeRow? {
         detail?.seasons.first { $0.season == season }?.episodes
             .first { $0.number == number }
@@ -87,7 +90,6 @@ final class ShowModel {
     // MARK: - Loading
 
     func load(session: Session, force: Bool = false) async {
-        self.session = session
         guard let client = session.client else { return }
         do {
             let fresh: ShowDetail = try await client.get("show/\(showID)")
@@ -96,8 +98,6 @@ final class ShowModel {
             isStale = false
             cachedAt = Date()
             error = nil
-        } catch let failure as APIError {
-            if detail == nil { error = failure.errorDescription }
         } catch {
             if detail == nil { self.error = error.localizedDescription }
         }
@@ -114,9 +114,8 @@ final class ShowModel {
     }
 
     func loadRequestStatus(session: Session) async {
-        guard session.requestConfig?.enabled == true, let client = session.client else { return }
-        requestStatus = try? await client.get("request/status/show/\(showID)", as: RequestStatus.self)
-        followDownload(session: session)
+        guard session.requestConfig?.enabled == true else { return }
+        await refreshRequestStatus(session: session)
     }
 
     /// Download progress is live data — while something is genuinely in flight, keep
@@ -183,19 +182,31 @@ final class ShowModel {
         applyLocally(watched: watched, season: season, number: number, scope: scope)
 
         guard let client = session.client else { return }
+        if await Self.sendMark(watched, showID: showID, season: season, number: number,
+                               previous: scope == .throughHere, client: client, session: session) {
+            OfflineStore.shared.cache(detail, for: cacheKey)
+        }
+    }
+
+    /// Sends one episode's mark, shared with the episode screen, which has no model.
+    /// False when it was queued for later instead.
+    @discardableResult
+    static func sendMark(_ watched: Bool, showID: Int, season: Int, number: Int, previous: Bool,
+                         client: MarqueeClient, session: Session) async -> Bool {
         let request = MarkEpisodeRequest(season: season, number: number,
                                          unwatch: watched ? nil : true,
-                                         previous: scope == .throughHere ? true : nil)
+                                         previous: previous ? true : nil)
         do {
             let response: MarkResponse = try await client.post("show/\(showID)/watch", body: request)
             if let earned = response.celebrate, !earned.isEmpty {
                 session.enqueue(earned)
             }
-            OfflineStore.shared.cache(detail, for: cacheKey)
+            return true
         } catch {
             OfflineStore.shared.enqueue(PendingWrite(
                 .markEpisode(showID: showID, season: season, number: number,
-                             unwatch: !watched, previous: scope == .throughHere)))
+                             unwatch: !watched, previous: previous)))
+            return false
         }
     }
 

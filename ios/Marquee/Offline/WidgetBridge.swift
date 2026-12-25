@@ -11,6 +11,18 @@ import WidgetKit
 enum WidgetBridge {
 
     static func publish(dashboard: Dashboard, session: Session) {
+        let snapshot = writeSnapshot(dashboard: dashboard, isPaired: session.isPaired)
+        WidgetCenter.shared.reloadAllTimelines()
+        // The extension can't download anything itself, so the posters it will need
+        // are fetched here and left in the shared container.
+        Task.detached(priority: .utility) {
+            await ArtCache.shared.warm(snapshot.upNext.map(\.poster))
+            await MainActor.run { WidgetCenter.shared.reloadAllTimelines() }
+        }
+    }
+
+    /// The snapshot alone — reloading the widgets and warming their art is the caller's.
+    nonisolated static func writeSnapshot(dashboard: Dashboard, isPaired: Bool) -> WidgetSnapshot {
         let upNext = dashboard.upNext.prefix(6).map { show in
             WidgetShow(id: show.id,
                        title: show.displayTitle,
@@ -29,15 +41,9 @@ enum WidgetBridge {
                                       upNext: Array(upNext),
                                       reading: existing?.reading ?? [],
                                       episodesWaiting: waiting,
-                                      isPaired: session.isPaired)
+                                      isPaired: isPaired)
         OfflineStore.shared.writeWidgetSnapshot(snapshot)
-        WidgetCenter.shared.reloadAllTimelines()
-        // The extension can't download anything itself, so the posters it will need
-        // are fetched here and left in the shared container.
-        Task.detached(priority: .utility) {
-            await ArtCache.shared.warm(snapshot.upNext.map(\.poster))
-            await MainActor.run { WidgetCenter.shared.reloadAllTimelines() }
-        }
+        return snapshot
     }
 
     static func publish(reading shelves: ReadingShelves, session: Session) {

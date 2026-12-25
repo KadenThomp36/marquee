@@ -26,18 +26,6 @@ public enum RequestState: String, Sendable {
     case available
     case unknown
 
-    public var label: String {
-        switch self {
-        case .none: "Not on server"
-        case .pending: "Requested"
-        case .processing: "Processing"
-        case .partial: "Partial"
-        case .downloading: "Downloading"
-        case .available: "On Plex"
-        case .unknown: "Unknown"
-        }
-    }
-
     /// Anything already asked for — the button becomes "Manage request".
     public var isRequested: Bool {
         self == .pending || self == .processing || self == .partial || self == .downloading
@@ -53,6 +41,9 @@ public struct RequestStatus: Codable, Sendable, Equatable {
     public var seasons: [SeasonRequestState]?
 
     public var state: RequestState { RequestState(rawValue: status ?? "none") ?? .unknown }
+
+    /// A running download outranks whatever Overseerr calls the request overall.
+    public var shownState: RequestState { download != nil ? .downloading : state }
 
     /// True while something is genuinely in flight — the only time it's worth polling.
     public var isBusy: Bool {
@@ -151,18 +142,6 @@ public struct OverseerrRequest: Codable, Sendable, Hashable, Identifiable {
     public var mine: Bool?
     public var canDelete: Bool?
 
-    public init(id: Int, status: String?, requestedBy: String?, createdAt: String?,
-                is4k: Bool? = false, seasons: [Int]? = nil, mine: Bool? = false, canDelete: Bool? = false) {
-        self.id = id
-        self.status = status
-        self.requestedBy = requestedBy
-        self.createdAt = createdAt
-        self.is4k = is4k
-        self.seasons = seasons
-        self.mine = mine
-        self.canDelete = canDelete
-    }
-
     enum CodingKeys: String, CodingKey {
         case id, status, seasons, mine
         case is4k
@@ -185,17 +164,6 @@ public struct RequestDownload: Codable, Sendable, Hashable {
     public var eta: String?
     public var season: Int?
     public var episode: Int?
-
-    public init(title: String?, status: String?, size: String?, progress: Int?, eta: String?,
-                season: Int? = nil, episode: Int? = nil) {
-        self.title = title
-        self.status = status
-        self.size = size
-        self.progress = progress
-        self.eta = eta
-        self.season = season
-        self.episode = episode
-    }
 }
 
 /// What's on Plex. A film reports its best copy. A show reports the most common
@@ -212,21 +180,6 @@ public struct PlexFile: Codable, Sendable, Hashable {
     /// Shows: the episodes aren't all the same resolution.
     public var mixed: Bool?
     public var episodes: Int?
-
-    public init(resolution: String? = nil, video: String? = nil, audio: String? = nil,
-                hdr: String? = nil, container: String? = nil, size: String? = nil,
-                bitrate: String? = nil, copies: Int? = nil, mixed: Bool? = nil, episodes: Int? = nil) {
-        self.resolution = resolution
-        self.video = video
-        self.audio = audio
-        self.hdr = hdr
-        self.container = container
-        self.size = size
-        self.bitrate = bitrate
-        self.copies = copies
-        self.mixed = mixed
-        self.episodes = episodes
-    }
 }
 
 // MARK: - Plex
@@ -273,84 +226,11 @@ public struct PlexPinPoll: Codable, Sendable, Equatable {
 public struct IMDbStatus: Codable, Sendable, Equatable {
     public var last: String?
     public var running: Bool
-    public var stats: IMDbSyncStats?
     public var episodes: Int?
     public var episodesRated: Int?
 
     enum CodingKeys: String, CodingKey {
-        case last, running, stats, episodes
+        case last, running, episodes
         case episodesRated = "episodes_rated"
-    }
-}
-
-public struct IMDbSyncStats: Codable, Sendable, Equatable {
-    public var episodes: Int?
-    public var shows: Int?
-    public var movies: Int?
-    public var newIDs: Int?
-    public var seconds: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case episodes, shows, movies, seconds
-        case newIDs = "new_ids"
-    }
-}
-
-// MARK: - Imports
-
-public struct ImportStatus: Codable, Sendable, Equatable {
-    /// idle · running · done · failed
-    public var state: String
-    public var done: Int?
-    public var total: Int?
-    public var errors: [String]?
-
-    public var isRunning: Bool { state == "running" }
-    public var fraction: Double {
-        guard let total, total > 0 else { return 0 }
-        return min(1, Double(done ?? 0) / Double(total))
-    }
-}
-
-// MARK: - Household admin
-
-public struct AdminUser: Codable, Sendable, Identifiable, Hashable {
-    public var id: Int
-    public var username: String
-    public var displayName: String?
-    public var avatar: String?
-    public var isAdmin: Int?
-    public var plexUsername: String?
-    public var createdAt: String?
-
-    public var person: Person {
-        Person(id: id, username: username, displayName: displayName, avatar: avatar,
-               banner: nil, features: nil, isAdmin: (isAdmin ?? 0) != 0, isMe: false)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, username, avatar
-        case displayName = "display_name"
-        case isAdmin = "is_admin"
-        case plexUsername = "plex_username"
-        case createdAt = "created_at"
-    }
-}
-
-public struct RegistrationState: Codable, Sendable, Equatable {
-    public var closed: Bool
-}
-
-public struct SetRegistration: Codable, Sendable, Equatable {
-    public var closed: Bool
-    public init(closed: Bool) { self.closed = closed }
-}
-
-public struct CreateUserRequest: Codable, Sendable, Equatable {
-    public var username: String
-    public var password: String
-    public init(username: String, password: String) {
-        self.username = username
-        self.password = password
     }
 }

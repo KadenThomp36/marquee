@@ -8,11 +8,7 @@ struct ListsScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 158, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 158, spacing: 12) }
 
     var body: some View {
         MarqueeScreen {
@@ -161,11 +157,7 @@ struct ListScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 150, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 150, spacing: 12) }
 
     private var items: [ListItem] {
         guard let items = list?.items else { return [] }
@@ -212,14 +204,13 @@ struct ListScreen: View {
         }
         .navigationTitle(list?.name ?? "List")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if list?.editable == true {
                     Button { adding = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add titles")
                 }
-                if let list, let url = shareURL {
+                if let list, let url = session.webLink("list/\(listID)") {
                     ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel("Share \(list.name)")
                 }
@@ -334,10 +325,6 @@ struct ListScreen: View {
         .padding(.horizontal, MQ.gutter)
     }
 
-    private var shareURL: URL? {
-        session.server.map { $0.baseURL.appendingPathComponent("list/\(listID)") }
-    }
-
     // MARK: - Actions
 
     private func load() async {
@@ -345,8 +332,6 @@ struct ListScreen: View {
         do {
             list = try await client.get("list/\(listID)", as: ListDetail.self)
             error = nil
-        } catch let failure as APIError {
-            if list == nil { error = failure.errorDescription }
         } catch {
             if list == nil { self.error = error.localizedDescription }
         }
@@ -612,62 +597,19 @@ struct AddTitlesSheet: View {
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var results: [SearchResult] = []
     @State private var added: Set<String> = []
-    @State private var searchTask: Task<Void, Never>?
-    @State private var searchError: String?
     /// Why the last title tapped couldn't go on the list.
     @State private var failure: String?
 
     var body: some View {
         NavigationStack {
-            MarqueeScreen {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(results, id: \.uniqueKey) { result in
-                            Button { Task { await add(result) } } label: {
-                                HStack(spacing: 11) {
-                                    PosterArt(url: result.poster, radius: 6).frame(width: 40)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(result.displayTitle)
-                                            .font(MarqueeFont.body(14, .semibold, relativeTo: .subheadline))
-                                            .foregroundStyle(Color.mqInk)
-                                            .multilineTextAlignment(.leading)
-                                        Text("\(result.isShow ? "TV" : "Film")"
-                                             + (result.year?.text.isEmpty == false ? " · \(result.year!.text)" : ""))
-                                            .font(.mqCaption)
-                                            .foregroundStyle(Color.mqInkMuted)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Image(systemName: added.contains(result.uniqueKey)
-                                          ? "checkmark" : "plus")
-                                        .foregroundStyle(Color.mqBrass)
-                                }
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .mqPanel()
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if let searchError {
-                            LoadFailure(message: searchError) { schedule(query) }
-                        } else if results.isEmpty {
-                            Text(query.count < 2 ? "Type to search shows and films."
-                                                 : "No matches.")
-                                .font(.mqSub)
-                                .foregroundStyle(Color.mqInkMuted)
-                                .padding(.top, 30)
-                        }
-                    }
-                    .padding(MQ.gutter)
-                }
-                .failureBanner($failure)
+            TitleSearch(prompt: "Type to search shows and films.", symbol: "plus",
+                        picked: added) { result in
+                await add(result)
             }
+            .failureBanner($failure)
             .navigationTitle("Add titles")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Shows & films")
-            .onChange(of: query) { _, new in schedule(new) }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { Task { await onChanged(); dismiss() } }.fontWeight(.bold)
@@ -675,26 +617,6 @@ struct AddTitlesSheet: View {
             }
         }
         .presentationBackground(Color.mqGround)
-    }
-
-    private func schedule(_ text: String) {
-        searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else { results = []; searchError = nil; return }
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let client = session.client else { return }
-            do {
-                let response: SearchResponse = try await client.get("search", query: ["q": trimmed])
-                guard !Task.isCancelled else { return }
-                results = response.results
-                searchError = nil
-            } catch {
-                guard !Task.isCancelled else { return }
-                results = []
-                searchError = error.localizedDescription
-            }
-        }
     }
 
     private func add(_ result: SearchResult) async {

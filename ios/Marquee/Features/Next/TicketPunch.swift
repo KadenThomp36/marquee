@@ -99,8 +99,10 @@ struct PunchedTicket: View {
 
     var body: some View {
         PosterArt(url: poster, radius: MQ.radius)
-            .overlay { scrim }
-            .overlay(alignment: .bottom) { info }
+            .overlay { CardScrim() }
+            .overlay(alignment: .bottom) {
+                CardCaption(title: title, line: episodeLine, subline: subline, progress: progress)
+            }
             .mask {
                 TicketShape(holeRadius: holeRadius,
                             holeInset: holeInset,
@@ -160,27 +162,28 @@ struct PunchedTicket: View {
         }
     }
 
-    /// The lit and shadowed lip of the cut, drawn just inside the hole.
-    private var cutEdge: some View {
-        Circle()
-            .strokeBorder(
-                LinearGradient(colors: [.black.opacity(0.85), .white.opacity(0.28)],
-                               startPoint: .top, endPoint: .bottom),
-                lineWidth: 1.6)
+    /// Sized to the hole and set over it, for a top-trailing overlay.
+    private func atHole(_ disc: some View) -> some View {
+        disc
             .frame(width: holeRadius * 2, height: holeRadius * 2)
             .padding(.top, max(0, holeInset.height - holeRadius))
             .padding(.trailing, max(0, holeInset.width - holeRadius))
+    }
+
+    /// The lit and shadowed lip of the cut, drawn just inside the hole.
+    private var cutEdge: some View {
+        atHole(Circle()
+            .strokeBorder(
+                LinearGradient(colors: [.black.opacity(0.85), .white.opacity(0.28)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 1.6))
             .opacity(holeRadius > 1 ? 1 : 0)
             .allowsHitTesting(false)
     }
 
     /// A brass ring thrown off at the moment of impact, gone almost at once.
     private var shockRing: some View {
-        Circle()
-            .strokeBorder(Color.mqBrassOnArt, lineWidth: 2.5)
-            .frame(width: holeRadius * 2, height: holeRadius * 2)
-            .padding(.top, max(0, holeInset.height - holeRadius))
-            .padding(.trailing, max(0, holeInset.width - holeRadius))
+        atHole(Circle().strokeBorder(Color.mqBrassOnArt, lineWidth: 2.5))
             .scaleEffect(beat.holeIsOpen ? 3.4 : 0.6)
             .opacity(beat == .biting ? 0.9 : 0)
             .allowsHitTesting(false)
@@ -189,50 +192,13 @@ struct PunchedTicket: View {
     /// The little disc of card the punch knocked out, tumbling away. This is the
     /// detail that makes it a punch rather than a hole appearing.
     private var chad: some View {
-        Circle()
+        atHole(Circle()
             .fill(Color(red: 0.13, green: 0.11, blue: 0.09))
-            .overlay(Circle().strokeBorder(Color.mqBrassOnArt.opacity(0.55), lineWidth: 1))
-            .frame(width: holeRadius * 2, height: holeRadius * 2)
-            .padding(.top, max(0, holeInset.height - holeRadius))
-            .padding(.trailing, max(0, holeInset.width - holeRadius))
+            .overlay(Circle().strokeBorder(Color.mqBrassOnArt.opacity(0.55), lineWidth: 1)))
             .rotationEffect(.degrees(beat.holeIsOpen ? 220 : 0))
             .offset(x: beat.holeIsOpen ? 26 : 0,
                     y: beat.holeIsOpen ? 84 : 0)
             .opacity(beat == .biting ? 1 : 0)
             .allowsHitTesting(false)
-    }
-
-    // MARK: - The face
-
-    private var scrim: some View {
-        LinearGradient(
-            stops: [.init(color: .clear, location: 0.36),
-                    .init(color: Color.mqScrim.opacity(0.55), location: 0.62),
-                    .init(color: Color.mqScrim.opacity(0.95), location: 0.9)],
-            startPoint: .top, endPoint: .bottom)
-    }
-
-    private var info: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(MarqueeFont.body(14.5, .bold, relativeTo: .subheadline))
-                .foregroundStyle(Color.mqInkOnArt)
-                .lineLimit(2)
-            Text(episodeLine)
-                .font(MarqueeFont.body(11.5, .semibold, relativeTo: .caption))
-                .foregroundStyle(Color.mqBrassOnArt)
-                .lineLimit(2)
-            if let subline {
-                Text(subline)
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkSoftOnArt)
-                    .lineLimit(1)
-            }
-            ProgressBar(fraction: progress, percentLabel: true, onArtwork: true)
-                .padding(.top, 5)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 11)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -236,17 +236,7 @@ struct FormStrip: View {
 
 // MARK: - Champions
 
-/// The most-played champions as tall loading-screen cards.
-struct ChampionRail: View {
-    let champions: [RiotSummary.League.Champion]
-
-    var body: some View {
-        HorizontalRail(spacing: 10) {
-            ForEach(champions) { champion in ChampionCard(champion: champion) }
-        }
-    }
-}
-
+/// One of the most-played champions, as a tall loading-screen card.
 struct ChampionCard: View {
     let champion: RiotSummary.League.Champion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -311,16 +301,15 @@ struct MayhemNote: View {
 }
 
 struct MayhemTag: View {
-    var onArt = false
     var body: some View {
         Text("Mayhem")
             .font(MarqueeFont.body(9.5, .heavy, relativeTo: .caption2))
             .tracking(0.8)
             .textCase(.uppercase)
-            .foregroundStyle(onArt ? Color.mqBrassOnArt : Color.mqBrass)
+            .foregroundStyle(Color.mqBrass)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background((onArt ? Color.mqBrassOnArt : Color.mqBrass).opacity(0.14), in: .rect(cornerRadius: 4))
+            .background(Color.mqBrass.opacity(0.14), in: .rect(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.mqBrassDim, lineWidth: 1))
     }
 }
@@ -334,7 +323,6 @@ struct SittingCard: View {
 
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Oldest first: the strip and the track both read left to right through the night.
@@ -384,7 +372,7 @@ struct SittingCard: View {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text((sitting.estimated ? "≈ " : "") + leagueTime(sitting.minutes))
+                    Text((sitting.estimated ? "≈ " : "") + MQTime.clock(minutes: sitting.minutes))
                         .font(MarqueeFont.body(15.5, .bold, relativeTo: .headline))
                         .foregroundStyle(Color.mqBrass)
                         .monospacedDigit()
@@ -422,7 +410,6 @@ struct SittingCard: View {
         }
     }
 
-    @ViewBuilder
     private var record: some View {
         HStack(spacing: 5) {
             if sitting.wins + sitting.losses > 0 {
@@ -441,8 +428,8 @@ struct SittingCard: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(sitting.estimated ? "≈ " : "")\(leagueTime(sitting.activeMinutes)) in matches · "
-                 + "\(leagueTime(max(0, sitting.minutes - sitting.activeMinutes))) between games")
+            Text("\(sitting.estimated ? "≈ " : "")\(MQTime.clock(minutes: sitting.activeMinutes)) in matches · "
+                 + "\(MQTime.clock(minutes: max(0, sitting.minutes - sitting.activeMinutes))) between games")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
                 .padding(.horizontal, 14)

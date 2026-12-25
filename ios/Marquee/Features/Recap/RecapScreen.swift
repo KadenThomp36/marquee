@@ -13,8 +13,6 @@ struct RecapScreen: View {
     let year: Int
     /// nil means "me".
     var username: String?
-    /// Set when it was presented by itself (the once-a-year pop-up) rather than pushed.
-    var presentedModally = false
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -223,8 +221,6 @@ struct RecapScreen: View {
             if isMe, fresh.locked != true {
                 _ = try? await client.post("recap/\(year)/seen", as: Empty.self)
             }
-        } catch let error as APIError {
-            failure = error.errorDescription
         } catch {
             failure = error.localizedDescription
         }

@@ -69,7 +69,7 @@ struct MarkNextEpisodeIntent: AppIntent {
             body: MarkEpisodeRequest(season: episode.season, number: episode.number))
 
         if let card = response.show { Self.advanceWidget(to: card) }
-        MarqueeWidgetRefresh.request()
+        WidgetCenter.shared.reloadAllTimelines()
         let remaining = response.show.map { " \($0.remaining) to go." } ?? ""
         return .result(dialog: "Marked \(episode.code) of \(show.name) watched.\(remaining)")
     }
@@ -144,7 +144,7 @@ struct StartReadingSessionIntent: AppIntent {
         let client = MarqueeClient(server: server)
         _ = try await client.post("\(item.kind)/\(item.id)/session/start",
                                   as: SessionStartResponse.self)
-        MarqueeWidgetRefresh.request()
+        WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Started reading \(item.name). Enjoy.")
     }
 }
@@ -205,7 +205,7 @@ struct EndReadingSessionIntent: AppIntent {
             snapshot.reading[index].progress = max(snapshot.reading[index].progress, stored)
             OfflineStore.shared.writeWidgetSnapshot(snapshot)
         }
-        MarqueeWidgetRefresh.request()
+        WidgetCenter.shared.reloadAllTimelines()
 
         let title = live.title ?? "your book"
         var minutes = 0
@@ -216,27 +216,14 @@ struct EndReadingSessionIntent: AppIntent {
         return .result(dialog: "Saved \(title)\(duration).")
     }
 
-    /// Spoken units to stored units: percent and chapters become pages for a book;
-    /// a manga is stored in chapters already, unless it's tracked in percent.
+    /// Spoken units to stored units. The sheet's track ends at the total; a spoken
+    /// number can be anything, so it's held to the same range first — except a manga
+    /// chapter: the count for a running series can be behind what's already out.
     static func storedPosition(_ spoken: Int, for live: ActiveSession) -> Int {
-        let value = max(0, spoken)
-        let mode = ProgressMode(rawValue: live.mode ?? "")
-        if live.readingKind == .manga {
-            guard mode == .pct, let chapters = live.chapters, chapters > 0 else { return value }
-            return min(chapters, Int((Double(min(value, 100)) / 100 * Double(chapters)).rounded()))
-        }
-        guard let pages = live.pages, pages > 0 else { return value }
-        switch mode {
-        case .pct:
-            // percent of the story, like everywhere else — not of the back matter too
-            let end = live.total ?? pages
-            return min(end, Int((Double(min(value, 100)) / 100 * Double(end)).rounded()))
-        case .chapters:
-            guard let chapters = live.bookChapters, chapters > 0 else { return min(pages, value) }
-            return min(pages, Int((Double(min(value, chapters)) / Double(chapters) * Double(pages)).rounded()))
-        default:
-            return min(pages, value)
-        }
+        let target = ReadingProgressTarget(session: live, progress: nil)
+        let mangaChapter = target.kind == .manga && target.mode == .chapters
+        let upper = mangaChapter ? nil : target.displayTotal
+        return target.stored(max(0, min(upper ?? Int.max, spoken)))
     }
 }
 
@@ -339,13 +326,5 @@ enum MarqueeIntentError: Error, CustomLocalizedStringResourceConvertible {
         case .notPaired: "Marquee isn't paired with a server yet. Open the app to pair it."
         case .noSuchShow: "That show isn't in your queue any more."
         }
-    }
-}
-
-/// Widgets live in another process, so either side can be the one that changed
-/// something — this is the nudge both of them send.
-enum MarqueeWidgetRefresh {
-    static func request() {
-        WidgetCenter.shared.reloadAllTimelines()
     }
 }

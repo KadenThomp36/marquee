@@ -120,23 +120,11 @@ public enum MQTime {
 
     /// "2026-03" as "March 2026", for a chart readout.
     static func monthKeyLabel(_ key: String) -> String {
-        let parts = key.split(separator: "-")
-        guard parts.count == 2, let month = Int(parts[1]), (1...12).contains(month) else {
-            return key
-        }
-        return "\(monthName(month - 1)) \(parts[0])"
-    }
-
-    /// "January" for 0. Used where a one-letter axis label needs spelling out.
-    static func monthName(_ index: Int) -> String {
-        let names = ["January", "February", "March", "April", "May", "June", "July",
-                     "August", "September", "October", "November", "December"]
-        return names[((index % 12) + 12) % 12]
+        monthLabel(key + "-01")
     }
 }
 
 public extension Int {
     /// 1,482 — counts read better with separators everywhere they appear.
-    var mqGrouped: String { formatted(.number.grouping(.automatic)) }
-
+    var mqGrouped: String { formatted() }
 }

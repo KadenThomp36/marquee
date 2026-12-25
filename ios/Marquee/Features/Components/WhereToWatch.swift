@@ -13,11 +13,10 @@ struct WhereToWatch: View {
 
     private var groups: [(key: String, label: String, providers: [Provider])] {
         guard let providers else { return [] }
-        return [("flatrate", isOnPlex ? "Also streaming" : "Stream", providers.flatrate),
-                ("rent", "Rent", providers.rent),
-                ("buy", "Buy", providers.buy)]
-            .filter { !$0.2.isEmpty }
-            .map { (key: $0.0, label: $0.1, providers: $0.2) }
+        return [(key: "flatrate", label: isOnPlex ? "Also streaming" : "Stream", providers: providers.flatrate),
+                (key: "rent", label: "Rent", providers: providers.rent),
+                (key: "buy", label: "Buy", providers: providers.buy)]
+            .filter { !$0.providers.isEmpty }
     }
 
     private var summary: String {

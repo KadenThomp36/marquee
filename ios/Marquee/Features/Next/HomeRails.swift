@@ -1,8 +1,5 @@
 import SwiftUI
 
-// The two rails Home gained alongside Up Next: what you're reading, and the shows
-// you've added but not begun.
-
 // MARK: - Continue reading
 
 /// A book or manga in progress, built like an Up Next card: the cover fills it,
@@ -29,7 +26,7 @@ struct ContinueReadingCard: View {
             CoverArt(url: item.cover, radius: MQ.radius)
         }
         .buttonStyle(.plain)
-        .overlay { scrim }
+        .overlay { CardScrim() }
         .overlay(alignment: .bottom) { info }
         .clipShape(.rect(cornerRadius: MQ.radius))
         .overlay(alignment: .topLeading) { kindBadge.padding(9) }
@@ -40,16 +37,6 @@ struct ContinueReadingCard: View {
         .sensoryFeedback(.increase, trigger: bumped)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityText)
-    }
-
-    private var scrim: some View {
-        LinearGradient(
-            stops: [.init(color: .clear, location: 0.36),
-                    .init(color: Color.mqScrim.opacity(0.55), location: 0.62),
-                    .init(color: Color.mqScrim.opacity(0.95), location: 0.9)],
-            startPoint: .top, endPoint: .bottom)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var info: some View {
@@ -217,7 +204,7 @@ struct EmptyQueuePrompt: View {
 
     var body: some View {
         NavigationLink {
-            ShowsShelfScreen(shelf: .watchlist)
+            ShowsShelfScreen()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "play.tv")

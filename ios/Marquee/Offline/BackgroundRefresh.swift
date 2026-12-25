@@ -1,6 +1,7 @@
 @preconcurrency import BackgroundTasks
 import Foundation
 import UserNotifications
+import WidgetKit
 import os
 
 /// Phase one of notifications, per the brief: rather than standing up APNs, the app
@@ -35,8 +36,9 @@ enum BackgroundRefresh {
     private static func handle(_ task: BGAppRefreshTask, id: String) {
         schedule(id: id)
 
-        // BGTask predates Sendable; the whole handler stays on the main actor so the
-        // capture is safe in practice, and the pre-concurrency import says so.
+        // BGTask predates Sendable, hence the pre-concurrency import. This runs on the
+        // scheduler's own queue; all the work below does with the task is mark it
+        // complete, so the capture is safe in practice.
         let work = Task { @MainActor in
             await run()
             task.setTaskCompleted(success: true)
@@ -90,20 +92,10 @@ enum BackgroundRefresh {
 
         // Keep the widgets honest while the app is asleep.
         if let dashboard: Dashboard = try? await client.get("dashboard") {
-            let upNext = dashboard.upNext.prefix(6).map { show in
-                WidgetShow(id: show.id, title: show.displayTitle, poster: show.poster,
-                           episodeCode: show.nextEp?.code, episodeTitle: show.nextEp?.title,
-                           season: show.nextEp?.season, number: show.nextEp?.number,
-                           watched: show.watched, aired: show.aired)
-            }
-            let existing = OfflineStore.shared.readWidgetSnapshot()
-            OfflineStore.shared.writeWidgetSnapshot(
-                WidgetSnapshot(updatedAt: Date(), upNext: Array(upNext),
-                               reading: existing?.reading ?? [],
-                               episodesWaiting: dashboard.upNext.reduce(0) { $0 + $1.remaining },
-                               isPaired: true))
-            await ArtCache.shared.warm(upNext.map(\.poster))
-            MarqueeWidgetRefresh.request()
+            let snapshot = WidgetBridge.writeSnapshot(dashboard: dashboard, isPaired: true)
+            // Awaited, not detached: iOS can suspend the app once the task is complete.
+            await ArtCache.shared.warm(snapshot.upNext.map(\.poster))
+            WidgetCenter.shared.reloadAllTimelines()
         }
 
         logger.info("background refresh finished")
@@ -111,9 +103,7 @@ enum BackgroundRefresh {
 
     /// Whether the system took it.
     private static func notify(title: String, body: String, link: String, id: String) async -> Bool {
-        let centre = UNUserNotificationCenter.current()
-        let settings = await centre.notificationSettings()
-        guard settings.authorizationStatus == .authorized else { return false }
+        guard await Notifications.shared.isAuthorized else { return false }
 
         let content = UNMutableNotificationContent()
         content.title = title
@@ -121,16 +111,11 @@ enum BackgroundRefresh {
         content.userInfo = ["link": link]
         content.sound = .default
         do {
-            try await centre.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            try await UNUserNotificationCenter.current()
+                .add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
             return true
         } catch {
             return false
         }
-    }
-
-    /// Asked for once, the first time someone turns a notification preference on.
-    static func requestPermission() async -> Bool {
-        (try? await UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 }

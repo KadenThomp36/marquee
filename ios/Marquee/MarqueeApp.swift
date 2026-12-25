@@ -34,9 +34,7 @@ struct MarqueeApp: App {
                 }
                 .onOpenURL { url in
                     // marquee://show/1396, marquee://next, marquee://library …
-                    if let route = Navigator.route(fromLink: url.pathComponents
-                        .joined(separator: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        .isEmpty ? (url.host ?? "") : "\(url.host ?? "")\(url.path)") {
+                    if let route = Navigator.route(fromLink: (url.host ?? "") + url.path) {
                         Navigator.shared.open(route)
                     } else {
                         switch url.host {

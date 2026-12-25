@@ -35,14 +35,14 @@ FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 # Invented titles, so nothing here can be mistaken for a real catalogue.
 SHOWS = [
-    ("The Long Weekend", 2019, "Returning Series", "Drama,Comedy", 42, 4, [10, 10, 10, 6]),
-    ("Brass & Bone", 2016, "Ended", "Drama,Crime", 55, 5, [8, 10, 10, 10, 8]),
-    ("Nightporter", 2021, "Returning Series", "Thriller,Mystery", 48, 3, [8, 8, 8]),
-    ("Cormorant Bay", 2014, "Ended", "Drama", 51, 6, [12, 12, 12, 12, 12, 10]),
-    ("Signal Hill", 2023, "Returning Series", "Sci-Fi,Drama", 46, 2, [8, 8]),
-    ("The Paper Orchestra", 2018, "Ended", "Comedy", 24, 3, [12, 12, 12]),
-    ("Vesper Line", 2022, "Returning Series", "Animation,Sci-Fi", 24, 2, [12, 12]),
-    ("Harrow Street", 2012, "Canceled", "Crime", 44, 2, [13, 9]),
+    ("The Long Weekend", 2019, "Returning Series", "Drama,Comedy", 42, [10, 10, 10, 6]),
+    ("Brass & Bone", 2016, "Ended", "Drama,Crime", 55, [8, 10, 10, 10, 8]),
+    ("Nightporter", 2021, "Returning Series", "Thriller,Mystery", 48, [8, 8, 8]),
+    ("Cormorant Bay", 2014, "Ended", "Drama", 51, [12, 12, 12, 12, 12, 10]),
+    ("Signal Hill", 2023, "Returning Series", "Sci-Fi,Drama", 46, [8, 8]),
+    ("The Paper Orchestra", 2018, "Ended", "Comedy", 24, [12, 12, 12]),
+    ("Vesper Line", 2022, "Returning Series", "Animation,Sci-Fi", 24, [12, 12]),
+    ("Harrow Street", 2012, "Canceled", "Crime", 44, [13, 9]),
 ]
 
 MOVIES = [
@@ -301,13 +301,13 @@ def seed(db_path, art_dir, art_base, rng):
     if other is None:
         cur.execute("""INSERT INTO users(username,pass,is_admin,created_at,display_name)
             VALUES(?,?,0,?,?)""",
-            ("housemate", "seed$0" * 1, now_iso(400), "Housemate"))
+            ("housemate", "seed$0", now_iso(400), "Housemate"))
         other = cur.lastrowid
         cur.execute("INSERT INTO lists(user_id,name,is_default,created_at) VALUES(?,?,1,?)",
                     (other, "Want to Watch", now_iso(400)))
 
     show_ids = []
-    for index, (title, year, status, genres, runtime, _, counts) in enumerate(SHOWS):
+    for index, (title, year, status, genres, runtime, counts) in enumerate(SHOWS):
         show_id = 900_000 + index
         show_ids.append(show_id)
         details = {
@@ -405,7 +405,7 @@ def seed(db_path, art_dir, art_base, rng):
     for index, show_id in enumerate(show_ids[:4]):
         cur.execute("""INSERT OR REPLACE INTO episodes(show_id,season,number,title,air_date,
             runtime,overview,still,source) VALUES(?,?,?,?,?,?,?,?, 'tmdb')""",
-            (show_id, len(SHOWS[index][6]), 99, "Season finale",
+            (show_id, len(SHOWS[index][5]), 99, "Season finale",
              (date.today() + timedelta(days=3 + index * 5)).isoformat(),
              48, "Not aired yet.", None))
 

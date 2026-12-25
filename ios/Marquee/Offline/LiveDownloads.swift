@@ -107,8 +107,7 @@ final class LiveDownloads {
                 let state = DownloadAttributes.ContentState(
                     progress: download.progress, eta: download.eta,
                     active: download.active, finished: false)
-                await activity.update(ActivityContent(state: state,
-                                                      staleDate: .now.addingTimeInterval(15 * 60)))
+                await activity.update(ActivityContent(state: state, staleDate: self?.staleDate))
             }
         }
     }
