@@ -455,6 +455,11 @@ def seed(db_path, art_dir, art_base, rng):
         cur.execute("INSERT INTO lists(user_id,name,is_default,created_at) VALUES(?,?,1,?)",
                     (me, "Want to Watch", now_iso(300)))
         default_id = cur.lastrowid
+    for owner, name in ((me, "Sunday nights"), (other, "House picks")):
+        for table in ("list_items", "list_shares"):
+            cur.execute(f"""DELETE FROM {table} WHERE list_id IN
+                (SELECT id FROM lists WHERE user_id=? AND name=?)""", (owner, name))
+        cur.execute("DELETE FROM lists WHERE user_id=? AND name=?", (owner, name))
     cur.execute("INSERT INTO lists(user_id,name,visibility,created_at) VALUES(?,?,?,?)",
                 (me, "Sunday nights", "public", now_iso(120)))
     sunday = cur.lastrowid
@@ -477,6 +482,11 @@ def seed(db_path, art_dir, art_base, rng):
             VALUES(?,?,?,?,?)""", (me, item_type, item_id, position, now_iso(100)))
 
     # ---- reviews (with one reply, so threads render)
+    # Replacing a review gives it a new id, so its replies have to go first.
+    cur.execute("""DELETE FROM review_replies WHERE review_id IN (SELECT id FROM reviews
+        WHERE (user_id=? AND item_type='show' AND item_id=?)
+           OR (user_id=? AND item_type='movie' AND item_id=?))""",
+        (other, show_ids[0], me, movie_ids[0]))
     cur.execute("""INSERT OR REPLACE INTO reviews(user_id,item_type,item_id,rating,body,
         created_at,updated_at) VALUES(?,?,?,?,?,?,?)""",
         (other, "show", show_ids[0], 9,
@@ -513,6 +523,8 @@ def seed(db_path, art_dir, art_base, rng):
              rng.choice([None, 7, 8, 9]) if state == "finished" else None,
              started, finished, now_iso(rng.randint(0, 20)),
              "pages" if index % 3 else "pct"))
+        cur.execute("DELETE FROM reading_sessions WHERE user_id=? AND kind='book' AND item_id=?",
+                    (me, book_id))
         if state != "want":
             position = 0
             for session in range(rng.randint(3, 9)):
@@ -548,6 +560,7 @@ def seed(db_path, art_dir, art_base, rng):
         ("plex", f"Marked {SHOWS[4][0]} S2E3 watched — from Plex", "", f"show/{show_ids[4]}"),
         ("new_season", f"{SHOWS[2][0]} — Season 4 premieres Aug 12", "", f"show/{show_ids[2]}"),
     ]):
+        cur.execute("DELETE FROM notifications WHERE user_id=? AND title=?", (me, title))
         cur.execute("""INSERT INTO notifications(user_id,type,title,body,link,created_at,read_at)
             VALUES(?,?,?,?,?,?,?)""",
             (me, kind, title, body, link, now_iso(index), now_iso(index) if index > 1 else None))

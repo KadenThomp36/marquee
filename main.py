@@ -301,7 +301,12 @@ def _cached_get(key, fetch):
         return hit[1]
     data = fetch()
     if data is not None:
-        _read_cache[key] = (time.time(), data)
+        now = time.time()
+        # keys include free-text searches, so expired ones are rarely asked for again
+        for k, (at, _) in list(_read_cache.items()):
+            if now - at >= READ_CACHE_TTL:
+                _read_cache.pop(k, None)
+        _read_cache[key] = (now, data)
     return data
 
 
@@ -572,7 +577,7 @@ def _hc_pick(hits, want_title, want_author):
     it, and within a tier the most-read record is the canonical edition."""
     def norm(s):
         return re.sub(r"[^a-z0-9]", "", (s or "").lower())
-    wt, wa = norm(want_title), norm((want_author or "").split()[-1] if want_author else "")
+    wt, wa = norm(want_title), norm(((want_author or "").split() or [""])[-1])
     wkey = _book_key(want_title)
 
     def tmatch(d):
@@ -610,7 +615,7 @@ def hc_candidates(title, author, limit=10):
     Tolkien" finds a boxed set and three books *about* him. Ask several ways and pool
     the answers, keeping each book once."""
     clean = _clean_title(title)
-    surname = (author or "").split()[-1] if author else ""
+    surname = ((author or "").split() or [""])[-1]
     asked, seen, out = set(), set(), []
     for q in [f"{clean} {surname}".strip(), clean, f"{title} {author}".strip(), title]:
         if not q or q.lower() in asked:
@@ -687,7 +692,9 @@ def hc_entity(kind, name):
     def fetch():
         d = hardcover('query($q:String!){search(query:$q,query_type:"%s",per_page:6)'
                       '{results}}' % kind, {"q": name})
-        return ((d or {}).get("search") or {}).get("results", {}).get("hits") or []
+        if d is None:             # couldn't ask, as in hc_search_rows
+            return None
+        return ((d.get("search") or {}).get("results") or {}).get("hits") or []
     hits = _cached_get(f"hce:{kind}:{name}", fetch) or []
     docs = [h.get("document") or {} for h in hits]
     want = _norm_txt(name)
@@ -708,7 +715,7 @@ def hc_bibliography(kind, name, limit=40):
     q = HC_AUTHOR if kind == "Author" else HC_SERIES
 
     def fetch():
-        return hardcover(q, {"id": ent_id, "k": limit}) or {}
+        return hardcover(q, {"id": ent_id, "k": limit})
     d = _cached_get(f"hcbib:{kind}:{ent_id}:{limit}", fetch) or {}
     rec = ((d.get("authors") if kind == "Author" else d.get("series")) or [{}])[0] or {}
     head = {"id": ent_id, "name": rec.get("name") or ent.get("name"),
@@ -1030,8 +1037,10 @@ _login_fails = {}
 
 
 def _client_ip(request):
-    fwd = request.headers.get("x-forwarded-for") or ""
-    return (fwd.split(",")[0].strip() or (request.client.host if request.client else "")) or "?"
+    """The address our proxy saw: the last X-Forwarded-For entry. Everything before it is
+    whatever the client chose to send, so it can't key a rate limit."""
+    fwd = ",".join(request.headers.getlist("x-forwarded-for"))
+    return (fwd.split(",")[-1].strip() or (request.client.host if request.client else "")) or "?"
 
 
 @app.post("/api/login")
@@ -1045,6 +1054,8 @@ async def login(request: Request, response: Response):
         u = con.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE",
                         (str(body.get("username") or "").strip(),)).fetchone()
         if not u or not check_pw(str(body.get("password") or ""), u["pass"]):
+            for k in [k for k, ts in _login_fails.items() if now - ts[-1] >= 600]:
+                del _login_fails[k]
             _login_fails[ip] = fails + [now]
             raise HTTPException(401, "wrong username or password")
         _login_fails.pop(ip, None)
@@ -1179,13 +1190,10 @@ def prune_dead_sessions(con):
     # A paired Folio reader is offline-first: it can sit in a drawer for a month and
     # then upload, so its token only ends when someone unpairs it.
     spare = "token NOT IN (SELECT token FROM folio_devices WHERE token IS NOT NULL)"
-    try:
-        con.execute(f"DELETE FROM sessions WHERE COALESCE(last_seen, created_at) < ? AND {spare}",
-                    (idle,))
-        con.execute(f"""DELETE FROM sessions WHERE last_seen IS NOT NULL
-                       AND last_seen = created_at AND created_at < ? AND {spare}""", (unused,))
-    except sqlite3.OperationalError:          # pre-migration schema
-        con.execute(f"DELETE FROM sessions WHERE created_at < ? AND {spare}", (idle,))
+    con.execute(f"DELETE FROM sessions WHERE COALESCE(last_seen, created_at) < ? AND {spare}",
+                (idle,))
+    con.execute(f"""DELETE FROM sessions WHERE last_seen IS NOT NULL
+                   AND last_seen = created_at AND created_at < ? AND {spare}""", (unused,))
 
 
 @app.get("/api/sessions")
@@ -1518,11 +1526,10 @@ def favorites_remove(item_type: str, item_id: int, user=Depends(current_user)):
 @app.post("/api/favorites/reorder")
 async def favorites_reorder(request: Request, user=Depends(current_user)):
     body = await request.json()
-    for pos, pair in enumerate(body.get("order") or []):
-        with db() as con:
-            con.execute("""UPDATE favorites SET position=? WHERE user_id=? AND item_type=? AND item_id=?""",
-                        (pos, user["id"], pair[0], int(pair[1])))
     with db() as con:
+        for pos, pair in enumerate(body.get("order") or []):
+            con.execute("""UPDATE favorites SET position=? WHERE user_id=? AND item_type=? AND item_id=?""",
+                        (pos, user["id"], pair[0], int_or_400(pair[1], "item_id")))
         return {"favorites": get_favorites(con, user["id"])}
 
 
@@ -1535,6 +1542,8 @@ async def update_profile(request: Request, user=Depends(current_user)):
                         (body["display_name"].strip() or None, user["id"]))
         if body.get("username"):
             un = body["username"].strip()
+            if len(un) < 2:
+                raise HTTPException(400, "username must be at least 2 characters")
             if con.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id<>?",
                            (un, user["id"])).fetchone():
                 raise HTTPException(409, "that username is taken")
@@ -1815,8 +1824,7 @@ def item_images(item_type: str, tmdb_id: int, user=Depends(current_user)):
     kind = "movie" if item_type == "movie" else "tv"
 
     def fetch():
-        return tmdb(f"/{kind}/{tmdb_id}/images",
-                    include_image_language="en,null") or {}
+        return tmdb(f"/{kind}/{tmdb_id}/images", include_image_language="en,null")
     d = _cached_get(f"img:{kind}:{tmdb_id}", fetch) or {}
 
     def pack(arr, what, thumb_size):
@@ -1976,19 +1984,19 @@ _ext_cache = {}
 
 
 def trakt_get(path, **params):
+    """None when Trakt isn't set up, [] when it doesn't know the item. An outage raises
+    httpx.HTTPError, so it can't be cached as "nothing there"."""
     with db() as con:
         cid = setting(con, "trakt_client_id")
     if not cid:
         return None
-    try:
-        r = httpx.get(f"https://api.trakt.tv{path}", params=params,
-                      headers={"trakt-api-version": "2", "trakt-api-key": cid,
-                               "User-Agent": "marquee/1.0"}, timeout=15)
-        if r.status_code != 200:
-            return None
-        return r.json()
-    except httpx.HTTPError:
-        return None
+    r = httpx.get(f"https://api.trakt.tv{path}", params=params,
+                  headers={"trakt-api-version": "2", "trakt-api-key": cid,
+                           "User-Agent": "marquee/1.0"}, timeout=15)
+    if r.status_code == 404:
+        return []
+    r.raise_for_status()
+    return r.json()
 
 
 def trakt_id_for(tmdb_id, kind):
@@ -1996,6 +2004,8 @@ def trakt_id_for(tmdb_id, kind):
     if key in _trakt_id_cache:
         return _trakt_id_cache[key]
     res = trakt_get(f"/search/tmdb/{tmdb_id}", type="show" if kind == "tv" else "movie")
+    if res is None:
+        return None
     tid = None
     if res:
         node = res[0].get("show" if kind == "tv" else "movie", {})
@@ -2005,7 +2015,7 @@ def trakt_id_for(tmdb_id, kind):
 
 
 def trakt_comments(url_path, limit):
-    out = []
+    """Yields as it goes, so an outage halfway through keeps the comments already read."""
     seen = set()
     for sort in ("likes", "newest"):
         cs = trakt_get(f"{url_path}/{sort}", limit=limit, extended="full") or []
@@ -2014,10 +2024,9 @@ def trakt_comments(url_path, limit):
             if cid in seen or not c.get("comment") or c.get("spoiler"):
                 continue
             seen.add(cid)
-            out.append({"source": "Trakt", "author": c["user"]["username"],
-                        "rating": c.get("user_rating"), "likes": c.get("likes", 0),
-                        "body": c["comment"][:1400], "date": (c.get("created_at") or "")[:10]})
-    return out
+            yield {"source": "Trakt", "author": c["user"]["username"],
+                   "rating": c.get("user_rating"), "likes": c.get("likes", 0),
+                   "body": c["comment"][:1400], "date": (c.get("created_at") or "")[:10]}
 
 
 def show_is_anime(show_id):
@@ -2038,26 +2047,23 @@ def show_is_anime(show_id):
 
 
 def mal_reviews(title):
-    """MyAnimeList reviews via the free Jikan API — graceful on outage/rate-limit."""
+    """MyAnimeList reviews via the free Jikan API. Raises httpx.HTTPError on outage/rate-limit."""
     if not title:
         return []
-    try:
-        s = httpx.get("https://api.jikan.moe/v4/anime",
-                      params={"q": title, "limit": 1, "sfw": "true"}, timeout=6)
-        if s.status_code != 200 or not s.json().get("data"):
-            return []
-        mid = s.json()["data"][0]["mal_id"]
-        rv = httpx.get(f"https://api.jikan.moe/v4/anime/{mid}/reviews", timeout=6)
-        if rv.status_code != 200:
-            return []
-        out = []
-        for r in (rv.json().get("data") or [])[:6]:
-            out.append({"source": "MyAnimeList", "author": (r.get("user") or {}).get("username"),
-                        "rating": r.get("score"), "likes": (r.get("reactions") or {}).get("overall", 0),
-                        "body": (r.get("review") or "")[:1400], "date": (r.get("date") or "")[:10]})
-        return out
-    except httpx.HTTPError:
+    s = httpx.get("https://api.jikan.moe/v4/anime",
+                  params={"q": title, "limit": 1, "sfw": "true"}, timeout=6)
+    s.raise_for_status()
+    found = s.json().get("data")
+    if not found:
         return []
+    rv = httpx.get(f"https://api.jikan.moe/v4/anime/{found[0]['mal_id']}/reviews", timeout=6)
+    rv.raise_for_status()
+    out = []
+    for r in (rv.json().get("data") or [])[:6]:
+        out.append({"source": "MyAnimeList", "author": (r.get("user") or {}).get("username"),
+                    "rating": r.get("score"), "likes": (r.get("reactions") or {}).get("overall", 0),
+                    "body": (r.get("review") or "")[:1400], "date": (r.get("date") or "")[:10]})
+    return out
 
 
 @app.get("/api/external_reviews/{item_type}/{item_id}")
@@ -2068,29 +2074,44 @@ def external_reviews(item_type: str, item_id: int, user=Depends(current_user)):
     hit = _ext_cache.get(ck)
     if hit and time.time() - hit[0] < 43200:
         return hit[1]
-    out = []
-    if item_type == "episode":
-        show_id = item_id // 1000000
-        season = (item_id % 1000000) // 1000
-        number = item_id % 1000
-        tid = trakt_id_for(show_id, "tv")
-        if tid:
-            out += trakt_comments(f"/shows/{tid}/seasons/{season}/episodes/{number}/comments", 25)
-    else:
-        kind = "tv" if item_type == "show" else "movie"
-        tid = trakt_id_for(item_id, kind)
-        if tid:
-            out += trakt_comments(f"/{'shows' if kind == 'tv' else 'movies'}/{tid}/comments", 25)
-        tmdb_r = tmdb(f"/{kind}/{item_id}/reviews") or {}
-        for r in (tmdb_r.get("results") or [])[:10]:
-            out.append({"source": "TMDB", "author": r.get("author"),
-                        "rating": (r.get("author_details") or {}).get("rating"), "likes": 0,
-                        "body": (r.get("content") or "")[:1400], "date": (r.get("created_at") or "")[:10]})
-        if kind == "tv":
-            out += mal_reviews(show_is_anime(item_id))
+    out, failed = [], False
+
+    def add(fetch):
+        nonlocal failed
+        try:
+            out.extend(fetch())
+        except (httpx.HTTPError, ValueError) as ex:
+            failed = True
+            log.warning("external reviews for %s: %s", ck, ex)
+
+    def from_trakt():
+        kind, tmdb_id, sub = "movie" if item_type == "movie" else "tv", item_id, ""
+        if item_type == "episode":
+            tmdb_id = item_id // 1000000
+            sub = f"/seasons/{(item_id % 1000000) // 1000}/episodes/{item_id % 1000}"
+        tid = trakt_id_for(tmdb_id, kind)
+        if not tid:
+            return []
+        return trakt_comments(f"/{'shows' if kind == 'tv' else 'movies'}/{tid}{sub}/comments", 25)
+
+    def from_tmdb():
+        d = tmdb(f"/{'tv' if item_type == 'show' else 'movie'}/{item_id}/reviews")
+        if d is None:
+            raise ValueError("no answer from TMDB")
+        return [{"source": "TMDB", "author": r.get("author"),
+                 "rating": (r.get("author_details") or {}).get("rating"), "likes": 0,
+                 "body": (r.get("content") or "")[:1400], "date": (r.get("created_at") or "")[:10]}
+                for r in (d.get("results") or [])[:10]]
+
+    add(from_trakt)
+    if item_type != "episode":
+        add(from_tmdb)
+    if item_type == "show":
+        add(lambda: mal_reviews(show_is_anime(item_id)))
     out.sort(key=lambda x: x.get("likes", 0), reverse=True)
     data = {"reviews": out[:40]}
-    _ext_cache[ck] = (time.time(), data)
+    if not failed:
+        _ext_cache[ck] = (time.time(), data)
     return data
 
 
@@ -2127,6 +2148,8 @@ def get_reviews(item_type: str, item_id: int, user=Depends(current_user)):
 
 @app.post("/api/reviews/{item_type}/{item_id}")
 async def post_review(item_type: str, item_id: int, request: Request, user=Depends(current_user)):
+    if item_type not in ("show", "movie", "episode", "book", "manga", "game"):
+        raise HTTPException(400, "item_type must be show, movie, episode, book, manga or game")
     body = await request.json()
     rating = rating_or_none(body.get("rating"))
     text = (body.get("body") or "").strip()
@@ -2504,11 +2527,12 @@ def ensure_vapid():
             con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('vapid_public',?)", (pub,))
             con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('vapid_private_pem',?)", (pem,))
         log.info("generated VAPID keypair for web push")
+    # always rewritten: clients subscribe with the database's key, so a file left over from
+    # another database would sign pushes they reject
     path = os.path.join(DATA, "vapid_private.pem")
-    if not os.path.exists(path):
-        with open(path, "w") as f:
-            f.write(pem)
-        os.chmod(path, 0o600)
+    with open(path, "w") as f:
+        f.write(pem)
+    os.chmod(path, 0o600)
 
 
 def deliver_push(user_id, title, body, link):
@@ -2580,7 +2604,7 @@ def push_test(user=Depends(current_user)):
 # ---- request validation. Ratings and dates are echoed into other members' screens and
 # parsed by the stats code, so they're checked on the way in, not trusted on the way out.
 def rating_or_none(v, real=False):
-    """None, or a number in (0, 10]. Integers unless the caller keeps halves (books)."""
+    """None, or a whole number from 1 to 10. Callers that keep halves (books) take (0, 10]."""
     if v is None or v == "":
         return None
     if isinstance(v, bool):
@@ -2589,7 +2613,7 @@ def rating_or_none(v, real=False):
         n = float(v)
     except (TypeError, ValueError):
         raise HTTPException(400, "rating must be a number")
-    if not 0 < n <= 10:
+    if not 0 < n <= 10 or (n < 1 and not real):
         raise HTTPException(400, "rating must be between 1 and 10")
     return n if real else int(round(n))
 
@@ -3321,12 +3345,13 @@ async def add_custom_episodes(show_id: int, request: Request, user=Depends(admin
     """Add placeholder episodes TMDB doesn't have. If TMDB later adds the same
     season/episode numbers, its data replaces these automatically on refresh."""
     body = await request.json()
-    season = int(body["season"])
+    season = int_or_400(body.get("season"), "season")
     titles = [t.strip() for t in (body.get("titles") or "").splitlines() if t.strip()]
-    count = int(body.get("count") or 0) or len(titles)
+    count = int_or_400(body.get("count") or 0, "count") or len(titles)
     if count <= 0 or count > 200:
         raise HTTPException(400, "give a count (1-200) or one title per line")
-    air = (body.get("air_date") or "").strip() or date.today().isoformat()
+    air = date_or_none(str(body.get("air_date") or "").strip(), "air_date") or today()
+    air = datetime.fromisoformat(air).date().isoformat()   # compared as text, so one spelling
     with db() as con:
         if not con.execute("SELECT 1 FROM shows WHERE id=?", (show_id,)).fetchone():
             raise HTTPException(404, "unknown show")
@@ -3763,10 +3788,10 @@ def watch_providers(item_type: str, item_id: int, user=Depends(current_user)):
             pass
     # (re)fetch — a missing TMDB token or network hiccup degrades to an empty result, never a 500
     try:
-        d = tmdb(f"/{kind}/{item_id}/watch/providers") or {}
+        d = tmdb(f"/{kind}/{item_id}/watch/providers")
     except httpx.HTTPError:
-        d = {}
-    us = (d.get("results") or {}).get("US") or {}
+        d = None
+    us = ((d or {}).get("results") or {}).get("US") or {}
 
     def group(items):
         out, seen = [], set()
@@ -3785,6 +3810,8 @@ def watch_providers(item_type: str, item_id: int, user=Depends(current_user)):
     result = {"region": "US", "link": us.get("link"),
               "flatrate": stream, "rent": rent, "buy": buy,
               "has_any": bool(stream or rent or buy)}
+    if d is None:             # no answer isn't "streams nowhere": ask again next time
+        return result
     with db() as con:
         con.execute("""INSERT INTO watch_providers(item_type,item_id,region,data,fetched_at)
             VALUES(?,?,'US',?,?)
@@ -3819,10 +3846,11 @@ async def movie_state(movie_id: int, request: Request, user=Depends(current_user
                 VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,movie_id) DO UPDATE SET state=excluded.state,
                 watched_at=CASE WHEN ? THEN excluded.watched_at
                                 ELSE COALESCE(movie_states.watched_at, excluded.watched_at) END,
-                rating=COALESCE(?, movie_states.rating)""",
+                rating=CASE WHEN ? THEN excluded.rating ELSE movie_states.rating END""",
                 (user["id"], movie_id, state, stamp, rating,
                  body.get("added_at") or datetime.now().isoformat(),
-                 1 if given else 0, rating))
+                 # only a rating that was sent counts, so an explicit null clears it
+                 1 if given else 0, 1 if "rating" in body else 0))
     return {"ok": True}
 
 
@@ -3897,7 +3925,7 @@ def reading(user=Depends(current_user)):
                     sn = m.group(1).strip()
                     con.execute("UPDATE books SET series=? WHERE id=?", (sn, r["id"]))
                     r = {**dict(r), "series": sn}
-                elif r["olid"]:
+                elif r["olid"] and r["series"] is None:     # '' = looked up, has none
                     need_bg = True
             patched.append(r)
         books = [_state_row(r, "book") for r in patched]
@@ -3905,8 +3933,7 @@ def reading(user=Depends(current_user)):
             SELECT m.*, s.state, s.progress, s.rating, s.started_at, s.finished_at, s.mode
             FROM manga_states s JOIN manga m ON m.id=s.manga_id WHERE s.user_id=?
             ORDER BY s.updated_at DESC""", (uid,))]
-    if need_bg and not _series_bg["running"]:
-        _series_bg["running"] = True
+    if need_bg and _series_bg.acquire(blocking=False):
         threading.Thread(target=_backfill_series, daemon=True).start()
     with db() as con:
         add_reading_pace(con, uid, books, "book")
@@ -3967,6 +3994,18 @@ def _end_page_or_400(v, pages):
     if p < 1 or (pages and p > pages):
         raise HTTPException(400, "end_page must be a page in the book")
     return None if pages and p == pages else p
+
+
+def _move_finishes(con, old):
+    """After a book's story end changed (`old` is its row from before): the household shares
+    the end, so every member's finish logged on the old one moves to the new one, and pages
+    read stop counting the index. Returns the row as it is now."""
+    b = con.execute("SELECT * FROM books WHERE id=?", (old["id"],)).fetchone()
+    old_end, new_end = book_end(old), book_end(b)
+    if old_end and new_end and new_end != old_end:
+        con.execute("""UPDATE book_states SET progress=? WHERE book_id=?
+            AND state='finished' AND progress=?""", (new_end, old["id"], old_end))
+    return b
 
 
 PACE_DAYS = 21
@@ -4210,14 +4249,17 @@ def _backfill_series_pos():
             AND series IS NOT NULL AND series!='' AND series_pos IS NULL""").fetchall()
     done = 0
     for r in rows:
-        try:
-            it = hc_book_by_id(r["hardcover_id"])
-        except Exception:  # noqa: BLE001
-            it = None
-        if it is None:
+        it = None
+        with hc_scope() as hc:
+            try:
+                it = hc_book_by_id(r["hardcover_id"])
+            except Exception:  # noqa: BLE001 — one odd record doesn't stop the rest
+                log.exception("series_pos backfill: Hardcover book %s", r["hardcover_id"])
+        if hc["failed"]:
             log.info("series_pos backfill: Hardcover unavailable, will retry next start")
             return
-        pos = _num_or_none(it.get("series_pos"))
+        # still None when Hardcover merged or deleted that record
+        pos = _num_or_none((it or {}).get("series_pos"))
         if pos is not None:
             with db() as con:
                 con.execute("UPDATE books SET series_pos=? WHERE id=?", (pos, r["id"]))
@@ -4539,7 +4581,7 @@ async def books_add(request: Request, user=Depends(current_user)):
         prog = 0
         if state == "finished":
             prog = book_end(con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()) \
-                or item.get("pages") or body.get("pages") or 0
+                or item.get("pages") or _scrub_book_item(body)["pages"] or 0
         # "I've read this" is a finish: it gets dates (else it never counts in a year)
         # and progress, including when the book was already on the shelf
         con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,updated_at,
@@ -4603,7 +4645,7 @@ def upsert_manga(con, mid):
 @app.post("/api/manga/add")
 async def manga_add(request: Request, user=Depends(current_user)):
     body = await request.json()
-    mid = int(body.get("id") or 0)
+    mid = int_or_400(body.get("id") or 0, "id")
     if not mid:
         raise HTTPException(400, "missing id")
     state = body.get("state") or "want"
@@ -4631,9 +4673,12 @@ READING_STATES = ("want", "reading", "finished", "paused", "dnf")
 
 
 def client_source(request):
-    """'ios' for the native app (URLSession's user agent names CFNetwork), else 'web'.
-    Folio sessions say so themselves; rows from before this was recorded have none."""
+    """'ios' or 'android' for the native apps (URLSession's user agent names CFNetwork,
+    OkHttp's names itself), else 'web'. Folio sessions say so themselves; rows from before
+    this was recorded have none."""
     ua = request.headers.get("user-agent") or ""
+    if "okhttp" in ua:
+        return "android"
     return "ios" if ("CFNetwork" in ua or "Darwin/" in ua) else "web"
 
 
@@ -4677,9 +4722,11 @@ def _update_reading_state(kind, item_id, body, uid, source=None):
         if kind == "book" and "end_page" in body:
             # "finished it, right here": the scrubber's finish on a page short of the
             # last one says the rest is back matter
-            b = con.execute("SELECT pages FROM books WHERE id=?", (item_id,)).fetchone()
+            b = con.execute("SELECT * FROM books WHERE id=?", (item_id,)).fetchone()
             con.execute("UPDATE books SET end_page=? WHERE id=?",
                         (_end_page_or_400(body["end_page"], b["pages"] if b else None), item_id))
+            if b:
+                _move_finishes(con, b)
         con.execute(f"""UPDATE {tbl} SET state=?, progress=?, rating=?, started_at=?,
             finished_at=?, updated_at=?, mode=? WHERE user_id=? AND {col}=?""",
             (state, progress, rating, started, finished, now, mode, uid, item_id))
@@ -4714,14 +4761,9 @@ async def book_set_end(book_id: int, request: Request, user=Depends(current_user
         b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
         if not b:
             raise HTTPException(404, "unknown book")
-        old_end = book_end(b)
         con.execute("UPDATE books SET end_page=? WHERE id=?",
                     (_end_page_or_400(body.get("end_page"), b["pages"]), book_id))
-        b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
-        new_end = book_end(b)
-        if new_end and old_end and new_end != old_end:
-            con.execute("""UPDATE book_states SET progress=? WHERE user_id=? AND book_id=?
-                AND state='finished' AND progress=?""", (new_end, user["id"], book_id, old_end))
+        b = _move_finishes(con, b)
     return {"ok": True, **story_end_fields(b)}
 
 
@@ -4770,8 +4812,8 @@ async def edit_session(sid: int, request: Request, user=Depends(current_user)):
             ended = nd + (ended[10:] if len(ended) > 10 else "T20:00:00")
         active = s["active_seconds"]
         if "minutes" in body:
+            mins = max(0, int_or_400(body["minutes"] or 0, "minutes"))
             try:
-                mins = max(0, int(body["minutes"] or 0))
                 # a Folio session's time is its active time; its wall clock (with the
                 # idle gaps) only stretches if the new figure no longer fits inside it
                 if active is not None:
@@ -4781,7 +4823,7 @@ async def edit_session(sid: int, request: Request, user=Depends(current_user)):
                         ended = (datetime.fromisoformat(started) + timedelta(seconds=active)).isoformat()
                 else:
                     ended = (datetime.fromisoformat(started) + timedelta(minutes=mins)).isoformat()
-            except (ValueError, TypeError):
+            except (ValueError, TypeError):     # an old row's timestamps don't parse
                 pass
         frm = int_or_400(body.get("from", s["start_pos"] or 0), "from")
         to = int_or_400(body.get("to", s["end_pos"] or 0), "to")
@@ -4963,7 +5005,7 @@ def _ol_toc(olid):
     return (best_eng or best)[:80]
 
 
-_series_bg = {"running": False}
+_series_bg = threading.Lock()   # held while a sweep runs; the sweep releases it
 
 
 def _backfill_series():
@@ -4978,7 +5020,7 @@ def _backfill_series():
                 con.execute("UPDATE books SET series=? WHERE id=?", (sn or "", r["id"]))
             time.sleep(0.2)
     finally:
-        _series_bg["running"] = False
+        _series_bg.release()
 
 
 def _norm_series(s):
@@ -5144,7 +5186,7 @@ async def book_rematch(book_id: int, request: Request, user=Depends(current_user
     if not mine:                 # the row is shared — only someone reading it may re-point it
         raise HTTPException(403, "that book isn't on your shelf")
     if body.get("hc_id"):
-        it = hc_book_by_id(int(body["hc_id"]))
+        it = hc_book_by_id(int_or_400(body["hc_id"], "hc_id"))
     else:
         doc = hc_best(b["title"] or "", b["author"] or "")
         it = _hc_row(doc) if doc else None
@@ -6020,10 +6062,8 @@ def _folio_apply(con, uid, device_id, client_id, bid, s):
         # end moves with it, so a re-read doesn't keep counting the index.
         old = con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()
         con.execute("UPDATE books SET content_end=? WHERE id=?", (ce, bid))
-        if old and not old["end_page"] and old["pages"]:
-            con.execute("""UPDATE book_states SET progress=? WHERE user_id=? AND book_id=?
-                AND state='finished' AND progress=?""",
-                (max(1, round(ce * old["pages"])), uid, bid, book_end(old)))
+        if old:
+            _move_finishes(con, old)
     b = con.execute("SELECT * FROM books WHERE id=?", (bid,)).fetchone()
     pages = b["pages"] if b else None
     end = book_end(b) if b else None
@@ -6275,7 +6315,11 @@ def _folio_batch_work(uid, tok, body, sessions):
                 with db() as con:
                     bid = bid if con.execute("SELECT 1 FROM books WHERE id=?", (bid,)).fetchone() else None
             if not bid:
-                key = _folio_keys(s["book"])[0][1]
+                keys = _folio_keys(s["book"])
+                if not keys:
+                    reject(cid, "unknown book_id")
+                    continue
+                key = keys[0][1]
                 with db() as con:
                     bid, how = folio_resolve_local(con, uid, s["book"])
                     if not bid and folio_is_ignored(con, uid, s["book"]):
@@ -6447,7 +6491,7 @@ async def folio_waiting_retry(request: Request, user=Depends(current_user)):
 
 # --- one book's reading, in depth (the per-book stats page) -------------------------
 
-SOURCE_LABELS = {"folio": "Folio", "ios": "iPhone", "web": "Web"}
+SOURCE_LABELS = {"folio": "Folio", "ios": "iPhone", "android": "Android", "web": "Web"}
 
 
 def _wall_seconds(r):
@@ -6740,7 +6784,12 @@ def search(q: str, user=Depends(current_user)):
 @app.post("/api/add")
 async def add(request: Request, user=Depends(current_user)):
     body = await request.json()
-    tmdb_id = int(body["id"])
+    tmdb_id = int_or_400(body.get("id"), "id")
+    if body.get("type") not in ("show", "movie"):
+        raise HTTPException(400, "type must be show or movie")
+    state = body.get("state") or "watchlist"
+    if body["type"] == "movie" and state not in ("watched", "watchlist"):
+        raise HTTPException(400, "state must be watched or watchlist")
     with db() as con:
         if body["type"] == "show":
             if not con.execute("SELECT 1 FROM shows WHERE id=?", (tmdb_id,)).fetchone():
@@ -6752,7 +6801,6 @@ async def add(request: Request, user=Depends(current_user)):
             if not con.execute("SELECT 1 FROM movies WHERE id=?", (tmdb_id,)).fetchone():
                 if not upsert_movie(con, tmdb_id):
                     raise HTTPException(404, "movie not found on TMDB")
-            state = body.get("state", "watchlist")
             now = datetime.now().isoformat()
             con.execute("""INSERT INTO movie_states(user_id,movie_id,state,watched_at,added_at)
                 VALUES(?,?,?,?,?) ON CONFLICT(user_id,movie_id) DO UPDATE SET state=excluded.state,
@@ -7196,16 +7244,12 @@ def recap_reading(con, uid, year):
             WHERE s.user_id=? AND s.state='finished' AND s.finished_at>=? AND s.finished_at<=?
             ORDER BY s.finished_at""", (uid, lo, hi))]
         months = [0] * 12
-        for s in con.execute("""SELECT started_at, ended_at, start_pos, end_pos FROM reading_sessions
+        for s in con.execute("""SELECT started_at, ended_at, start_pos, end_pos, active_seconds FROM reading_sessions
                 WHERE user_id=? AND kind=? AND ended_at IS NOT NULL
                 AND started_at>=? AND started_at<=?""", (uid, kind, lo, hi)):
             if (s["started_at"] or "")[5:7].isdigit():
                 months[int(s["started_at"][5:7]) - 1] += max(0, (s["end_pos"] or 0) - (s["start_pos"] or 0))
-            try:
-                minutes += max(0.0, (datetime.fromisoformat(s["ended_at"])
-                                     - datetime.fromisoformat(s["started_at"])).total_seconds() / 60)
-            except (ValueError, TypeError):
-                pass
+            minutes += _ses_seconds(s) / 60
         logged = {r["item_id"] for r in con.execute(
             "SELECT DISTINCT item_id FROM reading_sessions WHERE user_id=? AND kind=?", (uid, kind))}
         for r in fins:
@@ -7611,7 +7655,7 @@ def reading_history(con, user, cursor=""):
     if not kinds:
         return {"items": [], "cursor": None}
     q = f"""SELECT rs.id, rs.kind, rs.item_id, rs.started_at, rs.ended_at, rs.start_pos, rs.end_pos,
-              COALESCE(b.title, m.title) AS title, COALESCE(b.cover, m.cover) AS cover,
+              rs.active_seconds, COALESCE(b.title, m.title) AS title, COALESCE(b.cover, m.cover) AS cover,
               b.author, COALESCE({book_end_sql("b")}, m.chapters) AS total
             FROM reading_sessions rs
             LEFT JOIN books b ON rs.kind='book' AND b.id=rs.item_id
@@ -7633,11 +7677,7 @@ def reading_history(con, user, cursor=""):
     for r in rows:                 # newest first: the first row seen holds the day's end
         day = r["started_at"][:10]
         key = (day, r["kind"], r["item_id"])
-        try:
-            mins = max(0.0, (datetime.fromisoformat(r["ended_at"])
-                             - datetime.fromisoformat(r["started_at"])).total_seconds() / 60)
-        except (ValueError, TypeError):
-            mins = 0.0
+        mins = _ses_seconds(r) / 60
         if key not in groups:
             groups[key] = {"day": day, "kind": r["kind"], "id": r["item_id"], "title": r["title"],
                            "cover": r["cover"], "author": r["author"], "total": r["total"],
@@ -7852,9 +7892,9 @@ def _ol_match(title, author):
 
 
 def _import_goodreads(uid, raw):
-    """Goodreads library-export CSV → books + book_states. Matched against Open
-    Library by ISBN13 first, then title+author search. Shelf map: read → finished,
-    currently-reading → reading, to-read → want. GR stars (0-5) ×2 → /10."""
+    """Goodreads library-export CSV → books + book_states, matched on Hardcover by
+    title and author. Shelf map: read → finished, currently-reading → reading,
+    to-read → want. GR stars (0-5) ×2 → /10."""
     st = IMPORT_STATUS[uid] = {"state": "running", "done": 0, "total": 0, "errors": []}
     try:
         rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig", errors="replace"))))
@@ -7868,30 +7908,36 @@ def _import_goodreads(uid, raw):
             state = shelf_map.get((r.get("Exclusive Shelf") or "").strip())
             if not title or not state:
                 continue
-            doc = hc_best(_clean_title(title), author)   # Hardcover match
-            item = _hc_row(doc) if doc else None
-            if not item:
+            # as in _import_tvtime: one bad row mustn't end the import
+            try:
+                doc = hc_best(_clean_title(title), author)   # Hardcover match
+                item = _hc_row(doc) if doc else None
+                if not item:
+                    st["errors"].append(title)
+                    continue
+                if not item.get("pages") and (r.get("Number of Pages") or "").strip().isdigit():
+                    item["pages"] = int(r["Number of Pages"])
+                gr_rating = int(r["My Rating"]) * 2 if (r.get("My Rating") or "").strip().isdigit() \
+                    and int(r["My Rating"]) > 0 else None
+                date_read = (r.get("Date Read") or "").strip().replace("/", "-") or None  # plain date, no tz shift
+                with db() as con:
+                    bid = upsert_book(con, item)
+                    con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,rating,
+                        started_at,finished_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
+                        ON CONFLICT(user_id,book_id) DO UPDATE SET state=excluded.state,
+                          rating=COALESCE(excluded.rating, book_states.rating),
+                          finished_at=COALESCE(excluded.finished_at, book_states.finished_at),
+                          updated_at=excluded.updated_at""",
+                        (uid, bid, state, item.get("pages") if state == "finished" else 0,
+                         gr_rating, None, date_read if state == "finished" else None, now))
+            except Exception as e:  # noqa: BLE001
+                log.warning("goodreads import: %r failed: %s", title, e)
                 st["errors"].append(title)
-                continue
-            if not item.get("pages") and (r.get("Number of Pages") or "").strip().isdigit():
-                item["pages"] = int(r["Number of Pages"])
-            gr_rating = int(r["My Rating"]) * 2 if (r.get("My Rating") or "").strip().isdigit() \
-                and int(r["My Rating"]) > 0 else None
-            date_read = (r.get("Date Read") or "").strip().replace("/", "-") or None  # plain date, no tz shift
-            with db() as con:
-                bid = upsert_book(con, item)
-                con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,rating,
-                    started_at,finished_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
-                    ON CONFLICT(user_id,book_id) DO UPDATE SET state=excluded.state,
-                      rating=COALESCE(excluded.rating, book_states.rating),
-                      finished_at=COALESCE(excluded.finished_at, book_states.finished_at),
-                      updated_at=excluded.updated_at""",
-                    (uid, bid, state, item.get("pages") if state == "finished" else 0,
-                     gr_rating, None, date_read if state == "finished" else None, now))
         with db() as con:     # an import that crosses the goal marks it met, quietly
             record_goal_milestone(con, uid, seen=True)
         st["state"] = "done"
     except Exception as e:  # noqa: BLE001
+        log.exception("goodreads import failed")
         st["state"] = "failed"
         st["errors"].append(str(e))
 
@@ -8080,6 +8126,17 @@ def record_plex_watch(con, uid, mtype, tmdb_id, season, number, watched_at=None)
     return False
 
 
+def record_webhook_watch(con, uid, mtype, tmdb_id, season=None, number=None):
+    """One watch pushed by a webhook. A new one is announced and its milestones banked here:
+    the poll that later sees the same play finds it already recorded and says nothing."""
+    new = record_plex_watch(con, uid, mtype, tmdb_id, season, number)
+    if new:
+        notify_auto_tracked(con, [(uid, mtype, tmdb_id, season, number)])
+        if mtype == "episode":
+            record_milestones(con, uid, tmdb_id)
+    return new
+
+
 def plex_poll_once():
     with db() as con:
         token = plex_owner_token(con)
@@ -8190,15 +8247,15 @@ async def plex_native_webhook(request: Request):
                     tid = int(mm.group(1))
             if not tid and token:
                 tid = plex_tmdb_id(md.get("ratingKey"), token)
-            ok = record_plex_watch(con, u["id"], "movie", tid, None, None)
+            ok = record_webhook_watch(con, u["id"], "movie", tid)
             return {"ok": ok}
         if md.get("type") == "episode":
             tid = plex_tmdb_id(md.get("grandparentRatingKey"), token) if token else None
             if not tid:
                 r = tmdb("/search/tv", query=md.get("grandparentTitle", ""))
                 tid = r["results"][0]["id"] if r and r.get("results") else None
-            ok = record_plex_watch(con, u["id"], "episode", tid,
-                                   int(md.get("parentIndex") or 0), int(md.get("index") or 0))
+            ok = record_webhook_watch(con, u["id"], "episode", show_alias(con, tid),
+                                      int(md.get("parentIndex") or 0), int(md.get("index") or 0))
             return {"ok": ok}
     return {"ok": False, "reason": "unhandled type"}
 
@@ -8227,18 +8284,13 @@ async def tautulli(request: Request):
         if not u:
             return {"ok": False, "reason": f"no user mapped to plex account {account}"}
         uid = u["id"]
-        now = datetime.now().isoformat()
         if mtype == "movie":
             if not tmdb_id:
                 r = tmdb("/search/movie", query=body.get("title", ""), year=body.get("year"))
                 tmdb_id = r["results"][0]["id"] if r and r.get("results") else None
             if not tmdb_id:
                 return {"ok": False, "reason": "movie not matched"}
-            upsert_movie(con, tmdb_id)
-            con.execute("""INSERT INTO movie_states(user_id,movie_id,state,watched_at)
-                VALUES(?,?,?,?) ON CONFLICT(user_id,movie_id) DO UPDATE SET state='watched',
-                watched_at=COALESCE(movie_states.watched_at, excluded.watched_at)""",
-                (uid, tmdb_id, "watched", now))
+            record_webhook_watch(con, uid, "movie", tmdb_id)
             return {"ok": True, "marked": f"movie {tmdb_id}"}
         if mtype == "episode":
             season, number = int(body.get("season") or 0), int(body.get("episode") or 0)
@@ -8248,13 +8300,7 @@ async def tautulli(request: Request):
             if not tmdb_id or not number:
                 return {"ok": False, "reason": "episode not matched"}
             tmdb_id = show_alias(con, tmdb_id)
-            if not con.execute("SELECT 1 FROM shows WHERE id=?", (tmdb_id,)).fetchone():
-                upsert_show(con, tmdb_id)
-            con.execute("INSERT OR IGNORE INTO follows(user_id,show_id,added_at) VALUES(?,?,?)",
-                        (uid, tmdb_id, now))
-            con.execute("""INSERT OR IGNORE INTO watches(user_id,show_id,season,number,watched_at)
-                VALUES(?,?,?,?,?)""", (uid, tmdb_id, season, number, now))
-            record_milestones(con, uid, tmdb_id)
+            record_webhook_watch(con, uid, "episode", tmdb_id, season, number)
             return {"ok": True, "marked": f"s{season}e{number} of {tmdb_id}"}
     return {"ok": False, "reason": f"unhandled media_type {mtype}"}
 
@@ -8901,7 +8947,7 @@ def sm_find_releases(base, params, title, authors, refresh=False):
         try:
             combined = _sm_get_releases(base, params)
             break
-        except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as e:
+        except httpx.TransportError as e:
             if attempt == 2:
                 first_error = e
             else:
@@ -8913,12 +8959,15 @@ def sm_find_releases(base, params, title, authors, refresh=False):
         # Some indexers file ebooks under Other (8000), not Books (7000), and
         # Shelfmark's own auto-expand is skipped whenever any indexer times out.
         try:
-            combined = _sm_get_releases(base, {**params, "expand_search": "true"})
-        except (httpx.RemoteProtocolError, httpx.ReadTimeout):
-            time.sleep(10)        # dropped while still searching: the answer is cached
-            combined = _sm_get_releases(base, {**params, "expand_search": "true"})
+            try:
+                combined = _sm_get_releases(base, {**params, "expand_search": "true"})
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout):
+                time.sleep(10)        # dropped while still searching: the answer is cached
+                combined = _sm_get_releases(base, {**params, "expand_search": "true"})
         except httpx.HTTPStatusError:
             pass
+        except httpx.TransportError as e:    # the direct sources may still have it
+            first_error = e
     merge(combined)
     if sm_rank_releases(rels, title, authors):
         return rels
@@ -8927,8 +8976,8 @@ def sm_find_releases(base, params, title, authors, refresh=False):
             merge(_sm_get_releases(base, {**params, "source": src}, timeout=120))
         except Exception as e:  # noqa: BLE001
             log.info("book search: %s failed: %s", src, e)
-    if not rels and isinstance(first_error, httpx.ConnectError):
-        raise first_error
+    if not rels and isinstance(first_error, httpx.TransportError):
+        raise first_error        # never got an answer: that isn't "no copies found"
     return rels
 
 
@@ -8964,9 +9013,17 @@ def _sm_find(rid):
             cur = con.execute("SELECT * FROM book_requests WHERE id=?", (rid,)).fetchone()
             _sm_queue(con, cur, picks[0], base)
     except Exception as e:  # noqa: BLE001
-        log.warning("book request %s: finding failed: %s", rid, e)
+        if isinstance(e, httpx.HTTPError):
+            log.warning("book request %s: finding failed: %s", rid, e)
+            why = "Couldn't reach the book downloader. Try again in a bit."
+        elif isinstance(e, RuntimeError):      # _sm_queue: Shelfmark said no, and why
+            log.warning("book request %s: not queued: %s", rid, e)
+            why = f"The downloader didn't take it: {e}"
+        else:
+            log.exception("book request %s: finding failed", rid)
+            why = "Something went wrong looking for a copy. Try again in a bit."
         with db() as con:
-            _sm_set(con, rid, state="failed", message="Couldn't reach the book downloader. Try again in a bit.")
+            _sm_set(con, rid, state="failed", message=why)
     finally:
         with _sm_lock:
             _sm_finding.discard(rid)
@@ -10010,7 +10067,8 @@ async def game_restore(gid: int, request: Request, user=Depends(current_user)):
             raise HTTPException(404, "game not found")
         con.execute("""INSERT OR REPLACE INTO game_states(user_id,game_id,state,platform,minutes,rating,completed,
             started_at,finished_at,last_played_at,added_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (user["id"], gid, s["state"], s.get("platform"), int(s.get("minutes") or 0),
+            (user["id"], gid, s["state"], (s.get("platform") or "").strip()[:40] or None,
+             max(0, int_or_400(s.get("minutes") or 0, "minutes")),
              rating_or_none(s.get("rating")), 1 if s.get("completed") else 0,
              date_or_none(s.get("started_at")), date_or_none(s.get("finished_at")),
              date_or_none(s.get("last_played_at")), date_or_none(s.get("added_at")) or datetime.now().isoformat(),
@@ -10082,7 +10140,7 @@ async def game_edit_session(sid: int, request: Request, user=Depends(current_use
 def games_stats(user=Depends(current_user)):
     uid = user["id"]
     today = date.today()
-    start = today - timedelta(days=7 * 26 - 1 + today.weekday())       # 26 Monday-weeks
+    start = today - timedelta(days=7 * 25 + today.weekday())       # 26 Monday-weeks, this one last
     with db() as con:
         ses = con.execute("""SELECT s.game_id, s.started_at, s.minutes, s.source, g.title, g.cover
             FROM game_sessions s JOIN games g ON g.id=s.game_id
@@ -10929,22 +10987,23 @@ def _gm_clean_title(n):
 
 
 def _gm_match_name(con, source, ext, name, platform=None):
-    """IGDB id for a store title by name, remembered in game_external. Only a title match is
-    trusted; a miss is cached too, unless IGDB didn't answer."""
+    """(IGDB id or None, whether that's IGDB's answer) for a store title by name, remembered
+    in game_external. Only a title match is trusted; a miss is cached too, unless IGDB
+    didn't answer."""
     r = con.execute("SELECT game_id FROM game_external WHERE source=? AND ext=?", (source, str(ext))).fetchone()
     if r:
-        return r["game_id"]
+        return r["game_id"], True
     q = _gm_clean_title(name).replace('"', "")
     if not q:
-        return None
+        return None, True
     skip = ",".join(map(str, GM_SKIP_TYPES))
     pid = IGDB_PLATFORMS.get(platform or "")
-    gid, answered = None, False
+    gid, answered = None, True
     for where in ([f" & platforms = ({pid})"] if pid else []) + [""]:
         d = igdb("games", f'search "{q}"; fields {GM_FIELDS}; where version_parent = null & game_type != ({skip}){where}; limit 20;')
         if d is None:
+            answered = False
             continue
-        answered = True
         rows = sorted((igdb_row(g) for g in d), key=lambda x: -_gm_rank(q, x))
         if not where and platform in PLATFORM_YEAR:
             # without the platform filter, a game older than the console can't be the one played on it
@@ -10962,29 +11021,34 @@ def _gm_match_name(con, source, ext, name, platform=None):
             break
     if answered or gid:
         con.execute("INSERT OR REPLACE INTO game_external(source,ext,game_id) VALUES(?,?,?)", (source, str(ext), gid))
-    return gid
+    return gid, bool(answered or gid)
 
 
 def _playtime_sync(uid, source, rows, importing):
     """Fold one poll of lifetime totals into the shelf. rows: dicts with ext, name, total
     (minutes), last and first (local ISO or None) and platform. On the first sync
-    (`importing`), a title never seen before brings its lifetime total, added to the game's
-    shelf entry so the same game on two platforms sums. After that, growth becomes a session.
-    Returns (sessions added, titles imported)."""
+    (`importing`), a title not matched to a game before brings its lifetime total, added to
+    the game's shelf entry so the same game on two platforms sums. After that, growth becomes
+    a session. Returns (sessions added, titles imported, whether IGDB answered for them all)."""
     now = datetime.now()
     with db() as con:
         snap = {r["ext"]: r for r in con.execute("SELECT * FROM game_playtime WHERE user_id=? AND source=?", (uid, source))}
     added = imported = 0
+    catalogue_ok = True
     for g in rows:
         ext, total = str(g["ext"]), int(g.get("total") or 0)
         prev = snap.get(ext)
         delta = total - (prev["minutes"] or 0) if prev else 0
-        track = ((prev is not None and delta > 0) or (importing and prev is None and total > 0)) \
-            and not GM_NOT_A_GAME.search(g.get("name") or "")
         gid = prev["game_id"] if prev and prev["game_id"] else None
+        lifetime = importing and not gid and total > 0
+        track = (lifetime or (prev is not None and delta > 0)) and not GM_NOT_A_GAME.search(g.get("name") or "")
         with db() as con:
             if track and not gid:
-                gid = _gm_match_name(con, source, ext, g.get("name"), g.get("platform"))
+                gid, answered = _gm_match_name(con, source, ext, g.get("name"), g.get("platform"))
+                if not answered:
+                    # saving this total would make its minutes look counted: leave it for the next poll
+                    catalogue_ok = False
+                    continue
             con.execute("""INSERT INTO game_playtime(user_id,source,ext,name,platform,minutes,last_played,game_id,polled_at)
                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,source,ext) DO UPDATE SET name=excluded.name,
                 platform=excluded.platform, minutes=excluded.minutes, last_played=excluded.last_played,
@@ -10994,7 +11058,7 @@ def _playtime_sync(uid, source, rows, importing):
                 continue
             last = g.get("last") or now.isoformat(timespec="seconds")
             recent = last >= (now - timedelta(days=PLAYTIME_RECENT_DAYS)).isoformat()
-            if prev is None:
+            if lifetime:
                 # lifetime arrives as the total: no session, since there's no telling when
                 st = con.execute("SELECT 1 FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
                 if st:
@@ -11031,7 +11095,7 @@ def _playtime_sync(uid, source, rows, importing):
                 WHERE user_id=? AND game_id=? AND state IN ('want','paused','dropped','played')""",
                 ((ended - timedelta(minutes=delta)).isoformat(timespec="seconds"), uid, gid))
             added += 1
-    return added, imported
+    return added, imported, catalogue_ok
 
 
 def _utc_local(s):
@@ -11222,9 +11286,11 @@ def playtime_sync_account(uid, source):
                 rows = psn_titles(_psn_access(uid, tok))
             else:
                 rows = nintendo_titles(_ns_access(tok))
-            added, imported = _playtime_sync(uid, source, rows, importing=not hist.get("done"))
+            added, imported, catalogue_ok = _playtime_sync(uid, source, rows, importing=not hist.get("done"))
             if not hist.get("done"):
-                _save_history(uid, source, {"done": True, "games": imported, "finished_at": datetime.now().isoformat()})
+                # as with Steam: titles IGDB couldn't be asked about are imported on the next poll
+                _save_history(uid, source, {"done": catalogue_ok, "games": (hist.get("games") or 0) + imported,
+                                            "finished_at": datetime.now().isoformat() if catalogue_ok else None})
         except (LinkError, httpx.HTTPError, ValueError, KeyError) as e:
             err = str(e)
             log.warning("%s sync for user %s: %s", source, uid, err)
