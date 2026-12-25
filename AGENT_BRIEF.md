@@ -135,7 +135,7 @@ Then your **final message back to the orchestrator** (this is the review handoff
 tight but complete) must include:
 - **Branch name** and one-line summary.
 - **What changed**: files touched + notable new functions / endpoints / tables / columns.
-- **Integration contract** you exposed or rely on (e.g. `window.renderProfileLists`).
+- **Integration contract** you exposed or rely on (e.g. `renderProfileLists`).
 - **Screenshots** (paths) if you produced any, or one line on why not.
 - **Deploy/verify notes**: anything the maintainer must know (new deps? BUILD bumped? a
   migration that runs on first boot? a manual step?).
