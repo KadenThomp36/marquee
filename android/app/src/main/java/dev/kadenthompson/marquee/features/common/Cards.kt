@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,13 +54,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -185,7 +181,7 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (S
 
     Box(modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
         .clickable { nav.push(ShowRoute(show.id)) }
-        .semantics(mergeDescendants = false) { contentDescription = "${show.displayTitle}. $episodeLine. ${show.watched} of ${show.aired} watched" }) {
+        .semantics { contentDescription = "${show.displayTitle}. $episodeLine. ${show.watched} of ${show.aired} watched" }) {
         Poster(show.poster, Modifier.fillMaxSize(), radius = 16.dp)
         Box(Modifier.fillMaxSize().background(artScrim))
         Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -215,11 +211,18 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (S
     }
 }
 
+/** The day, on a scrim across the foot of a small poster. */
+@Composable
+private fun BoxScope.PosterDate(stamp: String) {
+    Box(Modifier.matchParentSize().clip(RoundedCornerShape(11.dp)).background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xE60F0D0A))), contentAlignment = Alignment.BottomCenter) {
+        Text(MQTime.short(stamp), style = T.body(10.5f, 700), color = MqColors.brassOnArt, modifier = Modifier.padding(bottom = 4.dp))
+    }
+}
+
 /** A recent watch — history receding to the left of the queue. */
 @Composable
 fun WatchedMiniCard(entry: WatchEntry, showsWho: Boolean = false, isPast: Boolean = false) {
     val nav = LocalNav.current
-    val desat = remember { ColorMatrix().apply { setToSaturation(0.55f) } }
     Column(
         Modifier.width(MQ.watchedWidth).clip(RoundedCornerShape(8.dp)).clickable {
             if (isPast && entry.season != null && entry.number != null) nav.push(EpisodeRoute(entry.showId, entry.season, entry.number))
@@ -229,9 +232,7 @@ fun WatchedMiniCard(entry: WatchEntry, showsWho: Boolean = false, isPast: Boolea
     ) {
         Box(Modifier.alpha(if (isPast) 0.78f else 1f)) {
             Poster(entry.poster, Modifier.fillMaxWidth())
-            if (isPast) Box(Modifier.matchParentSize().clip(RoundedCornerShape(11.dp)).background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xE60F0D0A))), contentAlignment = Alignment.BottomCenter) {
-                Text(MQTime.short(entry.watchedAt), style = T.body(10.5f, 700), color = MqColors.brassOnArt, modifier = Modifier.padding(bottom = 4.dp))
-            }
+            if (isPast) PosterDate(entry.watchedAt)
             if (entry.count > 1) Text("${entry.count}", style = T.body(10.5f, 700), color = C.brassOnFill,
                 modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).clip(CircleShape).background(C.brassFill).padding(horizontal = 5.dp, vertical = 2.dp))
             if (showsWho && entry.by != null) Avatar(entry.by, 20.dp, Modifier.align(Alignment.BottomStart).padding(5.dp).border(2.dp, C.ground, CircleShape))
@@ -263,9 +264,7 @@ fun CalendarCard(ep: UpcomingEpisode) {
     Column(Modifier.width(MQ.watchedWidth).clip(RoundedCornerShape(8.dp)).clickable { nav.push(EpisodeRoute(ep.showId, ep.season, ep.number)) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             Poster(ep.poster, Modifier.fillMaxWidth())
-            Box(Modifier.matchParentSize().clip(RoundedCornerShape(11.dp)).background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xE60F0D0A))), contentAlignment = Alignment.BottomCenter) {
-                Text(MQTime.short(ep.airDate), style = T.body(10.5f, 700), color = MqColors.brassOnArt, modifier = Modifier.padding(bottom = 4.dp))
-            }
+            PosterDate(ep.airDate)
         }
         Text(ep.showTitle ?: "", style = T.tile, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(ep.code, style = T.caption, color = C.brassBright, maxLines = 1)
@@ -436,7 +435,7 @@ object HouseholdSummary {
 
     private fun names(all: List<String>, possessive: Boolean = false): String {
         val s = when (all.size) { 0 -> "Someone"; 1 -> all[0]; 2 -> "${all[0]} and ${all[1]}"; else -> "${all[0]} and ${all.size - 1} others" }
-        return if (possessive) (if (all.size == 1) "${s}'s" else "$s's") else s
+        return if (possessive) "$s's" else s
     }
 
     private fun star(r: Int?) = r?.let { " · ★$it" } ?: ""

@@ -35,8 +35,6 @@ data class MqColors(
     val brassDim: Color,
     val brassSoft: Color,
     val velvet: Color,
-    val scrim: Color,
-    val overseerr: Color,
     val plex: Color,
     val chartAmber: Color,
     val chartBlue: Color,
@@ -74,7 +72,7 @@ val DarkMq = MqColors(
     ink = Color(0xFFF2ECDF), inkSoft = Color(0xFFB3A88F), inkMuted = Color(0xFF7C7360),
     brass = Color(0xFFF0B544), brassBright = Color(0xFFFFD98A), brassFill = Color(0xFFF0B544),
     brassOnFill = Color(0xFF221703), brassDim = Color(0xFF8F6D28), brassSoft = Color(0x24F0B544),
-    velvet = Color(0xFFB0404F), scrim = Color(0xB80F0D0A), overseerr = Color(0xFF8B7CD8), plex = Color(0xFFE5A00D),
+    velvet = Color(0xFFB0404F), plex = Color(0xFFE5A00D),
     chartAmber = Color(0xFFF0B544), chartBlue = Color(0xFF3987E5), chartAqua = Color(0xFF17A377),
     chartViolet = Color(0xFF8F7FE8), chartOrange = Color(0xFFDB6330), chartRed = Color(0xFFE05C5C),
     chartPink = Color(0xFFD75C95), chartGreen = Color(0xFF22A85A), chartYellow = Color(0xFFC08118),
@@ -87,7 +85,7 @@ val LightMq = MqColors(
     ink = Color(0xFF1E1810), inkSoft = Color(0xFF5A4F3B), inkMuted = Color(0xFF877C66),
     brass = Color(0xFF9A6B10), brassBright = Color(0xFF7A5300), brassFill = Color(0xFFF0B544),
     brassOnFill = Color(0xFF241703), brassDim = Color(0xFFC9A05A), brassSoft = Color(0x219A6B10),
-    velvet = Color(0xFFA5303F), scrim = Color(0xB80F0D0A), overseerr = Color(0xFF6A5AC4), plex = Color(0xFFB87F0B),
+    velvet = Color(0xFFA5303F), plex = Color(0xFFB87F0B),
     chartAmber = Color(0xFFB07B10), chartBlue = Color(0xFF2668B5), chartAqua = Color(0xFF0E7B58),
     chartViolet = Color(0xFF6355C4), chartOrange = Color(0xFFA8481F), chartRed = Color(0xFFB33F3F),
     chartPink = Color(0xFFA93F6E), chartGreen = Color(0xFF187F42), chartYellow = Color(0xFF8E5F0F),
@@ -105,20 +103,12 @@ val C: MqColors
 fun MarqueeTheme(appearance: String = "system", content: @Composable () -> Unit) {
     val dark = when (appearance) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
     val c = if (dark) DarkMq else LightMq
-    val scheme = if (dark) darkColorScheme(
+    val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.brassFill, onPrimary = c.brassOnFill, primaryContainer = c.brassSoft, onPrimaryContainer = c.brass,
-        secondary = c.brass, onSecondary = c.brassOnFill, secondaryContainer = c.brassSoft, onSecondaryContainer = c.brass,
+        secondary = c.brass, onSecondary = if (dark) c.brassOnFill else Color.White,
+        secondaryContainer = c.brassSoft, onSecondaryContainer = c.brass,
         tertiary = c.velvet, background = c.ground, onBackground = c.ink, surface = c.ground, onSurface = c.ink,
-        surfaceVariant = c.panelRaised, onSurfaceVariant = c.inkSoft, surfaceContainerLowest = c.ground,
-        surfaceContainerLow = c.panel, surfaceContainer = c.panel, surfaceContainerHigh = c.panelRaised,
-        surfaceContainerHighest = c.panelRaised, outline = c.hairlineBold, outlineVariant = c.hairline,
-        error = c.velvet, onError = Color.White, inverseSurface = c.ink, inverseOnSurface = c.ground,
-        inversePrimary = c.brassDim, scrim = Color.Black, surfaceTint = Color.Transparent,
-    ) else lightColorScheme(
-        primary = c.brassFill, onPrimary = c.brassOnFill, primaryContainer = c.brassSoft, onPrimaryContainer = c.brass,
-        secondary = c.brass, onSecondary = Color.White, secondaryContainer = c.brassSoft, onSecondaryContainer = c.brass,
-        tertiary = c.velvet, background = c.ground, onBackground = c.ink, surface = c.ground, onSurface = c.ink,
-        surfaceVariant = c.panelRaised, onSurfaceVariant = c.inkSoft, surfaceContainerLowest = c.panel,
+        surfaceVariant = c.panelRaised, onSurfaceVariant = c.inkSoft, surfaceContainerLowest = if (dark) c.ground else c.panel,
         surfaceContainerLow = c.panel, surfaceContainer = c.panel, surfaceContainerHigh = c.panelRaised,
         surfaceContainerHighest = c.panelRaised, outline = c.hairlineBold, outlineVariant = c.hairline,
         error = c.velvet, onError = Color.White, inverseSurface = c.ink, inverseOnSurface = c.ground,
@@ -131,8 +121,6 @@ fun MarqueeTheme(appearance: String = "system", content: @Composable () -> Unit)
 
 /** Shape and rhythm constants, so a poster is the same poster everywhere. */
 object MQ {
-    val radius = 16f
-    val radiusSmall = 11f
     const val posterAspect = 2f / 3f
     const val stillAspect = 16f / 9f
     val gutter = 18.dp

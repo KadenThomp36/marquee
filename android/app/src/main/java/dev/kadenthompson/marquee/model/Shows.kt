@@ -38,7 +38,6 @@ data class ShowCard(
     val displayTitle get() = title ?: "Untitled"
     val isEnded get() = ShowStatus.isEnded(status)
     val progress: Float get() = if (aired > 0) watched.toFloat() / aired else 0f
-    val percent get() = Math.round(progress * 100)
     val hoursRemaining: Double?
         get() = if (remaining > 0 && (avgRuntime ?: 0) > 0) remaining * (avgRuntime ?: 0) / 60.0 else null
 
@@ -269,6 +268,4 @@ data class RatedEpisode(
 }
 
 @Serializable
-data class SeasonAverage(val season: Int = 0, val avg: Double = 0.0, val count: Int = 0, val src: String? = null) {
-    val isImdb get() = src == "imdb"
-}
+data class SeasonAverage(val season: Int = 0, val avg: Double = 0.0, val count: Int = 0, val src: String? = null)

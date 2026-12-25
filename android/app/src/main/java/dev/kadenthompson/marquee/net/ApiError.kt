@@ -19,4 +19,4 @@ sealed class ApiError(message: String) : Exception(message) {
 }
 
 val Throwable.friendly: String
-    get() = (this as? ApiError)?.message ?: message ?: "Something went wrong."
+    get() = message ?: "Something went wrong."

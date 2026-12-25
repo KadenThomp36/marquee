@@ -95,10 +95,11 @@ import dev.kadenthompson.marquee.model.SeasonRequestState
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
+import dev.kadenthompson.marquee.session.Session
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 
@@ -140,10 +141,33 @@ val RequestState.icon: ImageVector get() = when (this) {
     RequestState.AVAILABLE -> Icons.Filled.CheckCircle
     RequestState.UNKNOWN -> Icons.Filled.HelpOutline
 }
-val RequestState.pillLabel get() = when (this) {
-    RequestState.NONE -> "Not on Plex"; RequestState.PENDING -> "Requested"; RequestState.PROCESSING -> "Searching"
-    RequestState.DOWNLOADING -> "Downloading"; RequestState.PARTIAL -> "Partly on Plex"; RequestState.AVAILABLE -> "On Plex"
-    RequestState.UNKNOWN -> "Status unknown"
+private val RequestStatus.shownState get() = if (download != null) RequestState.DOWNLOADING else state
+
+/** Where a title's request stands, as the title page and its request sheet share it. */
+class RequestTracker(private val session: Session, private val scope: CoroutineScope, private val itemType: String, private val itemId: Int) {
+    var status by mutableStateOf<RequestStatus?>(null); private set
+
+    suspend fun refresh() {
+        if (session.requestConfig?.enabled != true) return
+        status = runCatching { session.client?.get<RequestStatus>("request/status/$itemType/$itemId") }.getOrNull() ?: status
+    }
+
+    /** Overseerr takes a beat to reflect a new request, so ask twice. The second ask outlives the sheet. */
+    suspend fun refreshAfterChange() {
+        scope.launch { delay(4000); refresh() }
+        refresh()
+    }
+}
+
+@Composable
+fun rememberRequestTracker(itemType: String, itemId: Int): RequestTracker {
+    val session = LocalSession.current
+    val scope = rememberCoroutineScope()
+    val tracker = remember(itemType, itemId) { RequestTracker(session, scope, itemType, itemId) }
+    LaunchedEffect(tracker) { session.loadRequestConfig(); tracker.refresh() }
+    // Keyed on isBusy so a request made from the sheet starts the polling too.
+    LaunchedEffect(tracker, tracker.status?.isBusy) { while (tracker.status?.isBusy == true) { delay(8000); tracker.refresh() } }
+    return tracker
 }
 
 @Composable
@@ -156,6 +180,12 @@ fun RequestStatusPill(label: String, icon: ImageVector, tone: RequestTone, compa
         Icon(icon, null, tint = tone.color(), modifier = Modifier.size(if (compact) 11.dp else 13.dp))
         Text(label, style = T.body(if (compact) 10.5f else 12f, 700), color = tone.color(), maxLines = 1)
     }
+}
+
+@Composable
+fun SeasonRequestPill(s: SeasonRequestState) {
+    val label = if (s.state == RequestState.DOWNLOADING && s.progress != null) "${s.progress}%" else s.state.pillLabel
+    RequestStatusPill(label, s.state.icon, s.state.tone, compact = true)
 }
 
 /** "1 h 22 min left", not `01:22:05`; also `1.02:00:00` day-prefixed clocks. */
@@ -230,13 +260,12 @@ fun RequestButton(status: RequestStatus, onClick: () -> Unit) {
             RequestStatusPill(status.state.pillLabel, status.state.icon, RequestTone.READY, modifier = Modifier.clip(CircleShape).clickable(onClick = onClick))
         status.state == RequestState.NONE -> ChipButton("Request", Icons.Filled.Download, on = true, onClick = onClick)
         else -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            val shown = if (status.download != null) RequestState.DOWNLOADING else status.state
             val label = when {
                 status.download != null -> "Downloading"
                 (status.state == RequestState.AVAILABLE || status.state == RequestState.PARTIAL) && canMore -> "Request more"
                 else -> status.state.pillLabel
             }
-            RequestStatusPill(label, shown.icon, shown.tone, modifier = Modifier.clip(CircleShape).clickable(onClick = onClick))
+            RequestStatusPill(label, status.shownState.icon, status.shownState.tone, modifier = Modifier.clip(CircleShape).clickable(onClick = onClick))
             status.download?.let { RequestProgressTrack(it.fraction, it.progress, it.eta, height = 5.dp, modifier = Modifier.widthIn(max = 210.dp)) }
         }
     }
@@ -287,7 +316,6 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                 SheetTitle(if (status.state == RequestState.NONE) "Request seasons" else "Request details") { scope.launch { sheet.hide(); onDismiss() } }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // overview
                     val available = seasons.count { it.state == RequestState.AVAILABLE }
                     val downloading = seasons.count { it.state == RequestState.DOWNLOADING }
                     val asked = seasons.count { it.state.isRequested && it.state != RequestState.DOWNLOADING }
@@ -301,7 +329,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                     Column(Modifier.fillMaxWidth().mqPanel(16.dp).padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(headline, style = T.headline, color = C.ink, modifier = Modifier.weight(1f))
-                            val shown = if (status.download != null) RequestState.DOWNLOADING else status.state
+                            val shown = status.shownState
                             RequestStatusPill(shown.pillLabel, shown.icon, shown.tone, compact = true)
                         }
                         if (seasons.size > 1) SeasonStrip(seasons)
@@ -338,10 +366,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                                     Text(listOfNotNull("${s.episodes} episode${if (s.episodes == 1) "" else "s"}",
                                         if (s.state == RequestState.DOWNLOADING) RequestEta.readable(s.eta) else null).joinToString(" · "), style = T.caption, color = C.inkMuted)
                                 }
-                                if (!s.isSelectable) {
-                                    if (s.state == RequestState.DOWNLOADING && s.progress != null) RequestStatusPill("${s.progress}%", s.state.icon, s.state.tone, true)
-                                    else RequestStatusPill(s.state.pillLabel, s.state.icon, s.state.tone, true)
-                                }
+                                if (!s.isSelectable) SeasonRequestPill(s)
                             }
                             if (i < seasons.lastIndex) HorizontalDivider(Modifier.padding(start = 50.dp), color = C.hairline)
                         }
@@ -370,7 +395,7 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
     var sent by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val shown = if (status.download != null) RequestState.DOWNLOADING else status.state
+    val shown = status.shownState
     fun request() = scope.launch {
         val c = session.client ?: return@launch
         busy = true; failure = null
@@ -432,7 +457,6 @@ object RequestWhen {
     fun relative(raw: String?): String {
         if (raw.isNullOrEmpty()) return ""
         val iso = runCatching { OffsetDateTime.parse(raw).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime() }.getOrNull()
-            ?: runCatching { Instant.parse(raw).atZone(ZoneId.systemDefault()).toLocalDateTime() }.getOrNull()
         return MQTime.relative(iso?.let { MQTime.stamp(it) } ?: raw)
     }
 }
@@ -451,7 +475,7 @@ object RequestDetailText {
             f.hdr?.takeIf { it.isNotEmpty() }, f.video?.takeIf { it.isNotEmpty() }, f.audio?.takeIf { it.isNotEmpty() }, f.size?.takeIf { it.isNotEmpty() })
         return if (parts.isEmpty()) (if (isShow) "On Plex" else "On Plex, details unknown") else parts.joinToString(" · ")
     }
-    fun detail(f: PlexFile, isShow: Boolean): String = if (isShow) listOfNotNull(f.episodes?.let { "$it episode${if (it == 1) "" else "s"}" }).joinToString(" · ")
+    fun detail(f: PlexFile, isShow: Boolean): String = if (isShow) f.episodes?.let { "$it episode${if (it == 1) "" else "s"}" } ?: ""
     else listOfNotNull(f.container?.takeIf { it.isNotEmpty() }, f.bitrate?.takeIf { it.isNotEmpty() }, f.copies?.takeIf { it > 1 }?.let { "$it copies" }).joinToString(" · ")
 }
 

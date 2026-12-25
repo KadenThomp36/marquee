@@ -20,10 +20,7 @@ private fun toJson(v: Any?): JsonElement? = when (v) {
     is String -> JsonPrimitive(v)
     is Number -> JsonPrimitive(v)
     is Boolean -> JsonPrimitive(v)
-    is Collection<*> -> JsonArray(v.mapNotNull { toJson(it) ?: JsonNull })
+    is Collection<*> -> JsonArray(v.map { toJson(it) ?: JsonNull })
     is Map<*, *> -> JsonObject(v.entries.mapNotNull { (k, x) -> toJson(x)?.let { k.toString() to it } }.toMap())
     else -> JsonPrimitive(v.toString())
 }
-
-/** Send an explicit JSON null (e.g. clearing a rating). */
-val JsonNullValue: JsonElement = JsonNull

@@ -1,6 +1,5 @@
 package dev.kadenthompson.marquee.features.reading
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,11 +26,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadForOffline
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.List
@@ -68,7 +64,6 @@ import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.ChipRow
 import dev.kadenthompson.marquee.design.EmptyState
-import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.Poster
@@ -281,7 +276,7 @@ fun BookRequestDetailSheet(
                     }
                 }
                 failure?.let { ErrorLine(it) }
-                val showChoose = canManage && phase != null && (phase == BookRequestPhase.PICK || ((phase == BookRequestPhase.DOWNLOADING || phase == BookRequestPhase.FAILED) && choices.isNotEmpty()))
+                val showChoose = canManage && (phase == BookRequestPhase.PICK || ((phase == BookRequestPhase.DOWNLOADING || phase == BookRequestPhase.FAILED) && choices.isNotEmpty()))
                 val showRetry = canManage && phase == BookRequestPhase.FAILED && inCalibre == null
                 val showCancel = canManage && phase?.isActive == true
                 val showAnother = isInCalibre && phase?.isActive != true
@@ -307,11 +302,7 @@ fun BookRequestDetailSheet(
             }
         }) { Text("Delete request", color = C.velvet) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Keep it", color = C.brass) } })
-    if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, containerColor = C.panelRaised,
-        title = { Text("Cancel the request for ${shown?.displayTitle ?: title}?", style = T.headline, color = C.ink) },
-        text = { Text(if (phase == BookRequestPhase.DOWNLOADING) "The download stops and nothing goes into Calibre." else "Nothing goes into Calibre.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmCancel = false; act("cancel") }) { Text("Cancel request", color = C.velvet) } },
-        dismissButton = { TextButton({ confirmCancel = false }) { Text("Keep it", color = C.brass) } })
+    if (confirmCancel) CancelRequestDialog(shown?.displayTitle ?: title, phase, onDismiss = { confirmCancel = false }) { act("cancel") }
     if (confirmAnother) AlertDialog(onDismissRequest = { confirmAnother = false }, containerColor = C.panelRaised,
         title = { Text("Request another copy?", style = T.headline, color = C.ink) },
         text = { Text("Marquee finds a fresh ebook copy and adds it to Calibre. The copy that’s there now stays.", style = T.body, color = C.inkSoft) },
@@ -420,11 +411,16 @@ fun BookRequestCard(r: BookRequest, onUpdate: (BookRequest) -> Unit, onDeleted: 
     }
     if (choosing) CopyPickerSheet(r, onDismiss = { choosing = false }, onPicked = onUpdate)
     if (details) BookRequestDetailSheet(r.displayTitle, r.cover, r, null, onDismiss = { details = false }, onUpdate = onUpdate, onDeleted = onDeleted)
-    if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, containerColor = C.panelRaised,
-        title = { Text("Cancel the request for ${r.displayTitle}?", style = T.headline, color = C.ink) },
+    if (confirmCancel) CancelRequestDialog(r.displayTitle, phase, onDismiss = { confirmCancel = false }) { act("cancel") }
+}
+
+@Composable
+private fun CancelRequestDialog(title: String, phase: BookRequestPhase?, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, containerColor = C.panelRaised,
+        title = { Text("Cancel the request for $title?", style = T.headline, color = C.ink) },
         text = { Text(if (phase == BookRequestPhase.DOWNLOADING) "The download stops and nothing goes into Calibre." else "Nothing goes into Calibre.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmCancel = false; act("cancel") }) { Text("Cancel request", color = C.velvet) } },
-        dismissButton = { TextButton({ confirmCancel = false }) { Text("Keep it", color = C.brass) } })
+        confirmButton = { TextButton({ onDismiss(); onConfirm() }) { Text("Cancel request", color = C.velvet) } },
+        dismissButton = { TextButton(onDismiss) { Text("Keep it", color = C.brass) } })
 }
 
 /** You › Book requests: search the downloader, request a result, and every request in the house. */

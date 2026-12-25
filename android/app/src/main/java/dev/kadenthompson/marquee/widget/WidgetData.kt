@@ -8,13 +8,13 @@ import dev.kadenthompson.marquee.model.ReadingKind
 import dev.kadenthompson.marquee.net.Http
 import dev.kadenthompson.marquee.net.MarqueeClient
 import dev.kadenthompson.marquee.net.MarqueeJson
+import dev.kadenthompson.marquee.net.sha1Hex
 import dev.kadenthompson.marquee.shortcuts.Shortcuts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.Request
 import java.io.File
-import java.security.MessageDigest
 
 @Serializable
 data class WidgetShow(
@@ -95,8 +95,7 @@ object WidgetData {
 
     private fun art(c: Context, url: String?): String? {
         url ?: return null
-        val name = MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) } + ".png"
-        val f = File(artDir(c), name)
+        val f = File(artDir(c), "${sha1Hex(url)}.png")
         if (f.exists()) return f.path
         return runCatching {
             val bytes = Http.client.newCall(Request.Builder().url(url).build()).execute().use { it.body.bytes() }

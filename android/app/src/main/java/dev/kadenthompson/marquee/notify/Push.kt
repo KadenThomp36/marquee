@@ -2,7 +2,6 @@ package dev.kadenthompson.marquee.notify
 
 import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
 import dev.kadenthompson.marquee.net.MarqueeJson
 import dev.kadenthompson.marquee.net.body
 import kotlinx.serialization.Serializable
@@ -51,7 +50,7 @@ object PushSetup {
     fun distributorLabel(context: Context): String? {
         val pkg = runCatching { UnifiedPush.getAckDistributor(context) }.getOrNull() ?: return null
         return runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }
-            .getOrElse { if (it is PackageManager.NameNotFoundException) pkg else pkg }
+            .getOrDefault(pkg)
     }
 
     /**
@@ -59,7 +58,7 @@ object PushSetup {
      * if there are several); with none installed it falls back to checking the inbox
      * every half hour. Calls back with the mode it ended up in.
      */
-    suspend fun enable(activity: Activity, preferPush: Boolean = true, done: (String) -> Unit) {
+    suspend fun enable(activity: Activity, done: (String) -> Unit) {
         val client = Background.client(activity) ?: return
         // Baseline the inbox so the first poll doesn't replay old items.
         runCatching { client.get<dev.kadenthompson.marquee.model.NotificationsResponse>("notifications") }.getOrNull()
@@ -67,7 +66,7 @@ object PushSetup {
         NotifyPrefs.setMode(activity, NotifyPrefs.POLL)
         RefreshWorker.schedule(activity)
         val key = runCatching { client.get<PushKey>("push/pubkey") }.getOrNull()
-        if (!preferPush || key?.enabled != true || key.key.isNullOrEmpty() || distributors(activity).isEmpty()) { done(NotifyPrefs.POLL); return }
+        if (key?.enabled != true || key.key.isNullOrEmpty() || distributors(activity).isEmpty()) { done(NotifyPrefs.POLL); return }
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
             val registered = ok && runCatching { UnifiedPush.register(activity, vapid = key.key) }.isSuccess
             done(if (registered) NotifyPrefs.PUSH else NotifyPrefs.POLL)

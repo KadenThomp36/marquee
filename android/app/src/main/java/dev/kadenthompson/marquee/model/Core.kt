@@ -26,7 +26,7 @@ data class Person(
 ) {
     val name: String
         get() = displayName?.takeIf { it.isNotBlank() } ?: username?.takeIf { it.isNotBlank() } ?: "Someone"
-    val shortName: String get() = name.split(" ").firstOrNull() ?: name
+    val shortName: String get() = name.substringBefore(' ')
     /** Deterministic hue for the fallback monogram, matching the web client's rule. */
     val monogramHue: Float get() = (name.sumOf { it.code } % 360).toFloat()
     val monogram: String get() = name.trim().firstOrNull()?.uppercase() ?: "?"
@@ -75,5 +75,3 @@ data class DeviceSessions(val sessions: List<DeviceSession> = emptyList(), val t
 }
 
 @Serializable data class MembersResponse(val members: List<Person> = emptyList())
-
-@Serializable data class OkResponse(val ok: Boolean? = null, val detail: String? = null)

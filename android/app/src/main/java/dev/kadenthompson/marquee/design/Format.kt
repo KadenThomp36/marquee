@@ -3,6 +3,7 @@ package dev.kadenthompson.marquee.design
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Month
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
@@ -76,7 +77,7 @@ object MQTime {
             mins < 60 * 24 -> "${mins / 60} hr ago"
             mins < 60 * 48 -> "yesterday"
             mins < 60 * 24 * 7 -> "${mins / 1440} days ago"
-            mins < 60 * 24 * 30 -> "${mins / 10080} wk ago".let { if (mins / 10080 == 1L) "1 week ago" else "${mins / 10080} weeks ago" }
+            mins < 60 * 24 * 30 -> (mins / 10080).let { if (it == 1L) "1 week ago" else "$it weeks ago" }
             mins < 60 * 24 * 365 -> (mins / 43200).let { if (it == 1L) "1 month ago" else "$it months ago" }
             else -> (mins / 525600).let { if (it == 1L) "1 year ago" else "$it years ago" }
         }
@@ -99,13 +100,10 @@ object MQTime {
     fun clock(minutes: Int): String =
         if (minutes >= 60) "${minutes / 60}h${if (minutes % 60 > 0) " ${minutes % 60}m" else ""}" else "${minutes}m"
 
-    fun monthName(i: Int): String = listOf("January", "February", "March", "April", "May", "June", "July",
-        "August", "September", "October", "November", "December")[((i % 12) + 12) % 12]
-
     fun monthKeyLabel(key: String): String {
         val p = key.split("-")
         val m = p.getOrNull(1)?.toIntOrNull() ?: return key
-        return if (m in 1..12) "${monthName(m - 1)} ${p[0]}" else key
+        return if (m in 1..12) "${Month.of(m).getDisplayName(TextStyle.FULL, Locale.getDefault())} ${p[0]}" else key
     }
 }
 
@@ -134,25 +132,4 @@ object LibraryFormat {
     }
 
     fun one(d: Double) = String.format(Locale.getDefault(), "%.1f", d)
-
-    /** "1 h 22 min left" from an ETA like "01:22:05" or an ISO timestamp. */
-    fun eta(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val parts = raw.split(":")
-        if (parts.size == 3 && parts.all { p -> p.trim().toIntOrNull() != null }) {
-            val h = parts[0].trim().toInt(); val m = parts[1].trim().toInt()
-            return when {
-                h > 0 -> "$h h${if (m > 0) " $m min" else ""} left"
-                m > 0 -> "$m min left"
-                else -> "Almost done"
-            }
-        }
-        MQTime.dateTime(raw)?.let {
-            val mins = ChronoUnit.MINUTES.between(LocalDateTime.now(), it)
-            return if (mins <= 0) "Almost done" else if (mins < 60) "$mins min left" else "${mins / 60} h ${mins % 60} min left"
-        }
-        return raw
-    }
 }
-
-fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"

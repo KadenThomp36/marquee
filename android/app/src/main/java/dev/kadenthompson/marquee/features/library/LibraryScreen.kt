@@ -1,6 +1,5 @@
 package dev.kadenthompson.marquee.features.library
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,7 +75,6 @@ import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.ErrorState
-import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.FilterPill
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
@@ -93,7 +92,6 @@ import dev.kadenthompson.marquee.features.common.HouseholdSummary
 import dev.kadenthompson.marquee.features.common.OnArtBadge
 import dev.kadenthompson.marquee.features.common.ProgressBar
 import dev.kadenthompson.marquee.features.reading.ReadingShelf
-import dev.kadenthompson.marquee.features.requests.SheetTitle
 import dev.kadenthompson.marquee.model.MarkResponse
 import dev.kadenthompson.marquee.model.MovieCard
 import dev.kadenthompson.marquee.model.MovieShelves
@@ -237,6 +235,11 @@ fun ShowsShelf(query: String, initial: String? = null) {
             move(c, spot, body("added_at" to c.addedAt))
     }
 
+    @Composable
+    fun ShelfRow(c: ShowCard) {
+        ShowShelfRow(c, shelf, { nav.push(ShowRoute(c.id)) }, { start(c) }, { setArchived(c, it) }, { if (c.watched == 0) remove(c) else confirmRemove = c })
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = MQ.gutter), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             ShowShelf.entries.forEach { s -> FilterPill(s.title, shelf == s, data.value?.cards(s)?.size) { choose(s) } }
@@ -262,10 +265,10 @@ fun ShowsShelf(query: String, initial: String? = null) {
                                 item("h-${g.name}") {
                                     SectionHeader(g.title, count = listOfNotNull("${members.size}", LibraryFormat.hours(members.sumOf { it.totalMin ?: 0.0 })).joinToString(" · "))
                                 }
-                                items(members, key = { "s-${it.id}" }) { c -> ShowShelfRow(c, shelf, { nav.push(ShowRoute(c.id)) }, { start(c) }, { setArchived(c, it) }, { if (c.watched == 0) remove(c) else confirmRemove = c }) }
+                                items(members, key = { "s-${it.id}" }) { ShelfRow(it) }
                             }
                         }
-                    } else items(cards, key = { "s-${it.id}" }) { c -> ShowShelfRow(c, shelf, { nav.push(ShowRoute(c.id)) }, { start(c) }, { setArchived(c, it) }, { if (c.watched == 0) remove(c) else confirmRemove = c }) }
+                    } else items(cards, key = { "s-${it.id}" }) { ShelfRow(it) }
                     if (cards.isEmpty()) item { EmptyLine(if (query.isEmpty()) shelf.empty else "No show on this shelf matches “$query”.") }
                 } else if (data.error != null) item { ErrorState(data.error!!) { data.refresh() } }
                 else items(6) { Skeleton(height = 92.dp) }
@@ -283,7 +286,6 @@ fun ShowsShelf(query: String, initial: String? = null) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShowShelfRow(c: ShowCard, shelf: ShowShelf, onOpen: () -> Unit, onStart: () -> Unit, onArchive: (Boolean) -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -375,7 +377,7 @@ fun FilmsShelf(query: String) {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val data = rememberRemote<MovieShelves>("movies", true) { it.get("movies") }
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     val today = remember { MQTime.today() }
 
     fun update(f: MovieCard, action: String) = scope.launch {
@@ -428,20 +430,19 @@ fun FilmsShelf(query: String) {
             else if (tab == 0) {
                 val out = shelf.filter { !it.isUpcoming(today) }
                 val soon = shelf.filter { it.isUpcoming(today) }.sortedBy { it.releaseDate ?: "" }
-                filmGroup("Out now", out, tab, ::update)
-                filmGroup("Coming soon", soon, tab, ::update)
+                filmGroup("Out now", out, ::update)
+                filmGroup("Coming soon", soon, ::update)
             } else items(shelf, key = { it.id }) { FilmTile(it, tab) { a -> update(it, a) } }
         }
     }
 }
 
-private fun LazyGridScope.filmGroup(title: String, films: List<MovieCard>, tab: Int, update: (MovieCard, String) -> Unit) {
+private fun LazyGridScope.filmGroup(title: String, films: List<MovieCard>, update: (MovieCard, String) -> Unit) {
     if (films.isEmpty()) return
     item(span = { GridItemSpan(maxLineSpan) }, key = "h-$title") { SectionHeader(title, count = "${films.size}") }
-    items(films, key = { it.id }) { FilmTile(it, tab) { a -> update(it, a) } }
+    items(films, key = { it.id }) { FilmTile(it, 0) { a -> update(it, a) } }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilmTile(f: MovieCard, tab: Int, perform: (String) -> Unit) {
     val nav = LocalNav.current

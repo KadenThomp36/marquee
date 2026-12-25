@@ -49,14 +49,38 @@ fun verticalCrease(): Crease? {
 fun isTabletop(): Boolean = currentWindowAdaptiveInfo().windowPosture.isTabletop
 
 @Composable
-fun isWideWindow(): Boolean =
-    currentWindowAdaptiveInfo().windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
-
-@Composable
 fun isMediumWindow(): Boolean =
     currentWindowAdaptiveInfo().windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
 
 private const val MIN_PAGE = 320f
+
+/**
+ * Hands [content] the widths of the leading page and the gutter, or null when there's only
+ * room for one page. The gutter sits on the crease; with no hinge, [ratio] is the leading share.
+ */
+@Composable
+private fun SplitBox(modifier: Modifier, ratio: Float, content: @Composable (Pair<Dp, Dp>?) -> Unit) {
+    val crease = verticalCrease()
+    val density = LocalDensity.current
+    var originX by remember { mutableFloatStateOf(0f) }
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { originX = it.positionInWindow().x }) {
+        val width = with(density) { maxWidth.toPx() }
+        val split: Pair<Float, Float>? = when {
+            crease != null -> {
+                val l = (crease.left - originX).coerceAtLeast(0f)
+                val r = (width - (crease.right - originX)).coerceAtLeast(0f)
+                val gap = (crease.right - crease.left).coerceAtLeast(with(density) { 16.dp.toPx() })
+                if (with(density) { l.toDp().value } >= MIN_PAGE && with(density) { r.toDp().value } >= MIN_PAGE) l to gap else null
+            }
+            maxWidth.value >= 2 * MIN_PAGE + 120 -> {
+                val gap = with(density) { 28.dp.toPx() }
+                (width - gap) * ratio to gap
+            }
+            else -> null
+        }
+        content(split?.let { (l, gap) -> with(density) { l.toDp() to gap.toDp() } })
+    }
+}
 
 /**
  * A detail page that becomes an open book on a foldable's inner display or a tablet.
@@ -73,34 +97,16 @@ fun FoldSpread(
     leading: @Composable ColumnScope.() -> Unit,
     trailing: @Composable ColumnScope.() -> Unit,
 ) {
-    val crease = verticalCrease()
-    val density = LocalDensity.current
-    var originX by remember { mutableFloatStateOf(0f) }
-    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { originX = it.positionInWindow().x }) {
-        val width = with(density) { maxWidth.toPx() }
-        val pages: Triple<Float, Float, Float>? = when {
-            crease != null -> {
-                val l = (crease.left - originX).coerceAtLeast(0f)
-                val r = (width - (crease.right - originX)).coerceAtLeast(0f)
-                val gap = (crease.right - crease.left).coerceAtLeast(with(density) { 16.dp.toPx() })
-                if (with(density) { l.toDp().value } >= MIN_PAGE && with(density) { r.toDp().value } >= MIN_PAGE) Triple(l, gap, width - l - gap) else null
-            }
-            maxWidth.value >= 2 * MIN_PAGE + 120 -> {
-                val gap = with(density) { 28.dp.toPx() }
-                val l = ((width - gap) * 0.52f)
-                Triple(l, gap, width - gap - l)
-            }
-            else -> null
-        }
-        if (pages != null) {
+    SplitBox(modifier, ratio = 0.52f) { split ->
+        if (split != null) {
             Row(Modifier.fillMaxSize()) {
                 Column(
-                    Modifier.width(with(density) { pages.first.toDp() }).fillMaxHeight().verticalScroll(rememberScrollState()).padding(contentPadding),
+                    Modifier.width(split.first).fillMaxHeight().verticalScroll(rememberScrollState()).padding(contentPadding),
                     verticalArrangement = Arrangement.spacedBy(spacing),
                 ) { leading(); Spacer(Modifier.height(32.dp)) }
-                FoldGutter(Modifier.width(with(density) { pages.second.toDp() }).fillMaxHeight())
+                FoldGutter(Modifier.width(split.second).fillMaxHeight())
                 Column(
-                    Modifier.width(with(density) { pages.third.toDp() }).fillMaxHeight().verticalScroll(rememberScrollState()).padding(contentPadding),
+                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(contentPadding),
                     verticalArrangement = Arrangement.spacedBy(spacing),
                 ) { trailing(); Spacer(Modifier.height(32.dp)) }
             }
@@ -129,23 +135,10 @@ fun TwoPane(
     trailing: @Composable () -> Unit,
     single: @Composable () -> Unit,
 ) {
-    val crease = verticalCrease()
-    val density = LocalDensity.current
-    var originX by remember { mutableFloatStateOf(0f) }
-    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { originX = it.positionInWindow().x }) {
-        val width = with(density) { maxWidth.toPx() }
-        val split: Pair<Float, Float>? = when {
-            crease != null -> {
-                val l = (crease.left - originX).coerceAtLeast(0f)
-                val gap = (crease.right - crease.left).coerceAtLeast(with(density) { 16.dp.toPx() })
-                if (with(density) { l.toDp().value } >= MIN_PAGE && with(density) { (width - l - gap).toDp().value } >= MIN_PAGE) l to gap else null
-            }
-            maxWidth.value >= 2 * MIN_PAGE + 120 -> (width - with(density) { 28.dp.toPx() }) * 0.5f to with(density) { 28.dp.toPx() }
-            else -> null
-        }
+    SplitBox(modifier, ratio = 0.5f) { split ->
         if (split == null) single() else Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width(with(density) { split.first.toDp() }).fillMaxHeight()) { leading() }
-            FoldGutter(Modifier.width(with(density) { split.second.toDp() }).fillMaxHeight())
+            Box(Modifier.width(split.first).fillMaxHeight()) { leading() }
+            FoldGutter(Modifier.width(split.second).fillMaxHeight())
             Box(Modifier.weight(1f).fillMaxHeight()) { trailing() }
         }
     }

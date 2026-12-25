@@ -1,7 +1,6 @@
 package dev.kadenthompson.marquee.model
 
 import dev.kadenthompson.marquee.net.FlexBool
-import dev.kadenthompson.marquee.net.FlexDouble
 import dev.kadenthompson.marquee.net.FlexInt
 import kotlinx.serialization.Serializable
 
@@ -17,14 +16,14 @@ data class OverseerrAccount(
     val reason: String? = null,
 )
 
-enum class RequestState(val key: String, val label: String) {
-    NONE("none", "Not on server"),
+enum class RequestState(val key: String, val pillLabel: String) {
+    NONE("none", "Not on Plex"),
     PENDING("pending", "Requested"),
-    PROCESSING("processing", "Processing"),
-    PARTIAL("partial", "Partial"),
+    PROCESSING("processing", "Searching"),
+    PARTIAL("partial", "Partly on Plex"),
     DOWNLOADING("downloading", "Downloading"),
     AVAILABLE("available", "On Plex"),
-    UNKNOWN("unknown", "Unknown");
+    UNKNOWN("unknown", "Status unknown");
 
     val isRequested get() = this == PENDING || this == PROCESSING || this == PARTIAL || this == DOWNLOADING
 
@@ -62,8 +61,6 @@ data class SeasonRequestState(
     val isSelectable get() = state == RequestState.NONE
 }
 
-@Serializable data class RequestResult(val ok: Boolean? = null, val status: String? = null)
-
 @Serializable
 data class RequestDetail(
     val enabled: FlexBool = null,
@@ -72,9 +69,7 @@ data class RequestDetail(
     val requests: List<OverseerrRequest>? = null,
     val downloads: List<RequestDownload>? = null,
     val file: PlexFile? = null,
-) {
-    val isEmpty get() = requests.isNullOrEmpty() && downloads.isNullOrEmpty() && file == null
-}
+)
 
 @Serializable
 data class OverseerrRequest(
@@ -138,43 +133,6 @@ data class PlexPinPoll(val linked: Boolean = false, val username: String? = null
 data class IMDbStatus(
     val last: String? = null,
     val running: Boolean = false,
-    val stats: IMDbSyncStats? = null,
     val episodes: FlexInt = null,
     val episodesRated: FlexInt = null,
 )
-
-@Serializable
-data class IMDbSyncStats(
-    val episodes: FlexInt = null, val shows: FlexInt = null, val movies: FlexInt = null,
-    val newIds: FlexInt = null, val seconds: FlexDouble = null,
-)
-
-// ---- Imports
-
-@Serializable
-data class ImportStatus(
-    val state: String = "idle",
-    val done: FlexInt = null,
-    val total: FlexInt = null,
-    val errors: List<String>? = null,
-) {
-    val isRunning get() = state == "running"
-    val fraction: Float get() = if ((total ?: 0) > 0) minOf(1f, (done ?: 0).toFloat() / total!!) else 0f
-}
-
-// ---- Household admin
-
-@Serializable
-data class AdminUser(
-    val id: Int = 0,
-    val username: String = "",
-    val displayName: String? = null,
-    val avatar: String? = null,
-    val isAdmin: FlexInt = null,
-    val plexUsername: String? = null,
-    val createdAt: String? = null,
-) {
-    val person get() = Person(id, username, displayName, avatar, isAdmin = (isAdmin ?: 0) != 0, isMe = false)
-}
-
-@Serializable data class RegistrationState(val closed: Boolean = false)

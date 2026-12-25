@@ -1,6 +1,5 @@
 package dev.kadenthompson.marquee.features.reading
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -39,7 +38,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,7 +55,6 @@ import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
-import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.Skeleton
@@ -239,7 +236,7 @@ fun ReadingShelf(query: String) {
                     val items = s.items(st).filter { query.isEmpty() || it.displayTitle.contains(query, true) || (it.author?.contains(query, true) ?: false) }
                     if (items.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "h-${st.key}") {
-                            Eyebrow("${when (st) { ReadingState.READING -> "Reading now"; ReadingState.WANT -> "Want to read"; ReadingState.PAUSED -> "Paused"; ReadingState.FINISHED -> "Finished"; ReadingState.DNF -> "Didn’t finish" }} · ${items.size}")
+                            Eyebrow("${if (st == ReadingState.READING) "Reading now" else st.label} · ${items.size}")
                         }
                         items(items, key = { "${kind.path}-${it.id}" }) { item ->
                             ReadingTile(item, kind, st, live(item) != null, onIncrement = { increment(item) }, onLog = { target = ProgressTarget(item, kind, live(item)) },
@@ -268,19 +265,16 @@ fun ReadingShelf(query: String) {
 
 @Composable
 fun LiveStrip(s: ActiveSession, onEnd: () -> Unit) {
-    var now by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); now++ } }
-    val secs = MQTime.dateTime(s.startedAt)?.let { java.time.Duration.between(it, java.time.LocalDateTime.now()).seconds } ?: 0
+    val secs = rememberElapsedSeconds(s.startedAt) ?: 0L
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.brassSoft).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(C.brassFill))
         Text(s.title ?: "Reading", style = T.body(14f, 700), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(formatTimer(maxOf(0, secs) + 0 * now), style = T.numeric, color = C.brass)
+        Text(formatTimer(secs), style = T.numeric, color = C.brass)
         ChipButton("End", on = true, onClick = onEnd)
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isLive: Boolean, onIncrement: () -> Unit, onLog: () -> Unit, onMove: (ReadingState) -> Unit, onRemove: () -> Unit) {
     val nav = LocalNav.current
@@ -315,14 +309,19 @@ fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isL
     }
 }
 
-/** A search result that adds straight to Want to read (or Reading). [onAdd]'s second argument unmarks the tile if the add fails. */
+/**
+ * A search result that adds straight to Want to read (or Reading). [onAdd]'s second argument unmarks the tile if the add fails.
+ * A grid long enough to scroll tiles away passes [isAdded] itself, so the mark outlives the tile.
+ */
 @Composable
-fun AddableTile(cover: String?, title: String, subtitle: String, score: Double?, onOpen: () -> Unit, onAdd: (ReadingState, () -> Unit) -> Unit) {
+fun AddableTile(cover: String?, title: String, subtitle: String, score: Double?, onOpen: () -> Unit, badge: String? = null, isAdded: Boolean? = null, onAdd: (ReadingState, () -> Unit) -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    var added by remember { mutableStateOf(false) }
+    var tapped by remember { mutableStateOf(false) }
+    val added = isAdded ?: tapped
     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpen), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
             Poster(cover, Modifier.fillMaxWidth())
+            badge?.let { OnArtBadge(it, Modifier.align(Alignment.TopStart).padding(6.dp)) }
             score?.takeIf { it > 0 }?.let { OnArtBadge(LibraryFormat.one(it), Modifier.align(Alignment.TopEnd).padding(6.dp), icon = Icons.Filled.Star) }
             Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill).clickable(enabled = !added) { menu = true }, contentAlignment = Alignment.Center) {
@@ -330,7 +329,7 @@ fun AddableTile(cover: String?, title: String, subtitle: String, score: Double?,
                 }
                 DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {
                     listOf(ReadingState.WANT, ReadingState.READING, ReadingState.FINISHED).forEach { st ->
-                        DropdownMenuItem({ Text(st.label) }, { menu = false; added = true; onAdd(st) { added = false } })
+                        DropdownMenuItem({ Text(st.label) }, { menu = false; tapped = true; onAdd(st) { tapped = false } })
                     }
                 }
             }

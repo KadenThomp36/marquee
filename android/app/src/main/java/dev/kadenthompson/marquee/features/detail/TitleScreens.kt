@@ -1,6 +1,5 @@
 package dev.kadenthompson.marquee.features.detail
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -74,12 +73,12 @@ import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.features.common.TypeBadge
 import dev.kadenthompson.marquee.features.requests.MovieRequestSheet
 import dev.kadenthompson.marquee.features.requests.RequestButton
+import dev.kadenthompson.marquee.features.requests.rememberRequestTracker
 import dev.kadenthompson.marquee.model.EpisodeDetail
 import dev.kadenthompson.marquee.model.MarkResponse
 import dev.kadenthompson.marquee.model.MovieDetail
 import dev.kadenthompson.marquee.model.PersonDetail
 import dev.kadenthompson.marquee.model.RequestState
-import dev.kadenthompson.marquee.model.RequestStatus
 import dev.kadenthompson.marquee.model.WatchProviders
 import dev.kadenthompson.marquee.nav.EpisodeRoute
 import dev.kadenthompson.marquee.nav.LocalNav
@@ -92,7 +91,6 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // ================= Episode
@@ -175,13 +173,16 @@ fun EpisodeScreen(showId: Int, season: Int, number: Int) {
             else -> Box(Modifier.padding(pad)) { LoadingList(2) }
         }
     }
-    if (ahead) {
-        val behind = e?.earlierUnwatched ?: 0
-        AlertDialog(onDismissRequest = { ahead = false }, containerColor = C.panelRaised,
-            title = { Text("You're ahead — $behind earlier episode${if (behind == 1) " isn't" else "s aren't"} marked yet.", style = T.headline, color = C.ink) },
-            confirmButton = { TextButton({ ahead = false; mark(true, true) }) { Text("Mark all ${behind + 1} up to here", color = C.brass) } },
-            dismissButton = { TextButton({ ahead = false; mark(true, false) }) { Text("Just this episode", color = C.inkSoft) } })
-    }
+    if (ahead) AheadDialog(e?.earlierUnwatched ?: 0, onDismiss = { ahead = false }, onAll = { mark(true, true) }, onJustThis = { mark(true, false) })
+}
+
+/** Marking an episode with earlier ones still unwatched: catch them all up, or only this one? */
+@Composable
+fun AheadDialog(behind: Int, onDismiss: () -> Unit, onAll: () -> Unit, onJustThis: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, containerColor = C.panelRaised,
+        title = { Text("You're ahead — $behind earlier episode${if (behind == 1) " isn't" else "s aren't"} marked yet.", style = T.headline, color = C.ink) },
+        confirmButton = { TextButton({ onDismiss(); onAll() }) { Text("Mark all ${behind + 1} up to here", color = C.brass) } },
+        dismissButton = { TextButton({ onDismiss(); onJustThis() }) { Text("Just this episode", color = C.inkSoft) } })
 }
 
 // ================= Film
@@ -194,21 +195,15 @@ fun MovieScreen(movieId: Int) {
     val snackbar = LocalSnackbar.current
     val data = rememberRemote<MovieDetail>("movie-$movieId", true) { it.get("movie/$movieId") }
     var providers by remember { mutableStateOf<WatchProviders?>(null) }
-    var request by remember { mutableStateOf<RequestStatus?>(null) }
+    val requests = rememberRequestTracker("movie", movieId)
+    val request = requests.status
     var gallery by remember { mutableStateOf(false) }
     var requestSheet by remember { mutableStateOf(false) }
 
-    suspend fun refreshRequest() {
-        if (session.requestConfig?.enabled != true) return
-        request = runCatching { session.client?.get<RequestStatus>("request/status/movie/$movieId") }.getOrNull() ?: request
-    }
     LaunchedEffect(movieId) {
         val c = session.client ?: return@LaunchedEffect
         providers = runCatching { c.get<WatchProviders>("watch_providers/movie/$movieId") }.getOrNull()
-        session.loadRequestConfig(); refreshRequest()
     }
-    // Keyed on isBusy so a request made from this screen starts the polling too.
-    LaunchedEffect(request?.isBusy) { while (request?.isBusy == true) { delay(8000); refreshRequest() } }
 
     fun setState(state: String, rating: Int? = null) = scope.launch {
         data.mutate { it.copy(state = if (state == "none") null else state, myRating = rating ?: it.myRating) }
@@ -264,11 +259,7 @@ fun MovieScreen(movieId: Int) {
     }
     if (gallery) ArtworkGallery("movie", movieId, m?.displayTitle ?: "", onDismiss = { gallery = false })
     if (requestSheet) request?.let { st ->
-        MovieRequestSheet(movieId, st, onDismiss = { requestSheet = false }) {
-            // Overseerr takes a beat to reflect a new request, so ask twice. The second ask outlives the sheet.
-            scope.launch { delay(4000); refreshRequest() }
-            refreshRequest()
-        }
+        MovieRequestSheet(movieId, st, onDismiss = { requestSheet = false }) { requests.refreshAfterChange() }
     }
 }
 

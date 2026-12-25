@@ -3,19 +3,15 @@ package dev.kadenthompson.marquee.features.you
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,7 +19,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.kadenthompson.marquee.design.C
@@ -57,16 +52,16 @@ fun DeviceNotificationsGroup() {
     val distributors = remember(mode) { PushSetup.distributors(ctx) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { mode = NotifyPrefs.mode(ctx); permitted = Notifier.permitted(ctx) }
 
-    fun turnOn(preferPush: Boolean) {
+    fun turnOn() {
         val a = activity ?: return
-        scope.launch { PushSetup.enable(a, preferPush) { m -> mode = m; note = null } }
+        scope.launch { PushSetup.enable(a) { m -> mode = m; note = null } }
     }
     val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permitted = granted
-        if (granted) turnOn(true) else note = "Android is holding notifications for Marquee. Allow them in system settings to turn this on."
+        if (granted) turnOn() else note = "Android is holding notifications for Marquee. Allow them in system settings to turn this on."
     }
-    fun start(preferPush: Boolean = true) {
-        if (Build.VERSION.SDK_INT >= 33 && !Notifier.permitted(ctx)) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else turnOn(preferPush)
+    fun start() {
+        if (Build.VERSION.SDK_INT >= 33 && !Notifier.permitted(ctx)) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else turnOn()
     }
 
     SettingsGroup("Notifications on this device", when (mode) {
@@ -84,7 +79,7 @@ fun DeviceNotificationsGroup() {
             if (on) start() else scope.launch { PushSetup.disable(ctx); mode = NotifyPrefs.OFF }
         }
         if (mode != NotifyPrefs.OFF) ChipRow {
-            if (mode == NotifyPrefs.POLL && distributors.isNotEmpty()) ChipButton("Use push", Icons.Filled.NotificationsActive, on = true) { start(true) }
+            if (mode == NotifyPrefs.POLL && distributors.isNotEmpty()) ChipButton("Use push", Icons.Filled.NotificationsActive, on = true) { start() }
             if (mode == NotifyPrefs.POLL && distributors.isEmpty()) ChipButton("Get ntfy") { runCatching { uri.openUri("https://unifiedpush.org/users/distributors/") } }
             if (mode == NotifyPrefs.PUSH) ChipButton("Send a test") {
                 scope.launch {

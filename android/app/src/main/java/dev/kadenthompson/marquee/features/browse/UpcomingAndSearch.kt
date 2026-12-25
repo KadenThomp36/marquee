@@ -46,11 +46,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.EmptyState
 import dev.kadenthompson.marquee.design.ErrorState
-import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.Poster
@@ -60,7 +60,6 @@ import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StaleFooter
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
-import dev.kadenthompson.marquee.features.common.PlainRailTitle
 import dev.kadenthompson.marquee.features.common.PosterTile
 import dev.kadenthompson.marquee.features.common.Rail
 import dev.kadenthompson.marquee.features.library.FilterField
@@ -270,9 +269,9 @@ fun SearchScreen(initial: String?) {
             // Discover
             discover.value?.sections?.forEach { sec ->
                 item(span = { GridItemSpan(maxLineSpan) }, key = "sec-${sec.title}") {
-                    Column(Modifier.padding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(sec.title, style = T.rail, color = C.ink)
-                        Rail(Modifier.padding(horizontal = 0.dp)) { items(sec.items, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
+                        Rail { items(sec.items, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
                     }
                 }
             }
@@ -318,7 +317,7 @@ fun SearchScreen(initial: String?) {
 
 /** A result tile with a quick-add: "Add to watchlist" for shows, Watchlist for films. */
 @Composable
-private fun AddingPosterTile(r: SearchResult, width: androidx.compose.ui.unit.Dp? = dev.kadenthompson.marquee.design.MQ.tileWidth) {
+private fun AddingPosterTile(r: SearchResult, width: Dp? = MQ.tileWidth) {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current

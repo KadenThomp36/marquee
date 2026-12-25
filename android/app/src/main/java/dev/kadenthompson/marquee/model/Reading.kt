@@ -20,6 +20,8 @@ import kotlin.math.roundToInt
 enum class ReadingKind(val path: String, val unit: String, val unitShort: String) {
     BOOK("book", "pages", "p"), MANGA("manga", "chapters", "ch");
 
+    fun railId(id: Int) = "$path:$id"
+
     companion object {
         fun of(raw: String?) = if (raw == "manga") MANGA else BOOK
     }
@@ -30,7 +32,7 @@ enum class ReadingState(val key: String, val label: String) {
     READING("reading", "Reading"),
     FINISHED("finished", "Finished"),
     PAUSED("paused", "Paused"),
-    DNF("dnf", "Didn't finish");
+    DNF("dnf", "Didn’t finish");
 
     companion object {
         fun of(raw: String?): ReadingState? = entries.firstOrNull { it.key == raw }
@@ -112,7 +114,6 @@ data class ReadingItem(
     val lastReadAt: String? = null,
     val author: String? = null,
     val pages: FlexInt = null,
-    val olid: String? = null,
     val hcId: FlexInt = null,
     val communityRating: FlexDouble = null,
     val series: String? = null,
@@ -130,8 +131,7 @@ data class ReadingItem(
     val readingState get() = ReadingState.of(state)
     val rating: Int? get() = ratingValue?.roundToInt()
     val readingKind get() = ReadingKind.of(kind)
-    val railId get() = "${readingKind.path}:$id"
-    val genreList get() = (genres ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    val railId get() = readingKind.railId(id)
 
     val newChapters: Int get() = latestCh?.let { if (it > (progress ?: 0)) it - (progress ?: 0) else 0 } ?: 0
 
@@ -245,15 +245,20 @@ data class MangaChapter(val number: Int, val title: String) {
 private fun JsonElement.num(): Double? = (this as? JsonPrimitive)?.let { it.doubleOrNull ?: it.content.toDoubleOrNull() }
 private fun JsonElement.str(): String = (this as? JsonPrimitive)?.content ?: ""
 
-object MangaChapterSerializer : KSerializer<MangaChapter> {
+/** A model the API sends as a two-element array; an element that's missing reaches [read] as null. */
+abstract class PairSerializer<T>(private val read: (JsonElement?, JsonElement?) -> T, private val write: (T) -> List<JsonPrimitive>) : KSerializer<T> {
     override val descriptor: SerialDescriptor = JsonArray.serializer().descriptor
-    override fun deserialize(decoder: Decoder): MangaChapter {
-        val a = (decoder as JsonDecoder).decodeJsonElement() as? JsonArray ?: return MangaChapter(0, "")
-        return MangaChapter(a.getOrNull(0)?.num()?.toInt() ?: 0, a.getOrNull(1)?.takeIf { it is JsonPrimitive && it.isString }?.str() ?: "")
+    override fun deserialize(decoder: Decoder): T {
+        val a = (decoder as JsonDecoder).decodeJsonElement() as? JsonArray
+        return read(a?.getOrNull(0), a?.getOrNull(1))
     }
-    override fun serialize(encoder: Encoder, value: MangaChapter) =
-        (encoder as JsonEncoder).encodeJsonElement(JsonArray(listOf(JsonPrimitive(value.number), JsonPrimitive(value.title))))
+    override fun serialize(encoder: Encoder, value: T) = (encoder as JsonEncoder).encodeJsonElement(JsonArray(write(value)))
 }
+
+object MangaChapterSerializer : PairSerializer<MangaChapter>(
+    { number, title -> MangaChapter(number?.num()?.toInt() ?: 0, title?.takeIf { it is JsonPrimitive && it.isString }?.str() ?: "") },
+    { listOf(JsonPrimitive(it.number), JsonPrimitive(it.title)) },
+)
 
 @Serializable
 data class ReadingStateRow(
@@ -369,7 +374,6 @@ data class MangaSearchResult(
     val displayTitle get() = title ?: "Untitled"
 }
 
-@Serializable data class AddedResponse(val ok: Boolean? = null, val id: Int? = null)
 @Serializable data class BookMatchesResponse(val current: Int? = null, val results: List<BookSearchResult> = emptyList())
 
 @Serializable
@@ -430,25 +434,15 @@ data class ReadingTotals(
 data class DailyUnits(val date: String, val units: Double)
 data class MonthlyUnits(val key: String, val units: Int)
 
-object DailyUnitsSerializer : KSerializer<DailyUnits> {
-    override val descriptor: SerialDescriptor = JsonArray.serializer().descriptor
-    override fun deserialize(decoder: Decoder): DailyUnits {
-        val a = (decoder as JsonDecoder).decodeJsonElement() as? JsonArray ?: return DailyUnits("", 0.0)
-        return DailyUnits(a.getOrNull(0)?.str() ?: "", a.getOrNull(1)?.num() ?: 0.0)
-    }
-    override fun serialize(encoder: Encoder, value: DailyUnits) =
-        (encoder as JsonEncoder).encodeJsonElement(JsonArray(listOf(JsonPrimitive(value.date), JsonPrimitive(value.units))))
-}
+object DailyUnitsSerializer : PairSerializer<DailyUnits>(
+    { date, units -> DailyUnits(date?.str() ?: "", units?.num() ?: 0.0) },
+    { listOf(JsonPrimitive(it.date), JsonPrimitive(it.units)) },
+)
 
-object MonthlyUnitsSerializer : KSerializer<MonthlyUnits> {
-    override val descriptor: SerialDescriptor = JsonArray.serializer().descriptor
-    override fun deserialize(decoder: Decoder): MonthlyUnits {
-        val a = (decoder as JsonDecoder).decodeJsonElement() as? JsonArray ?: return MonthlyUnits("", 0)
-        return MonthlyUnits(a.getOrNull(0)?.str() ?: "", a.getOrNull(1)?.num()?.toInt() ?: 0)
-    }
-    override fun serialize(encoder: Encoder, value: MonthlyUnits) =
-        (encoder as JsonEncoder).encodeJsonElement(JsonArray(listOf(JsonPrimitive(value.key), JsonPrimitive(value.units))))
-}
+object MonthlyUnitsSerializer : PairSerializer<MonthlyUnits>(
+    { key, units -> MonthlyUnits(key?.str() ?: "", units?.num()?.toInt() ?: 0) },
+    { listOf(JsonPrimitive(it.key), JsonPrimitive(it.units)) },
+)
 
 object SeriesPosition {
     fun label(position: Double?): String? {

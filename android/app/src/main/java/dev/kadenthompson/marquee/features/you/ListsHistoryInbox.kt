@@ -5,10 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,8 +40,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -138,12 +134,12 @@ fun ListsScreen() {
             }
         }
     }
-    if (creating) NewListSheet(busy, failure, onDismiss = { creating = false }) { name, vis, shared ->
+    if (creating) NewListSheet(busy, failure, onDismiss = { creating = false }) { name, vis ->
         scope.launch {
             val c = session.client ?: return@launch
             busy = true; failure = null
             try {
-                val made: CreatedList = c.post("lists", body("name" to name, "visibility" to vis.key, "shared_with" to shared))
+                val made: CreatedList = c.post("lists", body("name" to name, "visibility" to vis.key))
                 creating = false
                 data.refresh(); nav.push(ListRoute(made.id))
             } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
@@ -152,7 +148,7 @@ fun ListsScreen() {
 }
 
 @Composable
-private fun NewListSheet(busy: Boolean, failure: String?, onDismiss: () -> Unit, onCreate: (String, ListVisibility, List<Int>) -> Unit) {
+private fun NewListSheet(busy: Boolean, failure: String?, onDismiss: () -> Unit, onCreate: (String, ListVisibility) -> Unit) {
     var name by remember { mutableStateOf("") }
     var vis by remember { mutableStateOf(ListVisibility.PRIVATE) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
@@ -162,7 +158,7 @@ private fun NewListSheet(busy: Boolean, failure: String?, onDismiss: () -> Unit,
             Segmented(ListVisibility.entries.map { it.label }, vis.ordinal) { vis = ListVisibility.entries[it] }
             Text(vis.explanation, style = T.caption, color = C.inkMuted)
             failure?.let { ErrorLine(it) }
-            PrimaryButton("Create", { onCreate(name.trim(), vis, emptyList()) }, enabled = name.isNotBlank(), busy = busy)
+            PrimaryButton("Create", { onCreate(name.trim(), vis) }, enabled = name.isNotBlank(), busy = busy)
         }
     }
 }
@@ -253,7 +249,7 @@ private fun ListSettingsSheet(l: ListDetail, onDismiss: () -> Unit, onSaved: () 
         } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly }
         finally { busy = false; onSaved() }   // reload even if the sheet was closed mid-request: the server may have saved it
     }
-    LaunchedEffect(Unit) { members = runCatching { session.client?.get<MembersResponse>("members")?.members }.getOrNull()?.filter { it.isMe != true && !it.username.equals(session.me?.username, true) } ?: emptyList() }
+    LaunchedEffect(Unit) { members = runCatching { session.client?.get<MembersResponse>("members")?.members }.getOrNull()?.filter { it.isMe != true } ?: emptyList() }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Who can see ${l.name}", style = T.headline, color = C.ink)

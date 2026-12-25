@@ -64,16 +64,15 @@ import dev.kadenthompson.marquee.session.LocalSnackbar
 val LocalNav = staticCompositionLocalOf<NavController> { error("No NavController") }
 
 fun NavController.push(route: Any) = navigate(route) { launchSingleTop = true }
-fun NavController.back() { if (!popBackStack()) Unit }
 
-private data class TabSpec(val tab: Tab, val label: String, val on: ImageVector, val off: ImageVector, val graph: Any)
+private data class TabSpec(val tab: Tab, val label: String, val on: ImageVector, val off: ImageVector, val graph: Any, val root: Any)
 
 private val tabs = listOf(
-    TabSpec(Tab.NEXT, "Next", Icons.Filled.Slideshow, Icons.Outlined.Slideshow, NextGraph),
-    TabSpec(Tab.UPCOMING, "Upcoming", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, UpcomingGraph),
-    TabSpec(Tab.LIBRARY, "Library", Icons.Filled.ViewAgenda, Icons.Outlined.ViewAgenda, LibraryGraph),
-    TabSpec(Tab.SEARCH, "Search", Icons.Filled.Search, Icons.Outlined.Search, SearchGraph),
-    TabSpec(Tab.YOU, "You", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, YouGraph),
+    TabSpec(Tab.NEXT, "Next", Icons.Filled.Slideshow, Icons.Outlined.Slideshow, NextGraph, NextHome),
+    TabSpec(Tab.UPCOMING, "Upcoming", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, UpcomingGraph, UpcomingHome),
+    TabSpec(Tab.LIBRARY, "Library", Icons.Filled.ViewAgenda, Icons.Outlined.ViewAgenda, LibraryGraph, LibraryHome()),
+    TabSpec(Tab.SEARCH, "Search", Icons.Filled.Search, Icons.Outlined.Search, SearchGraph, SearchHome()),
+    TabSpec(Tab.YOU, "You", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, YouGraph, YouHome),
 )
 
 private fun tabOf(dest: androidx.navigation.NavDestination?): Tab? {
@@ -109,10 +108,7 @@ fun MainShell() {
         val spec = tabs.first { it.tab == tab }
         if (tab == current && reselect) {
             // Tapping the tab you're on goes back to its top.
-            val root: Any = when (tab) {
-                Tab.NEXT -> NextHome; Tab.UPCOMING -> UpcomingHome; Tab.LIBRARY -> LibraryHome(); Tab.SEARCH -> SearchHome(); Tab.YOU -> YouHome
-            }
-            if (!nav.popBackStack(root, inclusive = false)) nav.navigate(spec.graph)
+            if (!nav.popBackStack(spec.root, inclusive = false)) nav.navigate(spec.graph)
             return
         }
         nav.navigate(spec.graph) {
@@ -205,7 +201,7 @@ private fun MarqueeNavHost(nav: NavHostController) {
         composable<BookStatsRoute> { Screens.BookStats(it.toRoute<BookStatsRoute>().id) }
         composable<BookBrowseRoute> { val r = it.toRoute<BookBrowseRoute>(); Screens.BookBrowse(r.by, r.name) }
         composable<BookRequestsRoute> { Screens.BookRequests(it.toRoute<BookRequestsRoute>().query) }
-        composable<ReadingShelfRoute> { val r = it.toRoute<ReadingShelfRoute>(); Screens.ReadingShelf(r.kind, r.state) }
+        composable<ReadingShelfRoute> { Screens.ReadingShelf() }
         composable<ReadingStatsRoute> { Screens.ReadingStats() }
         composable<ProfileRoute> { Screens.Profile(it.toRoute<ProfileRoute>().username) }
         composable<RecapRoute> { val r = it.toRoute<RecapRoute>(); Screens.Recap(r.year, r.username) }
@@ -214,7 +210,6 @@ private fun MarqueeNavHost(nav: NavHostController) {
         composable<NotificationsRoute> { Screens.Notifications() }
         composable<SettingsRoute> { Screens.Settings() }
         composable<FolioRoute> { Screens.Folio() }
-        composable<DevicesRoute> { Screens.Devices() }
         composable<ShowsWatchlistRoute> { Screens.ShowsWatchlist() }
         composable<RequestStatesRoute> { Screens.RequestStates() }
     }

@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,8 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -82,10 +78,6 @@ import dev.kadenthompson.marquee.model.Person
 import dev.kadenthompson.marquee.session.LocalSession
 
 // ---------- surfaces
-
-fun Modifier.panel(radius: Dp = 11.dp, fill: Color? = null, stroke: Color? = null) = this.then(
-    Modifier.clip(RoundedCornerShape(radius))
-)
 
 @Composable
 fun Modifier.mqPanel(radius: Dp = 11.dp, raised: Boolean = false): Modifier =
@@ -157,16 +149,6 @@ fun Avatar(person: Person?, size: Dp = 32.dp, modifier: Modifier = Modifier) {
         }
     }
 }
-
-/** Dark gradient foot under art so titles stay legible over any still. */
-fun Modifier.scrimBottom(start: Float = 0.35f, strength: Float = 0.92f) = this.drawBehind {}.then(
-    Modifier.background(
-        Brush.verticalGradient(
-            0f to Color.Transparent, start to Color.Transparent,
-            1f to Color(0xFF0F0D0A).copy(alpha = strength),
-        )
-    )
-)
 
 // ---------- headers
 
@@ -356,13 +338,6 @@ fun StarRating(rating: Int?, onChange: (Int?) -> Unit) {
     }
 }
 
-@Composable
-fun ProgressTrack(fraction: Float, modifier: Modifier = Modifier, height: Dp = 4.dp, color: Color = C.brass, track: Color = C.hairline) {
-    Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(track)) {
-        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(height).clip(CircleShape).background(color))
-    }
-}
-
 /** Body copy that starts clamped and opens on a tap. */
 @Composable
 fun ExpandableText(text: String, lines: Int = 3, style: TextStyle = T.body, color: Color = C.inkSoft) {
@@ -491,5 +466,3 @@ fun ScreenScaffold(
 
 /** Constrains reading-width content on wide screens. */
 fun Modifier.readable(max: Dp = 720.dp) = this.widthIn(max = max)
-
-fun LazyListScope.gap(h: Dp) = item { Spacer(Modifier.height(h)) }
