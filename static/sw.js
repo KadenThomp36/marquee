@@ -49,18 +49,19 @@ self.addEventListener("fetch", e => {
     e.respondWith((async () => {
       const c = await caches.open(ASSETS);
       const hit = await c.match(req);
-      const net = fetch(req).then(r => {
-        if (r && r.ok) {
-          c.put(req, r.clone());
-          // a new ?v= build supersedes the old copies of the same file — drop them, or
-          // the cache grows by a full app every deploy
-          if (url.search) c.keys().then(ks => ks.forEach(k => {
-            const u = new URL(k.url);
-            if (u.pathname === url.pathname && u.search !== url.search) c.delete(k);
-          }));
-        }
-        return r;
-      }).catch(() => hit);
+      const net = fetch(req);
+      // the page may already have its answer from the cache: keep the worker alive until
+      // the fresh copy is stored
+      e.waitUntil(net.then(async r => {
+        if (!r.ok) return;
+        await c.put(req, r.clone());
+        // a new ?v= build supersedes the old copies of the same file — drop them, or
+        // the cache grows by a full app every deploy
+        if (url.search) await Promise.all((await c.keys()).filter(k => {
+          const u = new URL(k.url);
+          return u.pathname === url.pathname && u.search !== url.search;
+        }).map(k => c.delete(k)));
+      }).catch(() => {}));
       return hit || net;
     })());
   }

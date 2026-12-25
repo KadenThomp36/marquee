@@ -7,11 +7,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-os.environ.setdefault("MARQUEE_DATA", tempfile.mkdtemp())
+os.environ["MARQUEE_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import main  # noqa: E402
 
 USER = {"id": 1}
+
+
+def setUpModule():
+    with mock.patch.object(main.threading, "Thread"):     # the tables, without the background loops
+        main.startup()
 
 
 def film(title, year, votes, pop, id_=None, kind="movie"):

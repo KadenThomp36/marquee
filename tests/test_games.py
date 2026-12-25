@@ -1,12 +1,14 @@
 """Games: Riot match parsing, IGDB rows and search ranking, and the play-time arithmetic
 behind sessions. Run with:  python3 -m unittest discover tests"""
+import asyncio
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-os.environ.setdefault("MARQUEE_DATA", tempfile.mkdtemp())
+os.environ["MARQUEE_DATA"] = tempfile.mkdtemp()     # never an inherited one: these tests empty tables
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import main  # noqa: E402
 
@@ -65,11 +67,18 @@ class IgdbRows(unittest.TestCase):
         self.assertIn("co1wyy", r["cover"])
         self.assertEqual(r["platforms"][0]["abbr"], "PC")
 
+    def rank(self, title, n, gt=0, released="2017-01-01"):
+        return main._gm_rank("zelda", {"title": title, "rating_count": n, "game_type": gt, "release_date": released})
+
     def test_rank_prefers_the_real_game_over_obscure_matches(self):
-        row = lambda title, n, gt=0: {"title": title, "rating_count": n, "game_type": gt, "release_date": "2017-01-01"}
-        rows = [row("Zelda: Fan Remake", 3, 0), row("Zelda", 40, 0), row("Zelda DLC Pack", 900, 1)]
-        rows.sort(key=lambda r: -main._gm_rank("zelda", r))
-        self.assertEqual(rows[0]["title"], "Zelda")
+        self.assertGreater(self.rank("Zelda", 40), self.rank("Zelda: Fan Remake", 3))
+        self.assertGreater(self.rank("Zelda", 40), self.rank("Zelda DLC Pack", 900, 1))
+
+    def test_rank_puts_a_game_before_its_better_known_dlc(self):
+        self.assertGreater(self.rank("Zelda", 40), self.rank("Zelda", 100, 1))
+
+    def test_rank_puts_an_upcoming_game_before_its_equal(self):
+        self.assertGreater(self.rank("Zelda", 40, released="9999-01-01"), self.rank("Zelda", 40))
 
 
 class PlayTime(unittest.TestCase):
@@ -100,14 +109,9 @@ class PlayTime(unittest.TestCase):
 
 
 def _fresh_db():
+    with mock.patch.object(main.threading, "Thread"):     # the real migrations, without the background loops
+        main.startup()
     with main.db() as con:
-        con.executescript(main.SCHEMA)
-        for stmt in ("ALTER TABLE users ADD COLUMN features TEXT", "ALTER TABLE game_accounts ADD COLUMN history TEXT",
-                     "ALTER TABLE game_accounts ADD COLUMN token TEXT"):
-            try:
-                con.execute(stmt)
-            except main.sqlite3.OperationalError:
-                pass
         for t in ("game_states", "game_sessions", "game_accounts", "steam_playtime", "game_external", "users", "settings"):
             con.execute(f"DELETE FROM {t}")
         con.execute("""INSERT INTO users(id,username,pass,features) VALUES(7,'t','x','{"games": true}')""")
@@ -370,6 +374,39 @@ class SteamImport(unittest.TestCase):
         self.assertFalse(h["done"])
 
 
+class ShelfRoutes(unittest.TestCase):
+    def setUp(self):
+        _fresh_db()
+
+    def test_this_week_is_the_last_bar_of_the_chart(self):
+        monday = main.date(2026, 11, 16)
+        with main.db() as con:
+            for d in range(7):
+                con.execute("INSERT INTO game_sessions(user_id,game_id,started_at,minutes,source) VALUES(7,115,?,10,'manual')",
+                            (f"{monday + main.timedelta(days=d)}T09:00:00",))
+        for d in range(7):
+            with mock.patch.object(main, "date", mock.Mock(wraps=main.date)) as clock:
+                clock.today.return_value = monday + main.timedelta(days=d)
+                stats = main.games_stats({"id": 7})
+            self.assertEqual(len(stats["weeks"]), 26)
+            self.assertEqual(stats["weeks"][-1], {"start": "2026-11-16", "minutes": 70})
+            self.assertEqual(stats["totals"]["minutes_26w"], 70)
+
+    def undo(self, **snapshot):
+        request = mock.Mock(json=mock.AsyncMock(return_value={"state": "playing", **snapshot}))
+        asyncio.run(main.game_restore(115, request, {"id": 7}))
+        with main.db() as con:
+            return tuple(con.execute("SELECT minutes, platform FROM game_states WHERE user_id=7 AND game_id=115").fetchone())
+
+    def test_undo_checks_what_it_puts_back(self):
+        self.assertEqual(self.undo(minutes=90, platform="PC"), (90, "PC"))
+        self.assertEqual(self.undo(minutes=-5, platform="  " + "x" * 50), (0, "x" * 40))
+        self.assertEqual(self.undo(minutes=None, platform=None), (0, None))
+        with self.assertRaises(main.HTTPException) as caught:
+            self.undo(minutes="abc")
+        self.assertEqual(caught.exception.status_code, 400)
+
+
 class ConsolePlaytime(unittest.TestCase):
     """PlayStation / Nintendo lifetime totals: imported once, then growth becomes sessions."""
 
@@ -380,7 +417,7 @@ class ConsolePlaytime(unittest.TestCase):
             for gid in (1, 2):
                 con.execute("INSERT OR REPLACE INTO games(id,title,ttb_checked,last_refreshed) VALUES(?,?,'x','9999')", (gid, f"G{gid}"))
         self.saved = main._gm_match_name
-        main._gm_match_name = lambda con, source, ext, name, platform=None: {"A": 1, "B": 2}.get(ext)
+        main._gm_match_name = lambda con, source, ext, name, platform=None: ({"A": 1, "B": 2}.get(ext), True)
 
     def tearDown(self):
         main._gm_match_name = self.saved
@@ -394,11 +431,11 @@ class ConsolePlaytime(unittest.TestCase):
             return con.execute("SELECT state, minutes, started_at FROM game_states WHERE user_id=7 AND game_id=?", (gid,)).fetchone()
 
     def test_import_then_session(self):
-        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 600, 200), self.row("B", 90, 2)], True), (0, 2))
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 600, 200), self.row("B", 90, 2)], True), (0, 2, True))
         self.assertEqual(tuple(self.state(1))[:2], ("played", 600))
         self.assertEqual(self.state(1)["started_at"], "2020-01-01T10:00:00")
         self.assertEqual(self.state(2)["state"], "playing")
-        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 645, 0), self.row("B", 90, 2)], False), (1, 0))
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 645, 0), self.row("B", 90, 2)], False), (1, 0, True))
         self.assertEqual(tuple(self.state(1))[:2], ("playing", 645))
         with main.db() as con:
             self.assertEqual(con.execute("SELECT minutes FROM game_sessions WHERE game_id=1").fetchone()[0], 45)
@@ -415,8 +452,40 @@ class ConsolePlaytime(unittest.TestCase):
             con.execute("""INSERT INTO game_playtime(user_id,source,ext,minutes,game_id) VALUES(7,'psn','A',600,1)""")
             main._gm_add_state(con, 7, 1, "played")
             con.execute("UPDATE game_states SET minutes=600 WHERE user_id=7 AND game_id=1")
-        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 630, 0)], True), (1, 0))
+        self.assertEqual(main._playtime_sync(7, "psn", [self.row("A", 630, 0)], True), (1, 0, True))
         self.assertEqual(self.state(1)["minutes"], 630)
+
+    def poll(self, rows, igdb):
+        """One account sync against a faked PlayStation and IGDB; its saved import state."""
+        main._gm_match_name = self.saved
+        with mock.patch.multiple(main, _psn_access=mock.DEFAULT, psn_titles=lambda tok: rows, igdb=igdb):
+            self.assertIsNone(main.playtime_sync_account(7, "psn")["error"])
+        with main.db() as con:
+            return json.loads(con.execute("SELECT history FROM game_accounts WHERE user_id=7").fetchone()[0])
+
+    def test_lifetime_totals_wait_for_igdb(self):
+        with main.db() as con:
+            con.execute("INSERT INTO game_accounts(user_id,provider,account_id) VALUES(7,'psn','me')")
+        rows = [self.row("A", 600, 200, "Bloodborne")]
+        found = [{"id": 1, "name": "Bloodborne"}]
+        answers = lambda *got: mock.Mock(side_effect=got)
+        self.assertFalse(self.poll(rows, answers(None, None))["done"])
+        # an answer to only one of the two searches isn't a miss
+        self.assertFalse(self.poll(rows, answers([], None))["done"])
+        self.assertIsNone(self.state(1))
+        h = self.poll(rows, answers(found))
+        self.assertEqual((h["done"], h["games"]), (True, 1))
+        self.assertEqual(self.state(1)["minutes"], 600)
+
+    def test_growth_waits_for_igdb(self):
+        with main.db() as con:
+            con.execute("INSERT INTO game_playtime(user_id,source,ext,minutes) VALUES(7,'psn','A',600)")
+        rows, matched = [self.row("A", 645, 0)], main._gm_match_name
+        main._gm_match_name = lambda *a: (None, False)
+        self.assertEqual(main._playtime_sync(7, "psn", rows, False), (0, 0, False))
+        main._gm_match_name = matched
+        self.assertEqual(main._playtime_sync(7, "psn", rows, False), (1, 0, True))
+        self.assertEqual(self.state(1)["minutes"], 45)
 
     def test_apps_and_demos_stay_off_the_shelf(self):
         main._playtime_sync(7, "nintendo", [self.row("A", 90, 3, "YouTube"),

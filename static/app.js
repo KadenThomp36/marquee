@@ -75,7 +75,7 @@ async function api(path, opts = {}) {
     if (opts.method && opts.method !== "GET") toast(navigator.onLine ? "Couldn’t reach Marquee — not saved" : "You’re offline — not saved");
     throw e;
   }
-  if (r.status === 401) { ME = null; routes.login(); throw new Error("auth"); }
+  if (r.status === 401 && path !== "/login") { ME = null; routes.login(); throw new Error("auth"); }
   if (!r.ok) {
     let msg = "";
     try { msg = (await r.json()).detail || ""; } catch {}
@@ -92,17 +92,20 @@ async function api(path, opts = {}) {
   return data;
 }
 function cached(path) {
-  const stale = CACHE[path];
+  const stale = CACHE[path], live = routeGuard();
   const fresh = api(path).then(d => { CACHE[path] = d; return d; });
   return {
     stale,
-    /* call cb(freshData, animate=false) only if the user is still there AND data changed */
-    refresh(isCurrent, cb) {
+    /* call cb(freshData, animate=false) only if the user is still there AND data changed;
+       onFail(error) only when there was nothing cached to show in the meantime */
+    refresh(isCurrent, cb, onFail) {
       fresh.then(d => {
         if (!isCurrent()) return;
         if (stale && JSON.stringify(d) === JSON.stringify(stale)) return;   // no double flash
         cb(d);
-      }).catch(() => {});
+      }, e => {
+        if (onFail && !stale && live() && isCurrent() && e.message !== "auth") onFail(e);
+      });
     },
   };
 }
@@ -193,11 +196,12 @@ function cropImage(file) {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      URL.revokeObjectURL(url);
       const s = sheet(`<div class="sh-t">Adjust your photo</div>
         <div class="cropwrap" id="cw"><canvas id="cc"></canvas><div class="crop-ring"></div></div>
         <div class="crop-z">${I.plus}<input type="range" id="cz" min="1" max="4" step="0.01" value="1"></div>
         <button class="btn pri" data-a="save">Save photo</button>
-        <button class="btn ghost" data-a="cancel">Cancel</button>`, { cls: "cropsheet" });
+        <button class="btn ghost" data-a="cancel">Cancel</button>`, { cls: "cropsheet", onClose: () => resolve(null) });
       const cv = $("#cc", s.el), ctx = cv.getContext("2d");
       const V = Math.min(300, s.el.clientWidth - 40); cv.width = V; cv.height = V;
       const base = Math.max(V / img.naturalWidth, V / img.naturalHeight);
@@ -222,21 +226,23 @@ function cropImage(file) {
         const k = cv.width / (cv.clientWidth || cv.width);   // display px -> canvas px
         tx += (p.clientX - px) * k; ty += (p.clientY - py) * k; px = p.clientX; py = p.clientY; draw();
       };
-      const up = () => drag = false;
-      cv.addEventListener("mousedown", down); cv.addEventListener("touchstart", down, { passive: true });
-      window.addEventListener("mousemove", move); cv.addEventListener("touchmove", move, { passive: false });
-      window.addEventListener("mouseup", up); cv.addEventListener("touchend", up);
+      const up = () => { drag = false;
+        window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+      // on window only while the mouse is held, so no way of leaving the sheet strands them
+      cv.addEventListener("mousedown", e => { down(e);
+        window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); });
+      cv.addEventListener("touchstart", down, { passive: true });
+      cv.addEventListener("touchmove", move, { passive: false }); cv.addEventListener("touchend", up);
       $("#cz", s.el).oninput = e => { zoom = +e.target.value; draw(); };
       s.el.addEventListener("click", ev => {
         const a = ev.target.closest("[data-a]"); if (!a) return;
-        window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-        if (a.dataset.a === "cancel") { URL.revokeObjectURL(url); s.close(); return resolve(null); }
+        if (a.dataset.a === "cancel") return s.close();
         // export at 480px
         const OUT = 480, out = document.createElement("canvas"); out.width = out.height = OUT;
         const octx = out.getContext("2d");
         const eff = base * zoom * (OUT / V), w = img.naturalWidth * eff, h = img.naturalHeight * eff;
         octx.drawImage(img, OUT / 2 - w / 2 + tx * (OUT / V), OUT / 2 - h / 2 + ty * (OUT / V), w, h);
-        out.toBlob(b => { URL.revokeObjectURL(url); s.close(); resolve(b); }, "image/jpeg", 0.85);
+        out.toBlob(b => { resolve(b); s.close(); }, "image/jpeg", 0.85);
       });
     };
     img.src = url;
@@ -252,14 +258,14 @@ async function share(title, path) {
   catch { toast(url); }
 }
 
-function sheet(innerHTML, { cls = "" } = {}) {
+function sheet(innerHTML, { cls = "", onClose = () => {} } = {}) {
   const el = document.createElement("div");
   el.className = "sheetwrap";
   el.innerHTML = `<div class="sheet ${cls}">${innerHTML}</div>`;
   document.body.appendChild(el);
   requestAnimationFrame(() => el.classList.add("show"));
   const onKey = e => { if (e.key === "Escape") close(); };
-  const close = () => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 240); };
+  const close = () => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 240); onClose(); };
   addEventListener("keydown", onKey);
   el.addEventListener("click", e => { if (e.target === el) close(); });
   return { el, close };
@@ -357,7 +363,7 @@ function stopReqPolling() { clearTimeout(_dlTimer); _dlTimer = null; }
 
 async function mountRequest(slot, itemType, tmdbId, { poll = true } = {}) {
   if (!slot) return;
-  if (SEER === null) { try { SEER = await api("/request/config"); } catch { SEER = { enabled: false }; } }
+  if (SEER === null) { try { SEER = await api("/request/config"); } catch { return; } }
   if (!SEER.enabled) return;
   let st;
   try { st = await api(`/request/status/${itemType}/${tmdbId}`); } catch { return; }
@@ -889,14 +895,14 @@ routes.login = async (mode = "login") => {
     const u = $("#u").value.trim(), p = $("#p").value;
     if (!u || !p) { $("#err").textContent = "Enter a username and password"; return; }
     try {
-      ME = await api(isReg ? "/register" : "/login", { body: { username: u, password: p } });
+      ME = await api(isReg ? "/register" : "/login", { body: { username: u, password: p }, quiet: true });
       topbar.hidden = false; tabbar.hidden = false;
       resetUserState();
       if (!seg()[0]) location.hash = "#/";   // keep a shared deep link through login
       boot();
     } catch (e) {
-      $("#err").textContent = isReg ? (e.message || "Couldn't create account")
-        : "Wrong username or password";
+      $("#err").textContent = e.status === 401 ? "Wrong username or password"
+        : e.status ? e.message : "Couldn’t reach Marquee — try again";
     }
   };
   $("#loginform").onsubmit = e => { e.preventDefault(); go(); };
@@ -1241,7 +1247,7 @@ routes.home = () => {
   if (c.stale) renderHome(c.stale);
   else view.innerHTML = `<div class="home-hi"><h1>Loading…</h1></div>
     <div class="hrail">${Array.from({ length: 5 }, () => `<div class="sk" style="width:168px;aspect-ratio:2/3;flex:none;border-radius:14px"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "", d => renderHome(d, !c.stale));
+  c.refresh(() => seg()[0] === "", d => renderHome(d, !c.stale), errorScreen);
 };
 
 /* ---------- upcoming ---------- */
@@ -1285,7 +1291,7 @@ routes.upcoming = () => {
   const c = cached("/upcoming");
   if (c.stale) renderUpcoming(c.stale);
   else view.innerHTML = `<h1>Upcoming</h1>${skRows(7)}`;
-  c.refresh(() => seg()[0] === "upcoming", d => renderUpcoming(d, !c.stale));
+  c.refresh(() => seg()[0] === "upcoming", d => renderUpcoming(d, !c.stale), errorScreen);
 };
 
 /* ---------- show page ---------- */
@@ -1320,7 +1326,7 @@ function episodeEditor(showId, defaultSeason) {
       <button class="btn ghost" data-v="cancel">Cancel</button></div>`;
     document.body.appendChild(el);
     requestAnimationFrame(() => el.classList.add("show"));
-    const onKey = e => { if (e.key === "Escape") done("cancel"); };
+    const onKey = e => { if (e.key === "Escape") done(null); };
     addEventListener("keydown", onKey);
     const done = v => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 220); resolve(v); };
     el.onclick = async e => {
@@ -1456,7 +1462,7 @@ async function watchNow(itemType, id, hostId) {
   try { d = await api(`/watch_providers/${itemType}/${id}`); } catch { return; }
   // Does Plex already have it? Reuse the Overseerr status (only when a server is configured).
   let onPlex = false;
-  if (SEER === null) { try { SEER = await api("/request/config"); } catch { SEER = { enabled: false }; } }
+  if (SEER === null) { try { SEER = await api("/request/config"); } catch { /* asked again next time */ } }
   if (SEER && SEER.enabled) {
     try { const st = await api(`/request/status/${itemType}/${id}`); onPlex = st.status === "available"; } catch {}
   }
@@ -2000,16 +2006,19 @@ routes.episode = async (id, season, number) => {
       if (v === "cancel") return;
       previous = v === "primary";
     }
-    b.classList.toggle("on", on);
-    $("span", b).textContent = on ? "Watched" : "Mark watched";
+    const paint = w => {
+      b.classList.toggle("on", w);
+      $("span", b).textContent = w ? "Watched" : "Mark watched";
+    };
+    paint(on);
     if (on) {
       sparks(b);
       episodeDoneToast(id, season, number, e.title,
         pickImg(e.still, e.season_poster, e.show_backdrop, e.show_poster));
     }
-    if (previous) e.earlier_unwatched = 0;
     delete CACHE["/dashboard"];
-    api(`/show/${id}/watch`, { body: { season: +season, number: +number, unwatch: !on, previous } }).catch(() => {});
+    api(`/show/${id}/watch`, { body: { season: +season, number: +number, unwatch: !on, previous } })
+      .then(() => { e.watched = on; if (previous) e.earlier_unwatched = 0; }, () => paint(!!e.watched));
   };
 };
 
@@ -2347,7 +2356,7 @@ function libSheet(kind, d, shelf, id, act) {
 /* "Can't decide?" — three, not thirty: dealt from what you could start tonight */
 function libDeal(kind, d) {
   const pool = (d.watchlist || []).filter(x => libGroupOf(kind, x) !== "soon");
-  const deal = () => pool.slice().sort(() => Math.random() - .5).slice(0, 3);
+  const deal = () => pool.map(it => [Math.random(), it]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, it]) => it);
   const type = kind === "shows" ? "show" : "movie";
   const s = sheet(`<div class="sh-t">Tonight, maybe…</div><div class="deal"></div>
     <button class="btn" id="redeal">${DICE_ICO} Deal again</button>`, { cls: "editor dealsheet" });
@@ -2426,6 +2435,10 @@ const DICE_ICO = `<svg class="ico" viewBox="0 0 24 24" fill="none"><rect x="3.5"
 function libRedraw(kind, d, shelf) {
   if (seg()[0] === kind) renderLibrary(kind, d, shelf, false);
 }
+/* a write failed: reload from the server, unless another screen is up by now */
+function libResync(kind, shelf) {
+  if (seg()[0] === kind) routes[kind](shelf);
+}
 function libMovieAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
   if (i < 0) return;
@@ -2434,19 +2447,19 @@ function libMovieAction(d, shelf, id, b) {
   if (b.dataset.a === "watched") {
     if (b.isConnected) sparks(b);
     m.state = "watched"; m.watched_at = nowStamp(); d.watched.unshift(m);
-    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => routes.movies(shelf));
+    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => libResync("movies", shelf));
     undoToast(`${m.title} — watched`, () => {
       d.watched.splice(d.watched.indexOf(m), 1); m.state = "watchlist"; m.watched_at = null;
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
-      api(`/movie/${id}/state`, { body: { state: "watchlist" } }).catch(() => {});
+      api(`/movie/${id}/state`, { body: { state: "watchlist" } }).catch(() => libResync("movies", shelf));
     });
   } else {
     // removing drops the rating and watch date with it, so the undo puts them back
-    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => routes.movies(shelf));
+    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => libResync("movies", shelf));
     undoToast(`Removed ${m.title}`, () => {
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
       api(`/movie/${id}/state`, { body: { state: m.state || k, watched_at: m.watched_at || undefined,
-        rating: m.rating || undefined, added_at: m.added_at || undefined } }).catch(() => {});
+        rating: m.rating || undefined, added_at: m.added_at || undefined } }).catch(() => libResync("movies", shelf));
     });
   }
   libRedraw("movies", d, shelf);
@@ -2459,10 +2472,10 @@ async function libShowAction(d, shelf, id, b) {
   if (b.dataset.a === "remove") {
     d[k].splice(i, 1);
     libRedraw("shows", d, shelf);
-    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => routes.shows(shelf));
+    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libResync("shows", shelf));
     undoToast(`Removed ${s.title}`, () => {
       d[k].splice(i, 0, s); libRedraw("shows", d, shelf);
-      api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => {});
+      api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => libResync("shows", shelf));
     });
     return;
   }
@@ -2473,11 +2486,14 @@ async function libShowAction(d, shelf, id, b) {
     const r = await api(`/show/${id}/watch`, { body: { season: mS, number: mN } });
     const ns = { ...s, ...r.show, stale: false,
       left_min: Math.max(0, (s.left_min || 0) - (s.avg_runtime || 0)) };
-    d[k].splice(libFind(d, id)[1], 1);
+    // the row may have moved shelf, or been removed, while the watch was saving
+    const [now, at] = libFind(d, id);
+    if (at < 0) return;
+    d[now].splice(at, 1);
     const dest = ns.next_ep ? "watching"
       : isEnded(ns.status) || (ns.status || "").toLowerCase() === "cancelled" ? "finished" : "caught_up";
     d[dest].unshift(ns);
-    if (k === "watchlist" && dest === "watching") setTimeout(() => toast(`Started ${s.title} — it’s in Up Next`), 900);
+    if (now === "watchlist" && dest === "watching") setTimeout(() => toast(`Started ${s.title} — it’s in Up Next`), 900);
     libRedraw("shows", d, shelf);
   } catch { if (b.isConnected) { b.disabled = false; b.classList.remove("done"); } }
 }
@@ -2500,7 +2516,7 @@ function libRoute(kind, shelf) {
   if (c.stale) renderLibrary(kind, c.stale, shelf);
   else view.innerHTML = `<div class="lib-head"><h1>Library</h1></div>
     <div class="lrows">${Array.from({ length: 6 }, () => `<div class="sk lrow-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === kind, d => renderLibrary(kind, d, seg()[1] || shelf, !c.stale));
+  c.refresh(() => seg()[0] === kind, d => renderLibrary(kind, d, seg()[1] || shelf, !c.stale), errorScreen);
 }
 routes.shows = shelf => libRoute("shows", shelf);
 routes.movies = shelf => libRoute("movies", shelf);
@@ -2761,8 +2777,12 @@ function renderRDetail(d) {
       started_at: st.started_at, finished_at: st.finished_at, mode: st.mode });
     return sh;
   });
+  const here = routeGuard();
   const post = body => { syncShelf();
-    return api(`/${kind}/${it.id}/state`, { body }).catch(() => {}); };
+    return api(`/${kind}/${it.id}/state`, { body }).catch(() => {
+      delete CACHE["/reading"];                  // it holds the change that wasn't saved
+      if (here()) rerun();
+    }); };
   if (d.tracked) {
     $$("#rdtstates .rd-st").forEach(b => b.onclick = () => {
       st.state = b.dataset.st;
@@ -2846,7 +2866,8 @@ function renderRDetail(d) {
     if ($("#rdfin")) $("#rdfin").onchange = () => { st.finished_at = $("#rdfin").value || null;
       post({ finished_at: st.finished_at }); };
     if ($("#sesstart")) $("#sesstart").onclick = async () => {
-      await api(`/${kind}/${it.id}/session/start`, { body: {} }).catch(() => {});
+      const ok = await api(`/${kind}/${it.id}/session/start`, { body: {} }).then(() => true, () => false);
+      if (!ok) return;
       toast("Session started \u2014 happy reading");
       if (st.state !== "reading") { st.state = "reading"; if (!st.started_at) st.started_at = nowStamp(); syncShelf(); }
       const a = await api("/reading/active").catch(() => null);
@@ -2940,26 +2961,27 @@ function rdSessionSheet(sess, ctx, rerun) {
     // only convert fields the user actually changed, so display rounding can't
     // silently shift an untouched stored value
     const f = +$("#esf", s.el).value || 0, t2 = +$("#est", s.el).value || 0;
-    await api(`/reading/session/${sess.id}`, { body: {
+    const ok = await api(`/reading/session/${sess.id}`, { body: {
       date: $("#esd", s.el).value, minutes: +$("#esm", s.el).value || 0,
       from: f === disp(sess.from) ? sess.from : back(f),
-      to: t2 === disp(sess.to) ? sess.to : back(t2) } }).catch(() => {});
+      to: t2 === disp(sess.to) ? sess.to : back(t2) } }).then(() => true, () => false);
+    if (!ok) return;                             // api() said why; keep the sheet and its edits
     toast("Log entry updated"); done();
   };
   $("#esdel", s.el).onclick = async () => {
-    await api(`/reading/session/${sess.id}`, { body: { delete: true } }).catch(() => {});
+    const ok = await api(`/reading/session/${sess.id}`, { body: { delete: true } }).then(() => true, () => false);
+    if (!ok) return;
     toast("Log entry removed"); done();
   };
 }
-routes.book = async id => {
-  if (!id) return routes.reading("books");
+async function loadRDetail(kind, id) {
+  const live = routeGuard();
   const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
-  try {
-    const [d, a] = await Promise.all([api(`/book/${id}`), api("/reading/active").catch(() => null)]);
-    if (a) RD_ACTIVE = a.sessions || [];
-    un(); if (seg()[0] === "book") renderRDetail(d);
-  } catch { un(); }
-};
+  const [d, a] = await Promise.all([screenData(`/${kind}/${id}`, un), api("/reading/active").catch(() => null)]);
+  if (a) RD_ACTIVE = a.sessions || [];
+  if (d && live() && seg()[0] === kind) renderRDetail(d);
+}
+routes.book = id => id ? loadRDetail("book", id) : routes.reading("books");
 /* ---------- one book's reading, in depth (#/book/<id>/stats) ----------
    The finish date is the headline, set like an opening date on a marquee. Under it the
    whole book as one strip with every sitting laid across the stretch it covered, then
@@ -2967,7 +2989,7 @@ routes.book = async id => {
    editable, each saying where it came from. Two columns on a wide screen. */
 // Folio's mark: the reader itself, a page of lines on a slim slab
 const FOLIO_ICO = `<svg class="folio-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5.5" y="2.8" width="13" height="18.4" rx="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M8.8 7.4h6.4M8.8 10.4h6.4M8.8 13.4h4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="17.6" r=".9" fill="currentColor"/></svg>`;
-const RS_HUE = { folio: "var(--c-aqua)", ios: "var(--c-blue)", web: "var(--c-violet)", marquee: "var(--c-yellow)" };
+const RS_HUE = { folio: "var(--c-aqua)", ios: "var(--c-blue)", android: "var(--c-pink)", web: "var(--c-violet)", marquee: "var(--c-yellow)" };
 const rsDur = m => { m = Math.round(m || 0); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
 const rsTime = iso => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const rsAgo = iso => {
@@ -3172,14 +3194,7 @@ routes.bookStats = async id => {
   const d = await screenData(`/book/${id}/stats`, un);
   if (d && seg()[0] === "book" && seg()[2] === "stats") renderBookStats(d);
 };
-routes.bookhc = async hcid => {
-  if (!hcid) return routes.reading("books");
-  const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
-  try {
-    const d = await api(`/book/hc/${hcid}`);
-    un(); if (seg()[0] === "book") renderRDetail(d);
-  } catch { un(); }
-};
+routes.bookhc = hcid => hcid ? loadRDetail("book", `hc/${hcid}`) : routes.reading("books");
 /* Matching a shelf title to Hardcover is guesswork — a workbook, a boxed set or a
    "Summary of…" can win. This is the manual override: pick the real book. */
 async function rdFixMatch(it) {
@@ -3279,15 +3294,7 @@ routes.bookBrowse = async (by, raw) => {
     un(); if (seg()[0] === "books") renderBrowse(d);
   } catch { un(); view.innerHTML = `<div class="empty">Couldn’t load ${esc(name)}.</div>`; }
 };
-routes.manga = async id => {
-  if (!id) return routes.reading("manga");
-  const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
-  try {
-    const [d, a] = await Promise.all([api(`/manga/${id}`), api("/reading/active").catch(() => null)]);
-    if (a) RD_ACTIVE = a.sessions || [];
-    un(); if (seg()[0] === "manga") renderRDetail(d);
-  } catch { un(); }
-};
+routes.manga = id => id ? loadRDetail("manga", id) : routes.reading("manga");
 
 /* ---- reading sessions: start/end timed sessions, ad-hoc progress in pages or % ---- */
 let RD_ACTIVE = [];
@@ -3466,15 +3473,16 @@ function rdEndSession(ses, refresh) {
     onSave: async (pos, fx) => {
       const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { pos } }).then(() => true, () => false);
       if (!ok) { refresh(); return; }             // api() already said why; don't claim success
-      if (fx.finished)
-        await api(`/${ses.kind}/${ses.item_id}/state`, { body: rdFinishBody(pos, fx) }).catch(() => {});
+      const allSaved = !fx.finished
+        || await api(`/${ses.kind}/${ses.item_id}/state`, { body: rdFinishBody(pos, fx) }).then(() => true, () => false);
       const dp = pos - (ses.start_pos || 0);
-      toast(`Nice session — ${rdElapsed(ses.started_at)}${dp > 0 ? ` · ${dp} ${rdUnit(ses, dp)}` : ""}${fx.finished ? " · finished!" : ""}`);
+      if (allSaved) toast(`Nice session — ${rdElapsed(ses.started_at)}${dp > 0 ? ` · ${dp} ${rdUnit(ses, dp)}` : ""}${fx.finished ? " · finished!" : ""}`);
       delete CACHE["/reading"]; delete CACHE["/reading/stats"]; refresh();
     },
     onDiscard: async () => {
-      await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).catch(() => {});
-      toast("Session discarded"); refresh();
+      const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).then(() => true, () => false);
+      if (ok) toast("Session discarded");
+      refresh();
     },
   });
 }
@@ -3494,8 +3502,9 @@ function paintLive(refresh) {
     if (b.dataset.a === "end") rdEndSession(ses, refresh);
     else {
       if (await ask(`Throw away this ${rdElapsed(ses.started_at)} session? Nothing from it is saved.`, "Discard session", null) !== "primary") return;
-      await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).catch(() => {});
-      toast("Session discarded"); refresh(); }
+      const ok = await api(`/${ses.kind}/${ses.item_id}/session/end`, { body: { discard: true } }).then(() => true, () => false);
+      if (ok) toast("Session discarded");
+      refresh(); }
   });
   rdTickTimers();
 }
@@ -3557,7 +3566,8 @@ function rdDatesWizard(items, kind, refresh, allItems) {
       if (sv) body.started_at = sv;
       if (fv) body.finished_at = fv;
       if (Object.keys(body).length) {
-        await api(`/${kind}/${it.id}/state`, { body }).catch(() => {});
+        const ok = await api(`/${kind}/${it.id}/state`, { body }).then(() => true, () => false);
+        if (!ok) return;                         // api() said why; stay here so it can be retried
         Object.assign(it, body); saved++;
         delete CACHE["/reading"]; delete CACHE["/reading/stats"];
       }
@@ -3832,8 +3842,13 @@ function renderReading(d, tab, animate = true) {
   const doSearch = async () => {
     const q = $("#rdq").value.trim(); if (!q) return;
     $("#rdresults").innerHTML = `<div class="hint" style="margin:10px 0">Searching…</div>`;
-    const r = await api(`/${tab === "books" ? "books" : "manga"}/search?q=${encodeURIComponent(q)}`).catch(() => ({ results: [] }));
+    const r = await api(`/${tab === "books" ? "books" : "manga"}/search?q=${encodeURIComponent(q)}`, { quiet: true }).catch(() => null);
     if ($("#rdq")?.value.trim() !== q) return;   // stale response — user kept typing
+    if (!r) {
+      RD_SEARCH = {};
+      $("#rdresults").innerHTML = `<div class="empty">Couldn’t search — try again in a moment.</div>`;
+      return;
+    }
     RD_SEARCH = { tab, q, results: r.results };
     paintResults(r.results);
   };
@@ -4088,13 +4103,13 @@ routes.reading = (tab) => {
     const c = cached("/reading/stats");
     if (c.stale) renderReadingStats(c.stale);
     else view.innerHTML = `${libHeadHTML("reading")}<div class="tiles">${Array.from({ length: 4 }, () => `<div class="sk tile-sk"></div>`).join("")}</div>`;
-    c.refresh(() => seg()[0] === "reading", d => renderReadingStats(d, !c.stale));
+    c.refresh(() => seg()[0] === "reading", d => renderReadingStats(d, !c.stale), errorScreen);
     return;
   }
   const c = cached("/reading");
   if (c.stale) renderReading(c.stale, tab);
   else view.innerHTML = `${libHeadHTML("reading")}<div class="pgrid">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "reading", d => renderReading(d, tab, !c.stale));
+  c.refresh(() => seg()[0] === "reading", d => renderReading(d, tab, !c.stale), errorScreen);
   api("/reading/active").then(a => {
     RD_ACTIVE = a.sessions || [];
     if (seg()[0] === "reading") paintLive(() => routes.reading(tab));
@@ -4113,7 +4128,7 @@ const gmHrs = m => { m = Math.round(m || 0);
   return m < 60 ? `${m} min` : m < 600 ? `${(m / 60).toFixed(1).replace(/\.0$/, "")} h` : `${Math.round(m / 60).toLocaleString()} h`; };
 const gmPlats = it => (it.platforms || []).map(p => typeof p === "string" ? p : p.abbr).filter(Boolean);
 const gmUpcoming = it => it.release_date && it.release_date > nowStamp().slice(0, 10);
-const gmSoon = it => { const days = Math.round((new Date(it.release_date + "T00:00") - new Date()) / 864e5);
+const gmSoon = it => { const days = Math.round((new Date(it.release_date + "T00:00") - new Date(nowStamp().slice(0, 10) + "T00:00")) / 864e5);
   return days <= 0 ? "Out today" : days === 1 ? "Out tomorrow" : days < 45 ? `Out in ${days} days` : `Out ${fmtDate(it.release_date)}`; };
 const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
 // one line that says what last happened in a game: the League result, the TFT finish, the sitting
@@ -4248,8 +4263,8 @@ function renderGames(d, animate = true) {
     const it = GM_STATES.flatMap(([k]) => g[k] || []).find(x => x.id === id); if (!it) return;
     if (b.dataset.a === "log") return gmLogSheet(it, () => renderGames(CACHE["/games"] || d, false));
     if (b.dataset.a === "start") {
-      sparks(b);
-      await api(`/game/${id}/state`, { body: { state: "playing" } }).catch(() => {});
+      if (await api(`/game/${id}/state`, { body: { state: "playing" } }).then(() => false, () => true)) return;
+      if (b.isConnected) sparks(b);
       gmPatchShelf(id, x => { x.state = "playing"; x.started_at = x.started_at || nowStamp(); return x; });
       renderGames(CACHE["/games"] || d, false); toast(`${it.title} — playing`);
     }
@@ -4316,13 +4331,13 @@ routes.games = (tab) => {
     const c = cached("/games/stats");
     if (c.stale) renderGameStats(c.stale);
     else view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="tiles">${Array.from({ length: 4 }, () => `<div class="sk tile-sk"></div>`).join("")}</div>`;
-    c.refresh(() => seg()[0] === "games", d => renderGameStats(d, !c.stale));
+    c.refresh(() => seg()[0] === "games", d => renderGameStats(d, !c.stale), errorScreen);
     return;
   }
   const c = cached("/games");
   if (c.stale) renderGames(c.stale);
   else view.innerHTML = `${libHeadHTML("games")}${gmTabs("shelf")}<div class="pgrid">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "games", d => renderGames(d, !c.stale));
+  c.refresh(() => seg()[0] === "games", d => renderGames(d, !c.stale), errorScreen);
 };
 
 /* ---------- one game ---------- */
@@ -4411,10 +4426,13 @@ function gmSessionSheet(s, after) {
       ${synced ? "<span></span>" : `<button class="btn pri" id="gssave">${I.check} Save</button>`}</div></div>`);
   const done = () => { sh.close(); gmPatchShelf(-1, () => null); delete CACHE["/games"]; after(); };
   if ($("#gssave", sh.el)) $("#gssave", sh.el).onclick = async () => {
-    await api(`/game/session/${s.id}`, { body: { date: $("#gsd", sh.el).value, minutes: +$("#gsm", sh.el).value || s.minutes } }).catch(() => {});
+    const ok = await api(`/game/session/${s.id}`, { body: { date: $("#gsd", sh.el).value, minutes: +$("#gsm", sh.el).value || s.minutes } }).then(() => true, () => false);
+    if (!ok) return;                             // api() said why; keep the sheet and its edits
     toast("Session updated"); done(); };
   $("#gsdel", sh.el).onclick = async () => {
-    await api(`/game/session/${s.id}`, { body: { delete: true } }).catch(() => {}); toast("Session removed"); done(); };
+    const ok = await api(`/game/session/${s.id}`, { body: { delete: true } }).then(() => true, () => false);
+    if (!ok) return;
+    toast("Session removed"); done(); };
 }
 function gmHoursSheet(st, after) {
   const sh = sheet(`<div class="rd-sheet"><div class="sh-t">Total time played</div>
@@ -4747,15 +4765,16 @@ function listCard(l) {
       <div class="lc-count">${l.count} ${l.count === 1 ? "title" : "titles"}${l.owner ? ` · ${esc(l.owner)}’s` : ""}</div></div>
   </a>`;
 }
-function renderLists(d) {
+function renderLists(d, animate = true) {
   navHere("Lists");
+  const rv = animate ? "reveal" : "";
   const shared = d.shared || [];
   view.innerHTML = `<div class="page-head">${crumb("#/profile", "Profile")}</div>
     <div class="page-head"><h1>Lists</h1>
     <button class="btn pri" id="newlist">${I.plus} New list</button></div>
-    <div class="list-grid reveal">${d.lists.map(listCard).join("")}</div>
+    <div class="list-grid ${rv}">${d.lists.map(listCard).join("")}</div>
     ${shared.length ? `<div class="section" style="margin-top:26px"><h2>Shared with the house</h2><div class="rule"></div></div>
-    <div class="list-grid reveal">${shared.map(listCard).join("")}</div>` : ""}`;
+    <div class="list-grid ${rv}">${shared.map(listCard).join("")}</div>` : ""}`;
   $("#newlist").onclick = async () => {
     const s = sheet(`<div class="sh-t">New list</div>
       <input id="ln" placeholder="e.g. Weekend binges" maxlength="60" autofocus>
@@ -4824,7 +4843,7 @@ routes.lists = () => {
   if (c.stale) renderLists(c.stale);
   else view.innerHTML = `<div class="page-head"><h1>Lists</h1></div>
     <div class="list-grid">${Array.from({ length: 4 }, () => `<div class="sk" style="height:150px;border-radius:14px"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "lists", d => renderLists(d, !c.stale));
+  c.refresh(() => seg()[0] === "lists", d => renderLists(d, !c.stale), errorScreen);
 };
 
 // search-and-add sheet for putting titles onto a list (used by owners + collaborators)
@@ -4834,15 +4853,17 @@ function listAddSheet(listId, onDone) {
     <div id="lres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>
     <button class="btn ghost" data-v="done">Done</button>`, { cls: "favpicker" });
   const q = $("#lq", s.el), res = $("#lres", s.el);
-  let t = null, last = "", added = false;
+  let t = null, last = "", added = false;   // last: the term whose results are on screen
   q.oninput = () => {
     clearTimeout(t); const v = q.value.trim();
-    if (v.length < 2) { res.innerHTML = `<div class="fav-hint">Keep typing…</div>`; return; }
+    if (v.length < 2) { last = ""; res.innerHTML = `<div class="fav-hint">Keep typing…</div>`; return; }
     t = setTimeout(async () => {
-      if (v === last) return; last = v;
+      if (v === last) return; last = "";
       res.innerHTML = skRows(3);
-      let data; try { data = await api("/search?q=" + encodeURIComponent(v)); } catch { return; }
+      const data = await api("/search?q=" + encodeURIComponent(v), { quiet: true }).catch(() => null);
       if ($("#lq", s.el)?.value.trim() !== v) return;
+      if (!data) { last = ""; res.innerHTML = `<div class="fav-hint">Couldn’t search — try again in a moment.</div>`; return; }
+      last = v;
       const items = (data.results || []).filter(r => r.poster);
       res.innerHTML = items.length ? items.map(r => `
         <button class="fav-opt" data-t="${r.type}" data-id="${r.id}">
@@ -5122,15 +5143,18 @@ routes.movie = async id => {
     </div>`;
   if ($("#ov")) $("#ov").onclick = () => $("#ov").classList.toggle("clamp");
   if ($("#artbtn")) $("#artbtn").onclick = () => openGallery("movie", id, m.title);
-  $("#mwatch").onclick = async () => {
-    const to = m.state === "watched" ? "none" : "watched";
-    m.state = to === "watched" ? "watched" : null;
+  $("#mwatch").onclick = () => {
     const b = $("#mwatch");
-    b.innerHTML = `${I.check} ${to === "watched" ? "Watched" : "Mark watched"}`;
-    b.classList.toggle("pri", to !== "watched");
-    if (to === "watched") sparks(b);
+    const on = b.classList.contains("pri");
+    const paint = w => {
+      b.innerHTML = `${I.check} ${w ? "Watched" : "Mark watched"}`;
+      b.classList.toggle("pri", !w);
+    };
+    paint(on);
+    if (on) sparks(b);
     delete CACHE["/movies"]; delete CACHE["/dashboard"];
-    api(`/movie/${id}/state`, { body: { state: to } }).catch(() => {});
+    api(`/movie/${id}/state`, { body: { state: on ? "watched" : "none" } })
+      .then(() => { m.state = on ? "watched" : null; }, () => paint(m.state === "watched"));
   };
   $("#maddlist").onclick = () => addToListMenu("movie", +id, m.title);
   ensureListSet().then(() => { const b = $("#maddlist"); if (b) paintListBtn(b); });
@@ -5401,9 +5425,9 @@ function favPicker(onDone) {
       <input id="fq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
     <div id="fres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>`, { cls: "favpicker" });
   const q = $("#fq", s.el), res = $("#fres", s.el);
-  let t = null, last = "";
+  let t = null, last = "", shelfFailed = false;   // last: the term whose results are on screen
   const shelfHTML = () => {
-    if (!shelf) return skRows(3);
+    if (!shelf) return shelfFailed ? `<div class="fav-hint">Couldn’t load your shelf — tap the tab to try again.</div>` : skRows(3);
     const v = q.value.trim().toLowerCase();
     const rank = { finished: 0, reading: 1, want: 2 };
     const rows = (mode === "book" ? shelf.books : shelf.manga);
@@ -5424,21 +5448,26 @@ function favPicker(onDone) {
     $$(".fav-modes button", s.el).forEach(x => x.classList.toggle("on", x === b));
     q.placeholder = mode === "screen" ? "Search shows & movies…" : `Filter your ${mode === "book" ? "books" : "manga"}…`;
     if (mode === "screen") { q.oninput(); return; }
+    shelfFailed = false;
     res.innerHTML = shelfHTML();
-    if (!shelf) { try { shelf = await api("/reading"); } catch { shelf = { books: {}, manga: {} }; }
-      ["books", "manga"].forEach(k => { shelf[k] = { finished: [], reading: [], want: [], ...shelf[k] }; });
+    if (!shelf) {
+      try {
+        shelf = await api("/reading", { quiet: true });
+        ["books", "manga"].forEach(k => { shelf[k] = { finished: [], reading: [], want: [], ...shelf[k] }; });
+      } catch { shelfFailed = true; }
       if (mode !== "screen") res.innerHTML = shelfHTML(); }
   });
   q.oninput = () => {
     if (mode !== "screen") { res.innerHTML = shelfHTML(); return; }
     clearTimeout(t); const v = q.value.trim();
-    if (!v) { res.innerHTML = `<div class="fav-hint">Type to search TMDB.</div>`; return; }
-    if (v.length < 2) { res.innerHTML = `<div class="fav-hint">Keep typing…</div>`; return; }
+    if (v.length < 2) { last = ""; res.innerHTML = `<div class="fav-hint">${v ? "Keep typing…" : "Type to search TMDB."}</div>`; return; }
     t = setTimeout(async () => {
-      if (v === last) return; last = v;
+      if (v === last || mode !== "screen") return; last = "";
       res.innerHTML = skRows(3);
-      let data; try { data = await api("/search?q=" + encodeURIComponent(v)); } catch { return; }
+      const data = await api("/search?q=" + encodeURIComponent(v), { quiet: true }).catch(() => null);
       if ($("#fq", s.el)?.value.trim() !== v || mode !== "screen") return;
+      if (!data) { last = ""; res.innerHTML = `<div class="fav-hint">Couldn’t search — try again in a moment.</div>`; return; }
+      last = v;
       const items = (data.results || []).filter(r => r.poster);
       res.innerHTML = items.length ? items.map(r => `
         <button class="fav-opt" data-t="${r.type}" data-id="${r.id}">
@@ -5693,7 +5722,7 @@ routes.profile = async (username) => {
 
   if (c.stale) render(c.stale);
   else view.innerHTML = `<div class="prof-hero"><div class="sk" style="width:104px;height:104px;border-radius:50%;margin:12px auto"></div></div>${statsSkeleton()}`;
-  c.refresh(() => { const s = seg(); return s[0] === "profile" || s[0] === "u"; }, render);
+  c.refresh(() => { const s = seg(); return s[0] === "profile" || s[0] === "u"; }, render, errorScreen);
 };
 
 function editProfile(p) {
@@ -5914,8 +5943,8 @@ async function wirePush() {
     toggle.style.opacity = ""; paint();
   };
   test.onclick = async () => {
-    const r = await api("/push/test", { body: {} }).catch(() => ({ ok: false }));
-    toast(r.ok ? "Test sent — check your notifications" : "Turn on push for this device first");
+    const r = await api("/push/test", { body: {} }).catch(() => null);
+    if (r) toast(r.ok ? "Test sent — check your notifications" : "Turn on push for this device first");
   };
 }
 
@@ -6235,7 +6264,7 @@ routes.history = (tab = "tv") => {
   const tok = routes.history._tok = (routes.history._tok || 0) + 1, live = routeGuard();
   const current = () => tok === routes.history._tok && live();
   if (routes.history._obs) routes.history._obs.disconnect();
-  const state = { mon: null, day: null, cursor: "", done: false, loading: false, first: true };
+  const state = { mon: null, day: null, cursor: "", done: false, loading: false, first: true, any: false };
   const seen = new Map();   // day:show -> element (merge split groups across pages)
   async function loadMore() {
     if (state.done || state.loading || !current()) return;
@@ -6248,6 +6277,7 @@ routes.history = (tab = "tv") => {
     finally { state.loading = false; }
     if (!current()) return;
     let items = d.items;
+    if (items.length) state.any = true;
     if (tab === "tv") {
       items = items.filter(it => {
         const k = it.day + ":" + it.show_id;
@@ -6282,7 +6312,7 @@ routes.history = (tab = "tv") => {
     state.cursor = d.cursor;
     state.done = !d.cursor;
     $("#hmore").innerHTML = state.done
-      ? (seen.size || tab === "movie" ? `<div class="empty">That's everything.</div>`
+      ? (state.any ? `<div class="empty">That's everything.</div>`
         : `<div class="empty">${tab === "reading"
           ? "Nothing logged yet — start a reading session or update your progress." : "Nothing here yet."}</div>`)
       : "";
@@ -6409,7 +6439,7 @@ function wireLineChart(svg) {
   let lastX = null;
   const move = ev => {
     const rect = svg.getBoundingClientRect();
-    const vx = (ev.clientX - rect.left) / rect.width * 720;
+    const vx = (ev.clientX - rect.left) / rect.width * svg.viewBox.baseVal.width;
     let best = pts[0];
     for (const p of pts) if (Math.abs(p.x - vx) < Math.abs(best.x - vx)) best = p;
     if (best.x !== lastX) {
@@ -7056,7 +7086,7 @@ function openRecap(d, opts = {}) {
     if (lastFocus && lastFocus.focus) lastFocus.focus();
     opts.onClose && opts.onClose();
   };
-  const next = () => { if (locked()) { cur().querySelector(".ry-quiz").classList.add("nudge"); setTimeout(() => cur().querySelector(".ry-quiz").classList.remove("nudge"), 400); return; }
+  const next = () => { if (locked()) { const q = $(".ry-quiz", cur()); q.classList.add("nudge"); setTimeout(() => q.classList.remove("nudge"), 400); return; }
     if (idx >= n - 1) close(); else show(idx + 1); };
   const prev = () => show(idx - 1);
   $(".ry-close", ov).onclick = close;
@@ -7666,7 +7696,8 @@ routes.settings = async () => {
       const row = b.closest(".devrow");
       const mine = row.classList.contains("cur");
       if (!confirm(mine ? "Sign this browser out of Marquee?" : "Sign that device out?")) return;
-      await api(`/sessions/${b.dataset.sid}`, { method: "DELETE" }).catch(() => {});
+      const ok = await api(`/sessions/${b.dataset.sid}`, { method: "DELETE" }).then(() => true, () => false);
+      if (!ok) return;                           // still signed in there, and api() said so
       if (mine) { ME = null; routes.login(); return; }
       toast("Device signed out"); loadDevices();
     });
@@ -7727,13 +7758,20 @@ routes.settings = async () => {
   if ($("#imdbsync")) $("#imdbsync").onclick = async e => {
     const b = e.currentTarget;
     b.disabled = true; b.textContent = "Syncing…";
-    await api("/imdb/sync", { body: {} }).catch(() => {});
-    toast("Pulling IMDb ratings — this takes a few seconds");
-    setTimeout(async () => {
-      const st = await api("/imdb/status").catch(() => null);
-      b.textContent = "Sync now"; b.disabled = false;
-      if (st) toast(`${(st.episodes_rated || 0).toLocaleString()} episodes rated from IMDb`);
-    }, 12000);
+    const idle = () => { b.textContent = "Sync now"; b.disabled = false; };
+    if (await api("/imdb/sync", { body: {} }).then(() => false, () => true)) { idle(); return; }
+    toast("Pulling IMDb ratings — this can take a few minutes");
+    let st = null;
+    for (let i = 0; i < 240 && ME && (!st || st.running); i++) {   // ten minutes at most
+      await new Promise(r => setTimeout(r, 2500));
+      st = await api("/imdb/status", { quiet: true }).catch(() => null);
+    }
+    idle();
+    if (!st || st.running) return;
+    // a sync that failed on the server leaves the last-sync date where it was
+    toast(st.last === imdb.last ? "The IMDb sync didn’t finish — try again later"
+      : `${(st.episodes_rated || 0).toLocaleString()} episodes rated from IMDb`);
+    imdb.last = st.last;
   };
   if ($("#plexunlink")) $("#plexunlink").onclick = async () => {
     await api("/plex/unlink", { body: {} }); routes.settings();
@@ -8068,7 +8106,7 @@ function celeParts(c) {
     return {
       cls: "series reading goal", rich: true, kicker: "Reading goal",
       art: covers.length ? `<div class="cele-fan">${covers.map((u, i) =>
-        `<img class="cele-poster" src="${esc(POSTER(u))}" alt="" style="--o:${i - mid};--a:${Math.abs(i - mid)}">`).join("")}</div>`
+        `<img class="cele-poster" src="${POSTER(u)}" alt="" style="--o:${i - mid};--a:${Math.abs(i - mid)}">`).join("")}</div>`
         : `<div class="cele-goalnum">${c.count}</div>`,
       stamp: ["GOAL", "REACHED"],
       title: `${c.count} books in ${c.year}`,
@@ -8084,7 +8122,7 @@ function celeParts(c) {
     return {
       cls: `reading ${book ? "" : "series"}`, rich: !book, bg: it.cover,
       kicker: book ? "Book finished" : "Series complete",
-      art: `<img class="cele-poster" src="${esc(POSTER(it.cover))}" alt="">`,
+      art: `<img class="cele-poster" src="${POSTER(it.cover)}" alt="">`,
       stamp: book ? ["THE", "END"] : ["FINAL", "CHAPTER"],
       title: it.title || "",
       sub: [book ? (it.author ? "by " + esc(it.author) : "") : "The complete series",
@@ -8265,7 +8303,14 @@ async function boot() {
   if (location.pathname !== "/")    // shared pretty URL (/list/3 …) → hash route
     history.replaceState(null, "", "/#/" + location.pathname.replace(/^\/+/, ""));
   if (await checkBuild()) return;   // stale build → reloading with fresh code
-  try { ME = await api("/me"); } catch { return; }
+  try { ME = await api("/me"); }
+  catch (e) {
+    if (e.message === "auth") return;          // api() already put the login form up
+    errorScreen(e);
+    // nobody is signed in yet, so the router would answer with the login form
+    $(".page-head", view).remove(); $("#retry").onclick = boot;
+    return;
+  }
   topbar.hidden = false; tabbar.hidden = false;
   paintAvatars();
   applyFeatureNav();
