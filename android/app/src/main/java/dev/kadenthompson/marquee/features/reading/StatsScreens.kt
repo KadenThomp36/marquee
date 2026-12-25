@@ -24,11 +24,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -69,7 +65,6 @@ import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.grouped
 import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.OnArtBadge
-import dev.kadenthompson.marquee.model.BookSearchResult
 import dev.kadenthompson.marquee.model.BookStats
 import dev.kadenthompson.marquee.model.BrowseResponse
 import dev.kadenthompson.marquee.model.ReadingState
@@ -85,11 +80,7 @@ import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.format.TextStyle
-import java.util.Locale
 import kotlin.math.roundToInt
-
-private fun shortDate(stamp: String?): String? = MQTime.date(stamp)?.let { "${it.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())} ${it.dayOfMonth}" }
 
 private fun sourceColor(c: dev.kadenthompson.marquee.design.MqColors, s: String) = when (s) { "folio" -> c.chartAqua; "ios", "iphone", "android" -> c.chartViolet; "web" -> c.chartBlue; else -> c.brass }
 
@@ -110,7 +101,6 @@ fun BookStatsScreen(bookId: Int) {
                 MarqueeSign(s)
                 if (s.live != null) Text("Reading now", style = T.sub, color = C.brass)
                 s.recentFolio?.let { FolioSyncedLine(it) }
-                // numbers
                 val pace = s.pace.pagesPerHour?.let { "${it.roundToInt()}" to "pages an hour" }
                     ?: s.pace.pctPerHour?.let { "${LibraryFormat.one(it)}%" to "of the book an hour" } ?: ("—" to "pace, after timed sittings")
                 val cells = listOf(statDuration(s.totals.minutes) to "reading time", "${s.totals.sessions}" to if (s.totals.sessions == 1) "sitting" else "sittings",
@@ -153,11 +143,11 @@ fun BookStatsScreen(bookId: Int) {
 private fun MarqueeSign(s: BookStats) {
     val st = s.state
     val (kicker, date, line) = when {
-        st?.readingState == ReadingState.FINISHED && st.finishedAt != null -> Triple("Finished", shortDate(st.finishedAt), "${s.totals.days} day${if (s.totals.days == 1) "" else "s"} of reading, ${statDuration(s.totals.minutes)} in all")
+        st?.readingState == ReadingState.FINISHED && st.finishedAt != null -> Triple("Finished", MQTime.short(st.finishedAt).ifEmpty { null }, "${s.totals.days} day${if (s.totals.days == 1) "" else "s"} of reading, ${statDuration(s.totals.minutes)} in all")
         s.forecast != null -> {
             val f = s.forecast
             val rate = if (f.unit == "pct") "${LibraryFormat.one(f.perDay ?: 0.0)}% a day" else "${LibraryFormat.one(f.perDay ?: 0.0)} pages a day"
-            Triple("Finishing around", shortDate(f.date), "${f.days} day${if (f.days == 1) "" else "s"} at your recent $rate" + (f.hoursLeft?.let { " — about ${statDuration((it * 60).roundToInt())} of reading left" } ?: ""))
+            Triple("Finishing around", MQTime.short(f.date).ifEmpty { null }, "${f.days} day${if (f.days == 1) "" else "s"} at your recent $rate" + (f.hoursLeft?.let { " — about ${statDuration((it * 60).roundToInt())} of reading left" } ?: ""))
         }
         st?.readingState == ReadingState.READING -> Triple("No finish date yet", null, "A forecast appears after a few sittings in the last three weeks.")
         else -> return
@@ -222,7 +212,7 @@ private fun ReadingCalendar(days: List<BookStats.Day>) {
                 drawRoundRect(if (v > 0) brass.copy(alpha = (0.2 + 0.8 * v / max).toFloat()) else empty, Offset(w * cell + 1, d * cell + 1), Size(cell - 2, cell - 2), CornerRadius(3f))
             }
         }
-        Text("${days.size} day${if (days.size == 1) "" else "s"} · ${shortDate(first.toString())} – ${shortDate(last.toString())}${if (capped) " · last 53 weeks shown" else ""}", style = T.caption, color = C.inkMuted)
+        Text("${days.size} day${if (days.size == 1) "" else "s"} · ${MQTime.short(first.toString())} – ${MQTime.short(last.toString())}${if (capped) " · last 53 weeks shown" else ""}", style = T.caption, color = C.inkMuted)
     }
 }
 
@@ -309,7 +299,8 @@ fun BookBrowseScreen(by: String, name: String) {
                 }
                 if (b.more.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "The rest of the series", count = "${b.more.size}") }
-                    items(b.more, key = { "m${it.hcId}" }) { r -> MoreTile(r, !b.isAuthor, r.hcId in added, { nav.push(BookRoute(r.hcId, preview = true)) }) { st ->
+                    items(b.more, key = { "m${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, listOfNotNull(r.year?.toString(), r.communityRating?.let { "★ ${LibraryFormat.one(it)}" }).joinToString(" · "), null,
+                        { nav.push(BookRoute(r.hcId, preview = true)) }, badge = if (b.isAuthor) null else SeriesPosition.label(r.seriesPos), isAdded = r.hcId in added) { st, _ ->
                         added = added + r.hcId
                         scope.launch {
                             val sent = runCatching { session.client?.send("books/add", bookAddBody(r, st)) }
@@ -324,25 +315,6 @@ fun BookBrowseScreen(by: String, name: String) {
     }
 }
 
-@Composable
-private fun MoreTile(r: BookSearchResult, series: Boolean, added: Boolean, onOpen: () -> Unit, onAdd: (ReadingState) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpen), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Box {
-            Poster(r.cover, Modifier.fillMaxWidth())
-            if (series) SeriesPosition.label(r.seriesPos)?.let { OnArtBadge(it, Modifier.align(Alignment.TopStart).padding(6.dp)) }
-            Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
-                Box(Modifier.size(32.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill).clickable(enabled = !added) { menu = true }, contentAlignment = Alignment.Center) {
-                    Icon(if (added) Icons.Filled.Check else Icons.Filled.Add, "Add ${r.displayTitle}", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(17.dp))
-                }
-                DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) { listOf(ReadingState.WANT, ReadingState.READING, ReadingState.FINISHED).forEach { st -> DropdownMenuItem({ Text(st.label) }, { menu = false; onAdd(st) }) } }
-            }
-        }
-        Text(r.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(listOfNotNull(r.year?.toString(), r.communityRating?.let { "★ ${LibraryFormat.one(it)}" }).joinToString(" · "), style = T.caption, color = C.inkMuted, maxLines = 1)
-    }
-}
-
 // ================= Reading stats (all books / all manga)
 
 @Composable
@@ -353,15 +325,15 @@ fun ReadingStatsScreen() {
     var tab by rememberSaveable { mutableIntStateOf(if (!session.tracksBooks && session.tracksManga) 1 else 0) }
     ScreenScaffold("Reading stats", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
         val v = data.value
+        val s = if (tab == 0) v?.books else v?.manga
+        val unit = if (tab == 0) "pages" else "chapters"
         when {
             v != null -> FoldSpread(contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp), spacing = 18.dp, leading = {
                 if (v.books != null && v.manga != null) Segmented(listOf("Books", "Manga"), tab) { tab = it }
-                val s = (if (tab == 0) v.books else v.manga) ?: v.books ?: v.manga
                 if (s == null || s.isEmpty) Text("Nothing logged yet. Progress and sessions land here as you read.", style = T.sub, color = C.inkMuted)
-                else ReadingStatsTop(s, if (tab == 0) "pages" else "chapters")
+                else ReadingStatsTop(s, unit)
             }, trailing = {
-                val s = (if (tab == 0) v.books else v.manga) ?: v.books ?: v.manga
-                if (s != null && !s.isEmpty) ReadingStatsCharts(s, if (tab == 0) "pages" else "chapters")
+                if (s != null && !s.isEmpty) ReadingStatsCharts(s, unit)
             })
             data.error != null -> ErrorState(data.error!!) { data.refresh() }
             else -> Box(Modifier.padding(pad)) { LoadingList(3) }
@@ -430,19 +402,21 @@ private fun ReadingStatsCharts(s: ReadingStats, unit: String) {
     }
 }
 
-/** Bars on a baseline with a light grid and an emphasised maximum. */
+/** Bars with an emphasised maximum, on a baseline with a light grid unless [grid] is null. */
 @Composable
-fun BarChart(values: List<Float>, modifier: Modifier, color: Color, grid: Color, colorFor: ((Int) -> Color)? = null) {
+fun BarChart(values: List<Float>, modifier: Modifier, color: Color, grid: Color?, dimAlpha: Float = 0.6f, colorFor: ((Int) -> Color)? = null) {
     Canvas(modifier) {
         val max = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
-        listOf(0.5f, 1f).forEach { f -> drawLine(grid, Offset(0f, size.height * (1 - f)), Offset(size.width, size.height * (1 - f)), 1f) }
-        drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height), 1.5f)
+        if (grid != null) {
+            listOf(0.5f, 1f).forEach { f -> drawLine(grid, Offset(0f, size.height * (1 - f)), Offset(size.width, size.height * (1 - f)), 1f) }
+            drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height), 1.5f)
+        }
         val w = size.width / values.size
         val top = values.indexOf(values.maxOrNull() ?: 0f)
         values.forEachIndexed { i, v ->
             val h = v / max * size.height
             val c = colorFor?.invoke(i) ?: color
-            drawRoundRect(if (i == top || colorFor != null) c else c.copy(alpha = 0.6f), Offset(i * w + w * 0.15f, size.height - h), Size(w * 0.7f, h), CornerRadius(3f))
+            drawRoundRect(if (i == top || colorFor != null) c else c.copy(alpha = dimAlpha), Offset(i * w + w * 0.15f, size.height - h), Size(w * 0.7f, h), CornerRadius(3f))
         }
     }
 }

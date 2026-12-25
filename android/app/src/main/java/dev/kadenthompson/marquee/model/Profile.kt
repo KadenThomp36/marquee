@@ -32,8 +32,6 @@ data class Headline(val episodes: Int = 0, val shows: Int = 0, val movies: Int =
 
 @Serializable data class BannerOptionsResponse(val options: List<BannerOption> = emptyList())
 @Serializable data class BannerOption(val title: String = "", val backdrop: String = "")
-@Serializable data class BannerResponse(val banner: String? = null)
-@Serializable data class AvatarResponse(val avatar: String? = null)
 @Serializable data class FeaturesResponse(val ok: Boolean? = null, val features: UserFeatures = UserFeatures())
 
 @Serializable

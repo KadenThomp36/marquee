@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -58,7 +57,6 @@ import dev.kadenthompson.marquee.design.FilterPill
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.Poster
-import dev.kadenthompson.marquee.design.PrimaryButton
 import dev.kadenthompson.marquee.design.ScreenScaffold
 import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.T
@@ -149,7 +147,7 @@ fun SettingsScreen() {
         plex = runCatching { c.get<PlexStatus>("plex/status") }.getOrNull()
         overseerr = runCatching { c.get<OverseerrAccount>("overseerr/me") }.getOrNull()
         imdb = runCatching { c.get<IMDbStatus>("imdb/status") }.getOrNull()
-        prefs = runCatching { c.get<NotificationPrefsResponse>("notifications/prefs").prefs }.getOrNull() ?: emptyList()
+        prefs = runCatching { c.get<NotificationPrefsResponse>("notifications/prefs").prefs }.getOrNull()
         devices = runCatching { c.get<DeviceSessions>("sessions") }.getOrNull()
     }
     LaunchedEffect(Unit) { load() }
@@ -165,6 +163,10 @@ fun SettingsScreen() {
     fun setPref(p: NotificationPref, enabled: Boolean, value: String?) {
         prefs = prefs?.map { if (it.type == p.type) it.copy(enabled = enabled, value = value) else it }
         scope.launch { runCatching { session.client?.send("notifications/prefs", body("type" to p.type, "enabled" to enabled, "value" to value)) } }
+    }
+    fun startPlexLink() = scope.launch { pin = runCatching { session.client?.post<PlexPin>("plex/pin") }.getOrNull(); pin?.let { runCatching { uri.openUri(it.url) } } }
+    fun setFeature(key: String, on: Boolean) = scope.launch {
+        runCatching { session.client?.post<FeaturesResponse>("profile/features", body(key to if (on) 1 else 0)) }.getOrNull()?.let { r -> session.updateMe { it.copy(features = r.features) } }
     }
 
     ScreenScaffold("Settings", { nav.popBackStack() }) { pad ->
@@ -207,16 +209,15 @@ fun SettingsScreen() {
             item {
                 SettingsGroup("Plex", "Linking lets the server mark what you watch on Plex automatically.") {
                     val p = plex
+                    val waiting = pin
                     if (p?.isLinked == true) {
                         ValueRow("Linked to ${p.plexUsername}", null, p.lastEvent?.let { "Last sync ${MQTime.medium(it)}" })
-                        ChipRow { ChipButton("Re-link") { scope.launch { pin = runCatching { session.client?.post<PlexPin>("plex/pin") }.getOrNull(); pin?.let { runCatching { uri.openUri(it.url) } } } }
+                        ChipRow { ChipButton("Re-link") { startPlexLink() }
                             ChipButton("Unlink", destructive = true) { attempt { session.client?.send("plex/unlink"); plex = p.copy(plexUsername = null) } } }
-                    } else if (pin != null) {
-                        Text("Waiting for you to approve it in Plex… code ${pin!!.code}", style = T.sub, color = C.inkSoft)
-                        ChipButton("Open Plex again") { runCatching { uri.openUri(pin!!.url) } }
-                    } else ChipButton("Link Plex", Icons.Filled.LiveTv, on = true) {
-                        scope.launch { pin = runCatching { session.client?.post<PlexPin>("plex/pin") }.getOrNull(); pin?.let { runCatching { uri.openUri(it.url) } } }
-                    }
+                    } else if (waiting != null) {
+                        Text("Waiting for you to approve it in Plex… code ${waiting.code}", style = T.sub, color = C.inkSoft)
+                        ChipButton("Open Plex again") { runCatching { uri.openUri(waiting.url) } }
+                    } else ChipButton("Link Plex", Icons.Filled.LiveTv, on = true) { startPlexLink() }
                 }
             }
             overseerr?.takeIf { it.enabled }?.let { o ->
@@ -250,12 +251,8 @@ fun SettingsScreen() {
             item {
                 val f = session.me?.features
                 SettingsGroup("Tracking extras", "Reading is opt-in per person. Switching it on adds Reading to Library and Home.") {
-                    ToggleRow("Books", "Hardcover-backed shelves, sessions and stats", f?.tracksBooks == true) { v ->
-                        scope.launch { runCatching { session.client?.post<FeaturesResponse>("profile/features", body("books" to if (v) 1 else 0)) }.getOrNull()?.let { r -> session.updateMe { it.copy(features = r.features) } } }
-                    }
-                    ToggleRow("Manga", "Manga, manhwa and manhua from AniList", f?.tracksManga == true) { v ->
-                        scope.launch { runCatching { session.client?.post<FeaturesResponse>("profile/features", body("manga" to if (v) 1 else 0)) }.getOrNull()?.let { r -> session.updateMe { it.copy(features = r.features) } } }
-                    }
+                    ToggleRow("Books", "Hardcover-backed shelves, sessions and stats", f?.tracksBooks == true) { setFeature("books", it) }
+                    ToggleRow("Manga", "Manga, manhwa and manhua from AniList", f?.tracksManga == true) { setFeature("manga", it) }
                     if (f?.tracksBooks == true) Row(Modifier.fillMaxWidth().clickable { nav.push(FolioRoute) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Filled.AutoStories, null, tint = C.chartAqua)
                         Column(Modifier.weight(1f)) { Text("Folio", style = T.body(15f, 600), color = C.ink); Text("Sittings from your e-reader", style = T.caption, color = C.inkMuted) }

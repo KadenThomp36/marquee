@@ -40,7 +40,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
@@ -49,7 +48,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -196,7 +194,7 @@ fun ProfileScreen(username: String?) {
                     SectionHeader("Favourites", Modifier.padding(horizontal = MQ.gutter), "${p.favorites.size}")
                     Rail { items(p.favorites, key = { it.uniqueId }) { f ->
                         Column(Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { nav.push(if (f.type == "show") ShowRoute(f.id) else MovieRoute(f.id)) },
-                            onLongClick = { if (isMe) scope.launch { profile = profile?.copy(favorites = profile!!.favorites.filterNot { it.uniqueId == f.uniqueId }); runCatching { session.client?.sendDelete("favorites/${f.type}/${f.id}") } } }),
+                            onLongClick = { if (isMe) scope.launch { profile = profile?.let { now -> now.copy(favorites = now.favorites.filterNot { it.uniqueId == f.uniqueId }) }; runCatching { session.client?.sendDelete("favorites/${f.type}/${f.id}") } } }),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Poster(f.poster, Modifier.fillMaxWidth()); Text(f.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
@@ -232,7 +230,6 @@ fun ProfileScreen(username: String?) {
     }
     if (isMe) Box(Modifier.fillMaxSize()) {
         content(PaddingValues())
-        Box(Modifier.fillMaxWidth().statusBarsPadding().background(Color.Transparent).height(0.dp))
         Box(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()).background(C.ground.copy(alpha = 0.92f)))
     }
     else ScreenScaffold(p?.person?.name ?: username ?: "", { nav.popBackStack() }) { pad -> content(pad) }
@@ -293,7 +290,7 @@ private fun RecapTeaser(p: ProfilePayload, isMe: Boolean, open: (Int) -> Unit) {
     }
     Row(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().clip(RoundedCornerShape(16.dp))
         .background(Brush.linearGradient(listOf(C.velvet.copy(alpha = 0.55f), C.panel))).border(1.dp, C.brassDim, RoundedCornerShape(16.dp))
-        .clickable(enabled = !locked && year != null) { year?.let(open) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        .clickable(enabled = year != null) { year?.let(open) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("YEAR IN REVIEW", style = T.eyebrow, color = MqColors.brassOnArt)
             Text(title, style = T.body(17f, 800), color = MqColors.inkOnArt)

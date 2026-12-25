@@ -1,15 +1,10 @@
 package dev.kadenthompson.marquee.features
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ScreenScaffold
-import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.nav.LibraryHome
 import dev.kadenthompson.marquee.nav.LocalNav
 
@@ -30,9 +25,9 @@ object Screens {
     @Composable fun BookStats(id: Int) = dev.kadenthompson.marquee.features.reading.BookStatsScreen(id)
     @Composable fun BookBrowse(by: String, name: String) = dev.kadenthompson.marquee.features.reading.BookBrowseScreen(by, name)
     @Composable fun BookRequests(query: String?) = dev.kadenthompson.marquee.features.reading.BookRequestsScreen(query)
-    @Composable fun ReadingShelf(kind: String, state: String?) {
+    @Composable fun ReadingShelf() {
         val nav = LocalNav.current
-        ScreenScaffold("Reading", { nav.popBackStack() }) { pad -> androidx.compose.foundation.layout.Box(Modifier.padding(top = pad.calculateTopPadding())) { dev.kadenthompson.marquee.features.reading.ReadingShelf("") } }
+        ScreenScaffold("Reading", { nav.popBackStack() }) { pad -> Box(Modifier.padding(top = pad.calculateTopPadding())) { dev.kadenthompson.marquee.features.reading.ReadingShelf("") } }
     }
     @Composable fun ReadingStats() = dev.kadenthompson.marquee.features.reading.ReadingStatsScreen()
     @Composable fun Profile(username: String) = dev.kadenthompson.marquee.features.you.ProfileScreen(username)
@@ -42,15 +37,6 @@ object Screens {
     @Composable fun Notifications() = dev.kadenthompson.marquee.features.you.NotificationsScreen()
     @Composable fun Settings() = dev.kadenthompson.marquee.features.you.SettingsScreen()
     @Composable fun Folio() = dev.kadenthompson.marquee.features.you.FolioScreen()
-    @Composable fun Devices() = dev.kadenthompson.marquee.features.you.SettingsScreen()
     @Composable fun ShowsWatchlist() = dev.kadenthompson.marquee.features.library.ShowsWatchlistScreen()
     @Composable fun RequestStates() = dev.kadenthompson.marquee.features.requests.RequestStatesGallery()
-
-    @Composable
-    private fun Todo(title: String, pushed: Boolean = false) {
-        val nav = LocalNav.current
-        ScreenScaffold(title, if (pushed) ({ nav.popBackStack() }) else null) { pad ->
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(title, style = T.headline, color = C.inkMuted) }
-        }
-    }
 }

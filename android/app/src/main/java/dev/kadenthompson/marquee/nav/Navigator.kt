@@ -28,13 +28,12 @@ object Navigator {
             "next" in n || "watch" in n -> NextHome
             "upcoming" in n || "calendar" in n -> UpcomingHome
             "request" in n -> BookRequestsRoute()
-            "read" in n || "book" in n -> ReadingShelfRoute("book")
+            "read" in n || "book" in n -> ReadingShelfRoute
             "library" in n || "show" in n || "film" in n || "movie" in n -> LibraryHome()
             "search" in n || "discover" in n -> SearchHome()
             "list" in n -> ListsRoute
             "notification" in n || "inbox" in n -> NotificationsRoute
             "setting" in n -> SettingsRoute
-            "recap" in n || "review" in n -> YouHome
             else -> YouHome
         }
     }
@@ -45,18 +44,18 @@ object Navigator {
         is LibraryHome -> Tab.LIBRARY
         YouHome -> Tab.YOU
         is ShowRoute, is EpisodeRoute -> Tab.NEXT
-        is MovieRoute, is BookRoute, is BookStatsRoute, is BookBrowseRoute, is MangaRoute, is ReadingShelfRoute -> Tab.LIBRARY
+        is MovieRoute, is BookRoute, is BookStatsRoute, is BookBrowseRoute, is MangaRoute, ReadingShelfRoute -> Tab.LIBRARY
         is SearchHome, is PersonRoute -> Tab.SEARCH
         else -> Tab.YOU
     }
 
-    /** `marquee://show/1396`, or the web client's hash routes (`#/show/1396/e/5/14`). */
+    /** `marquee://show/1396`. */
     fun route(uri: Uri): Any? {
-        val path = if (uri.scheme == "marquee") listOfNotNull(uri.host) + uri.pathSegments
-        else (uri.fragment ?: uri.path ?: "").trim('#', '/').split('/')
+        val path = listOfNotNull(uri.host) + uri.pathSegments
         return route(path.joinToString("/") + (uri.encodedQuery?.let { "?$it" } ?: ""))
     }
 
+    /** `show/1396`, or the web client's hash routes (`#/show/1396/e/5/14`). */
     fun route(link: String): Any? {
         val parts = link.trim('#', '/', ' ').substringBefore('?').split('/').filter { it.isNotEmpty() }
         val first = parts.firstOrNull() ?: return null
@@ -85,7 +84,7 @@ object Navigator {
             "next" -> NextHome
             "upcoming" -> UpcomingHome
             "you" -> YouHome
-            "library" -> if (parts.getOrNull(1) == "reading") ReadingShelfRoute("book") else LibraryHome()
+            "library" -> if (parts.getOrNull(1) == "reading") ReadingShelfRoute else LibraryHome()
             "feature" -> feature(Uri.parse("marquee://$link").getQueryParameter("name") ?: parts.getOrNull(1))
             "debug" -> if (parts.getOrNull(1) == "requests") RequestStatesRoute else null
             else -> null

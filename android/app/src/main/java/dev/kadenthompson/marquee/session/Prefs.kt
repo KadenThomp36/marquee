@@ -15,6 +15,4 @@ class Prefs(context: Context) {
 
     fun string(key: String, default: String) = sp.getString(key, default) ?: default
     fun putString(key: String, value: String) = sp.edit { putString(key, value) }
-    fun bool(key: String, default: Boolean) = sp.getBoolean(key, default)
-    fun putBool(key: String, value: Boolean) = sp.edit { putBoolean(key, value) }
 }

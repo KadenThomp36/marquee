@@ -204,7 +204,7 @@ fun NextScreen() {
 
     progressTarget?.let { t ->
         ReadingProgressSheet(t, onDismiss = { progressTarget = null }) { outcome ->
-            val id = "${t.kind.path}:${t.itemId}"
+            val id = t.kind.railId(t.itemId)
             data.mutate { d ->
                 d.copy(reading = when (outcome) {
                     is ProgressOutcome.Progress -> d.reading?.map { if (it.railId == id) it.copy(progress = outcome.value) else it }
@@ -312,9 +312,8 @@ private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: 
     }
     val firstNext = entries.indexOfFirst { it is RailEntry.Next }.let { if (it < 0) maxOf(0, entries.lastIndex) else it }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = firstNext)
-    LaunchedEffect(upNext.firstOrNull()?.id) { if (firstNext >= 0) state.scrollToItem(firstNext) }
+    LaunchedEffect(upNext.firstOrNull()?.id) { state.scrollToItem(firstNext) }
     val fling = rememberSnapFlingBehavior(state, SnapPosition.Start)
-    val ground = C.ground
     LazyRow(
         Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
             drawContent()
@@ -334,5 +333,4 @@ private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: 
             }
         }
     }
-    @Suppress("UNUSED_EXPRESSION") ground
 }

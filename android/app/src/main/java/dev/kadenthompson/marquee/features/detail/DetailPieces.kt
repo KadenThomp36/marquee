@@ -1,7 +1,6 @@
 package dev.kadenthompson.marquee.features.detail
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -44,13 +43,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ConfirmationNumber
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -99,6 +96,7 @@ import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.DetailSection
 import dev.kadenthompson.marquee.design.ErrorState
+import dev.kadenthompson.marquee.design.ExpandableText
 import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
@@ -106,7 +104,6 @@ import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.PrimaryButton
 import dev.kadenthompson.marquee.design.RemoteImage
-import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StarRating
 import dev.kadenthompson.marquee.design.T
@@ -220,7 +217,7 @@ fun FavoriteChip(itemType: String, itemId: Int) {
     LaunchedEffect(itemType, itemId) {
         session.client?.let { c -> runCatching { c.get<FavoritesResponse>("favorites") }.onSuccess { r -> on = r.favorites.any { it.type == itemType && it.id == itemId } } }
     }
-    ChipButton(if (on) "Favourite" else "Favourite", if (on) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, on = on) {
+    ChipButton(if (on) "Favourited" else "Favourite", if (on) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, on = on) {
         val was = on; on = !on; haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
         scope.launch {
             val c = session.client ?: return@launch
@@ -373,7 +370,6 @@ fun ArtworkGallery(itemType: String, itemId: Int, title: String, onDismiss: () -
  */
 @Composable
 fun RatingsPanel(r: ShowRatings) {
-    val seasons = r.seasonAvg.map { it.season }.ifEmpty { r.episodes.map { it.season }.distinct() }
     var sel by rememberSaveable { mutableIntStateOf(-1) }
     val shown = if (sel < 0) r.episodes else r.episodes.filter { it.season == sel }
     val brass = C.brass; val hair = C.hairline; val muted = C.inkMuted; val ground = C.panel
@@ -393,7 +389,7 @@ fun RatingsPanel(r: ShowRatings) {
                         // grid
                         var g = lo
                         while (g <= hi) { drawLine(hair, Offset(0f, y(g)), Offset(w, y(g)), 1f); g += 1.0 }
-                        val step = if (shown.size > 1) w / (shown.size - 1) else w
+                        val step = w / (shown.size - 1)
                         // one path per season so lines break between seasons
                         shown.groupBy { it.season }.forEach { (_, eps) ->
                             val path = Path()
@@ -414,7 +410,7 @@ fun RatingsPanel(r: ShowRatings) {
                         // emphasised best episode
                         shown.maxByOrNull { it.rating }?.let { b -> val i = shown.indexOf(b); drawCircle(brass, 7f, Offset(i * step, y(b.rating)), style = Stroke(2f)) }
                     }
-                    Column(Modifier.fillMaxSize().padding(vertical = 0.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
                         Text(LibraryFormat.one(hi), style = T.body(10f, 600), color = muted)
                         Text(LibraryFormat.one(lo), style = T.body(10f, 600), color = muted)
                     }
@@ -429,7 +425,6 @@ fun RatingsPanel(r: ShowRatings) {
             }
         }
     }
-    @Suppress("UNUSED_EXPRESSION") seasons
 }
 
 @Composable
@@ -572,48 +567,37 @@ private fun ExternalReviewCard(r: ExternalReview) {
             r.rating?.let { Text("★ $it", style = T.body(12f, 700), color = C.brass) }
             r.likes?.takeIf { it > 0 }?.let { Text("♥ $it", style = T.body(12f, 600), color = C.inkMuted) }
         }
-        var expanded by remember { mutableStateOf(false) }
-        Text(r.body, style = T.caption, color = C.inkSoft, maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { expanded = !expanded })
+        ExpandableText(r.body, lines = 6, style = T.caption)
     }
 }
 
 /** [onSave] returns what went wrong, or null once it's saved. */
 @Composable
 private fun ReviewEditor(existing: Review?, onDismiss: () -> Unit, onSave: suspend (Int?, String) -> String?) {
-    val scope = rememberCoroutineScope()
     var rating by remember { mutableStateOf(existing?.rating) }
-    var text by remember { mutableStateOf(existing?.body ?: "") }
-    var busy by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
-        Column(Modifier.navigationBarsPadding().imePaddingCompat().padding(horizontal = MQ.gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(if (existing == null) "Write a review" else "Edit your review", style = T.headline, color = C.ink)
-            StarRating(rating) { rating = it }
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 140.dp), placeholder = { Text("What did you think?", color = C.inkMuted) },
-                shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
-            failure?.let { ErrorLine(it) }
-            PrimaryButton("Post", { scope.launch { busy = true; failure = onSave(rating, text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank() || rating != null, busy = busy)
-        }
-    }
+    TextEditorSheet(if (existing == null) "Write a review" else "Edit your review", "Post", existing?.body ?: "", "What did you think?", minHeight = 140.dp,
+        allowBlank = rating != null, header = { StarRating(rating) { rating = it } }, onDismiss = onDismiss) { text -> onSave(rating, text) }
 }
 
 /** [onSave] returns what went wrong, or null once it's saved. */
 @Composable
-fun TextEditorSheet(title: String, action: String, initial: String = "", onDismiss: () -> Unit, onSave: suspend (String) -> String?) {
+fun TextEditorSheet(
+    title: String, action: String, initial: String = "", placeholder: String? = null, minHeight: androidx.compose.ui.unit.Dp = 110.dp,
+    allowBlank: Boolean = false, header: @Composable () -> Unit = {}, onDismiss: () -> Unit, onSave: suspend (String) -> String?,
+) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
-        Column(Modifier.navigationBarsPadding().imePaddingCompat().padding(horizontal = MQ.gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = MQ.gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, style = T.headline, color = C.ink)
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp), shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
+            header()
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = minHeight), placeholder = placeholder?.let { { Text(it, color = C.inkMuted) } },
+                shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
             failure?.let { ErrorLine(it) }
-            PrimaryButton(action, { scope.launch { busy = true; failure = onSave(text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = text.isNotBlank(), busy = busy)
+            PrimaryButton(action, { scope.launch { busy = true; failure = onSave(text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = allowBlank || text.isNotBlank(), busy = busy)
         }
     }
 }
-
-fun Modifier.imePaddingCompat() = this.imePadding()

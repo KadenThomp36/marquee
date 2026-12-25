@@ -21,11 +21,7 @@ object ServerAddress {
 
     /** Candidate origins for a typed address, best first (https before http). */
     fun candidates(input: String): List<String> {
-        var text = input.trim()
-        if (text.isEmpty()) return emptyList()
-        text = text.trimEnd('/')
-        for (suffix in listOf("/api/build", "/api", "/#", "/#/")) if (text.endsWith(suffix)) text = text.dropLast(suffix.length)
-        text = text.trimEnd('/')
+        val text = input.trim().trimEnd('/')
         if (text.isEmpty()) return emptyList()
         val lower = text.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
@@ -90,14 +86,11 @@ object ServerAddress {
         val r = try {
             Http.client.newCall(req).execute()
         } catch (e: IOException) {
-            throw ApiError.Offline(if (e is java.net.SocketTimeoutException) "The server didn't answer in time." else "Couldn't reach that server.")
+            throw ApiError.Offline(Http.reason(e))
         }
         r.use {
             val text = it.body.string()
-            if (!it.isSuccessful) {
-                val d = Http.detail(text, it.code)
-                throw ApiError.Http(it.code, d.ifEmpty { "That didn't work." })
-            }
+            if (!it.isSuccessful) throw ApiError.Http(it.code, Http.detail(text, it.code))
             runCatching { MarqueeJson.decodeFromString<AuthResponse>(text) }.getOrElse { throw ApiError.Decoding("AuthResponse") }
         }
     }

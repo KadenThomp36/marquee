@@ -28,7 +28,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class BookStatsRoute(val id: Int)
 @Serializable data class BookBrowseRoute(val by: String, val name: String)
 @Serializable data class BookRequestsRoute(val query: String? = null)
-@Serializable data class ReadingShelfRoute(val kind: String, val state: String? = null)
+@Serializable object ReadingShelfRoute
 @Serializable object ReadingStatsRoute
 @Serializable data class ProfileRoute(val username: String)
 @Serializable data class RecapRoute(val year: Int, val username: String? = null)
@@ -37,6 +37,5 @@ import kotlinx.serialization.Serializable
 @Serializable object NotificationsRoute
 @Serializable object SettingsRoute
 @Serializable object FolioRoute
-@Serializable object DevicesRoute
 @Serializable object ShowsWatchlistRoute
 @Serializable object RequestStatesRoute

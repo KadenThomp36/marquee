@@ -2,7 +2,6 @@ package dev.kadenthompson.marquee.features.show
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -86,6 +85,7 @@ import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.ProgressBar
 import dev.kadenthompson.marquee.features.detail.AddToListChip
+import dev.kadenthompson.marquee.features.detail.AheadDialog
 import dev.kadenthompson.marquee.features.detail.ArtworkGallery
 import dev.kadenthompson.marquee.features.detail.BackdropWash
 import dev.kadenthompson.marquee.features.detail.FavoriteChip
@@ -96,15 +96,12 @@ import dev.kadenthompson.marquee.features.detail.ShareChip
 import dev.kadenthompson.marquee.features.detail.WhereToWatch
 import dev.kadenthompson.marquee.features.detail.mqFieldColors
 import dev.kadenthompson.marquee.features.requests.RequestButton
-import dev.kadenthompson.marquee.features.requests.RequestStatusPill
+import dev.kadenthompson.marquee.features.requests.SeasonRequestPill
 import dev.kadenthompson.marquee.features.requests.SeasonRequestSheet
-import dev.kadenthompson.marquee.features.requests.icon
-import dev.kadenthompson.marquee.features.requests.pillLabel
-import dev.kadenthompson.marquee.features.requests.tone
+import dev.kadenthompson.marquee.features.requests.rememberRequestTracker
 import dev.kadenthompson.marquee.model.EpisodeRow
 import dev.kadenthompson.marquee.model.MarkResponse
 import dev.kadenthompson.marquee.model.RequestState
-import dev.kadenthompson.marquee.model.RequestStatus
 import dev.kadenthompson.marquee.model.SeasonBlock
 import dev.kadenthompson.marquee.model.SeasonRequestState
 import dev.kadenthompson.marquee.model.ShowDetail
@@ -114,15 +111,14 @@ import dev.kadenthompson.marquee.nav.EpisodeRoute
 import dev.kadenthompson.marquee.nav.LocalNav
 import dev.kadenthompson.marquee.nav.PersonRoute
 import dev.kadenthompson.marquee.nav.push
-import dev.kadenthompson.marquee.net.JsonNullValue
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -137,7 +133,8 @@ fun ShowScreen(showId: Int) {
     val data = rememberRemote<ShowDetail>("show-$showId", true) { it.get("show/$showId") }
     var ratings by remember { mutableStateOf<ShowRatings?>(null) }
     var providers by remember { mutableStateOf<WatchProviders?>(null) }
-    var request by remember { mutableStateOf<RequestStatus?>(null) }
+    val requests = rememberRequestTracker("show", showId)
+    val request = requests.status
     var openSeason by remember { mutableStateOf<Int?>(null) }
     var gallery by remember { mutableStateOf(false) }
     var requestSheet by remember { mutableStateOf(false) }
@@ -146,20 +143,11 @@ fun ShowScreen(showId: Int) {
     var ahead by remember { mutableStateOf<Pair<EpisodeRow, Int>?>(null) }
     var dateFor by remember { mutableStateOf<EpisodeRow?>(null) }
 
-    suspend fun refreshRequest() {
-        request = runCatching { session.client?.get<RequestStatus>("request/status/show/$showId") }.getOrNull() ?: request
-    }
     LaunchedEffect(showId) {
         val c = session.client ?: return@LaunchedEffect
         launch { ratings = runCatching { c.get<ShowRatings>("show/$showId/ratings") }.getOrNull() }
         launch { providers = runCatching { c.get<WatchProviders>("watch_providers/show/$showId") }.getOrNull() }
-        launch {
-            session.loadRequestConfig()
-            if (session.requestConfig?.enabled == true) refreshRequest()
-        }
     }
-    // Live progress while something is in flight, including a request made from the sheet.
-    LaunchedEffect(request?.isBusy) { while (request?.isBusy == true) { delay(8000); refreshRequest() } }
 
     val d = data.value?.let { it.copy(seasons = it.seasons.filter { s -> s.episodes.isNotEmpty() }) }
     val watchable = d?.seasons?.flatMap { it.episodes }?.filter { it.season > 0 && it.hasAired(today) }?.sortedWith(compareBy({ it.season }, { it.number })) ?: emptyList()
@@ -216,7 +204,6 @@ fun ShowScreen(showId: Int) {
             d != null -> Box(Modifier.fillMaxSize()) {
                 BackdropWash(d.backdrop)
                 FoldSpread(contentPadding = PaddingValues(top = pad.calculateTopPadding()), leading = {
-                    // ---- hero
                     Column(Modifier.padding(horizontal = MQ.gutter).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Box(Modifier.width(118.dp).clip(RoundedCornerShape(14.dp)).clickable { gallery = true }) {
@@ -242,11 +229,10 @@ fun ShowScreen(showId: Int) {
                                 Text(facts(d), style = T.caption, color = C.inkSoft)
                                 if (d.isFollowed) StarRating(d.rating) { v ->
                                     patch { it.copy(rating = v) }
-                                    follow("rating" to (v ?: JsonNullValue))
+                                    follow("rating" to (v ?: JsonNull))
                                 }
                             }
                         }
-                        // progress
                         Column(Modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             ProgressBar(if (total > 0) watchedCount.toFloat() / total else 0f, height = 9.dp,
                                 tint = if (d.isArchived) "stopped" else if (complete && d.isEnded) "complete" else "brass")
@@ -257,7 +243,6 @@ fun ShowScreen(showId: Int) {
                                 else if (total > 0) Text("· complete ✓", style = T.body(12.5f, 600), color = C.brass)
                             }
                         }
-                        // actions
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                             WatchlistControl(d, watchedCount,
                                 onFollow = { patch { it.copy(followed = true) }; follow(after = { data.refresh() }) },
@@ -304,11 +289,7 @@ fun ShowScreen(showId: Int) {
 
     if (gallery) ArtworkGallery("show", showId, d?.displayTitle ?: "", onDismiss = { gallery = false })
     if (requestSheet) request?.let { st ->
-        SeasonRequestSheet(showId, st, onDismiss = { requestSheet = false }) {
-            // Overseerr takes a beat to reflect a new request, so ask twice. The second ask outlives the sheet.
-            scope.launch { delay(4000); refreshRequest() }
-            refreshRequest()
-        }
+        SeasonRequestSheet(showId, st, onDismiss = { requestSheet = false }) { requests.refreshAfterChange() }
     }
     if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false }, containerColor = C.panelRaised,
         title = { Text("Remove ${d?.displayTitle}?", style = T.headline, color = C.ink) },
@@ -316,10 +297,7 @@ fun ShowScreen(showId: Int) {
         confirmButton = { TextButton({ confirmRemove = false; follow("unfollow" to true, after = { nav.popBackStack() }) }) { Text("Remove and delete watch history", color = C.velvet) } },
         dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel", color = C.brass) } })
     ahead?.let { (e, behind) ->
-        AlertDialog(onDismissRequest = { ahead = null }, containerColor = C.panelRaised,
-            title = { Text("You're ahead — $behind earlier episode${if (behind == 1) " isn't" else "s aren't"} marked yet.", style = T.headline, color = C.ink) },
-            confirmButton = { TextButton({ ahead = null; mark(e, true, through = true) }) { Text("Mark all ${behind + 1} up to here", color = C.brass) } },
-            dismissButton = { TextButton({ ahead = null; mark(e, true) }) { Text("Just this episode", color = C.inkSoft) } })
+        AheadDialog(behind, onDismiss = { ahead = null }, onAll = { mark(e, true, through = true) }, onJustThis = { mark(e, true) })
     }
     dateFor?.let { e ->
         val initial = MQTime.date(e.watchedAt)?.atStartOfDay()?.toInstant(ZoneOffset.UTC)?.toEpochMilli()
@@ -398,7 +376,6 @@ private fun NextUpCard(e: EpisodeRow, art: String?, onOpen: () -> Unit, onMark: 
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SeasonBlockView(
     b: SeasonBlock, name: String, open: Boolean, req: SeasonRequestState?, today: String,
@@ -418,10 +395,7 @@ private fun SeasonBlockView(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProgressBar(if (b.episodes.isNotEmpty()) b.watchedCount.toFloat() / b.episodes.size else 0f, Modifier.weight(1f))
-                if (req != null && req.state != RequestState.NONE) {
-                    if (req.state == RequestState.DOWNLOADING && req.progress != null) RequestStatusPill("${req.progress}%", req.state.icon, req.state.tone, true)
-                    else RequestStatusPill(req.state.pillLabel, req.state.icon, req.state.tone, true)
-                }
+                if (req != null && req.state != RequestState.NONE) SeasonRequestPill(req)
             }
         }
         if (open) {
@@ -430,7 +404,7 @@ private fun SeasonBlockView(
                 val future = !e.hasAired(today)
                 Row(
                     Modifier.fillMaxWidth().alpha(if (future) 0.45f else 1f)
-                        .background(if (e.watched) Brush.horizontalGradient(listOf(C.brassSoft.copy(alpha = 0.07f), Color.Transparent)) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .then(if (e.watched) Modifier.background(Brush.horizontalGradient(listOf(C.brassSoft.copy(alpha = 0.07f), Color.Transparent))) else Modifier)
                         .combinedClickable(onClick = { onOpen(e) }, onLongClick = { onLongPress(e) })
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -453,8 +427,7 @@ private fun SeasonBlockView(
 fun TickButton(on: Boolean, label: String, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     Box(
-        Modifier.size(32.dp).clip(CircleShape).background(if (on) C.brassFill else Color.Transparent)
-            .then(if (on) Modifier else Modifier.background(C.panelRaised))
+        Modifier.size(32.dp).clip(CircleShape).background(if (on) C.brassFill else C.panelRaised)
             .clickable { haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); onClick() },
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.Filled.Check, label, tint = if (on) C.brassOnFill else C.hairlineBold, modifier = Modifier.size(18.dp)) }

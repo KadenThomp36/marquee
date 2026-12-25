@@ -1,8 +1,6 @@
 package dev.kadenthompson.marquee.widget
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -44,13 +42,13 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import dev.kadenthompson.marquee.MainActivity
 import dev.kadenthompson.marquee.R
 import dev.kadenthompson.marquee.model.Dashboard
 import dev.kadenthompson.marquee.model.MarkResponse
 import dev.kadenthompson.marquee.notify.Background
 import dev.kadenthompson.marquee.notify.RefreshWorker
 import dev.kadenthompson.marquee.net.body
+import dev.kadenthompson.marquee.shortcuts.Shortcuts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -64,9 +62,7 @@ private val Brass = Color(0xFFF0B544)
 private val OnBrass = Color(0xFF221703)
 private fun cp(c: Color) = ColorProvider(c)
 
-private fun open(c: Context, link: String) = actionStartActivity(
-    Intent(Intent.ACTION_VIEW, Uri.parse("marquee://$link"), c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-)
+private fun open(c: Context, link: String) = actionStartActivity(Shortcuts.openIntent(c, link))
 
 private val ShowKey = ActionParameters.Key<Int>("show")
 private val SeasonKey = ActionParameters.Key<Int>("season")
@@ -118,7 +114,7 @@ private fun Label(text: String) = Text(text, style = TextStyle(color = cp(Brass)
 
 @Composable
 private fun Face(title: String, line: String, link: String, c: Context) {
-    Column(GlanceModifier.fillMaxSize().clickable(open(c, link)), verticalAlignment = Alignment.CenterVertically, horizontalAlignment = Alignment.Start) {
+    Column(GlanceModifier.fillMaxSize().clickable(open(c, link)), verticalAlignment = Alignment.CenterVertically) {
         Text("MARQUEE", style = TextStyle(color = cp(Brass), fontSize = 13.sp, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(6.dp))
         Text(title, style = TextStyle(color = cp(Ink), fontSize = 15.sp, fontWeight = FontWeight.Bold))
@@ -132,8 +128,6 @@ private fun Art(path: String?, w: Int, h: Int) {
     if (bmp != null) Image(ImageProvider(bmp), null, GlanceModifier.size(w.dp, h.dp).cornerRadius(8.dp), contentScale = ContentScale.Crop)
     else Box(GlanceModifier.size(w.dp, h.dp).background(Panel).cornerRadius(8.dp)) {}
 }
-
-// ---------------- Up Next
 
 class UpNextWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(DpSize(120.dp, 120.dp), DpSize(170.dp, 170.dp), DpSize(260.dp, 120.dp), DpSize(260.dp, 260.dp)))
@@ -187,10 +181,10 @@ class UpNextWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun Card(c: Context, s: WidgetShow, modifier: GlanceModifier, big: Boolean = false) {
+    private fun Card(c: Context, s: WidgetShow, modifier: GlanceModifier) {
         Column(modifier.clickable(open(c, "show/${s.id}"))) {
             Box(contentAlignment = Alignment.TopEnd) {
-                Art(s.art, if (big) 64 else 70, if (big) 96 else 72)
+                Art(s.art, 70, 72)
                 if (s.season != null && s.number != null) Punch(s, 30)
             }
             Spacer(GlanceModifier.height(4.dp))
@@ -226,8 +220,6 @@ class UpNextWidget : GlanceAppWidget() {
 
 class UpNextWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = UpNextWidget() }
 
-// ---------------- Episodes waiting
-
 class WaitingWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
@@ -246,8 +238,6 @@ class WaitingWidget : GlanceAppWidget() {
 }
 
 class WaitingWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = WaitingWidget() }
-
-// ---------------- Reading
 
 class ReadingWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(DpSize(120.dp, 120.dp), DpSize(170.dp, 170.dp), DpSize(260.dp, 120.dp), DpSize(260.dp, 260.dp)))

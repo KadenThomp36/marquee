@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -108,14 +107,13 @@ import dev.kadenthompson.marquee.nav.BookBrowseRoute
 import dev.kadenthompson.marquee.nav.BookStatsRoute
 import dev.kadenthompson.marquee.nav.LocalNav
 import dev.kadenthompson.marquee.nav.push
-import dev.kadenthompson.marquee.net.JsonNullValue
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.time.ZoneOffset
@@ -320,7 +318,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Eyebrow("My rating", Modifier.weight(1f))
-                                StarRating(st?.rating) { v -> save(body("rating" to (v ?: JsonNullValue))) }
+                                StarRating(st?.rating) { v -> save(body("rating" to (v ?: JsonNull))) }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 DateField("Started", st?.startedAt) { datePick = "started_at" }
@@ -439,7 +437,7 @@ private fun StoryEndDialog(id: Int, pages: Int, current: Int?, mine: Boolean, on
         },
         confirmButton = { TextButton({ if (n != null && n in 1..pages) send(n) else failure = "Pick a page between 1 and $pages" }) { Text("Save", color = C.brass) } },
         dismissButton = {
-            if (mine) TextButton({ send(JsonNullValue) }) { Text("Forget it", color = C.inkSoft) }
+            if (mine) TextButton({ send(JsonNull) }) { Text("Forget it", color = C.inkSoft) }
             else TextButton(onDismiss) { Text("Cancel", color = C.inkSoft) }
         })
 }

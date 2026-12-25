@@ -33,7 +33,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,7 +153,8 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var position by remember { mutableStateOf(target.display(target.progress)) }
+    val initialDisplay = remember { target.display(target.progress) }
+    var position by remember { mutableStateOf(initialDisplay) }
     var typing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -166,13 +166,12 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     // "Finished it" on a page you moved to, short of the end (but past halfway): finished right
     // there, and the rest is back matter, saved as the book's story end. Close to the last page
     // of a book that doesn't know its story end, it's the obvious tap, so it's lit.
-    val initialDisplay = remember { target.display(target.progress) }
     val herePos = target.stored(position)
     val canEndHere = target.kind == ReadingKind.BOOK && !reachedEnd && position != initialDisplay &&
         target.canonicalTotal?.let { herePos > 0 && herePos < it && herePos >= it * 0.5 } == true
     val nearEnd = canEndHere && !target.endKnown && target.canonicalTotal?.let { herePos >= it * 0.85 } == true
     fun clamp(v: Int) = v.coerceIn(0, upper ?: Int.MAX_VALUE)
-    fun storedPos() = if (position == target.display(target.progress)) target.progress else target.stored(position)
+    fun storedPos() = if (position == initialDisplay) target.progress else target.stored(position)
     val path = "${target.kind.path}/${target.itemId}"
     val startDisplay = target.live?.let { target.display(it.startPos ?: target.progress) }
     val gained = maxOf(0, position - (startDisplay ?: position))
@@ -242,7 +241,6 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
                     Text(s, style = T.headline, color = C.ink, textAlign = TextAlign.Center)
                 } else Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     target.live?.let { live -> SessionStrip(live, gained, target) }
-                    // Readout
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(target.title, style = T.body(15f, 700), color = C.inkSoft, maxLines = 2)
                         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -318,17 +316,23 @@ private fun caption(t: ProgressTarget, pos: Int, upper: Int?) = when (t.mode) {
     else -> upper?.let { if (t.endKnown) "· story ends on p. $it" else "of $it pages" } ?: "pages"
 }
 
+/** Seconds since [startedAt], ticking every second. Null when the stamp doesn't parse. */
+@Composable
+fun rememberElapsedSeconds(startedAt: String): Long? {
+    fun elapsed(): Long? = MQTime.dateTime(startedAt)?.let { maxOf(0L, Duration.between(it, LocalDateTime.now()).seconds) }
+    var secs by remember(startedAt) { mutableStateOf(elapsed()) }
+    LaunchedEffect(startedAt) { while (true) { delay(1000); secs = elapsed() } }
+    return secs
+}
+
 @Composable
 private fun SessionStrip(live: ActiveSession, gained: Int, t: ProgressTarget) {
-    val started = MQTime.dateTime(live.startedAt) ?: return
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
-    val secs = maxOf(0, Duration.between(started, LocalDateTime.now()).seconds)
+    val secs = rememberElapsedSeconds(live.startedAt) ?: return
     val pace = (secs / 60.0).takeIf { it >= 3 && gained > 0 }?.let { m ->
         "~${(gained / m * 60).roundToInt()} ${when (t.mode) { ProgressMode.PCT -> "%/hr"; ProgressMode.CHAPTERS -> "ch/hr"; else -> "p/hr" }}"
     }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.brassSoft).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-        Stat("Reading for", formatTimer(secs + 0 * now))
+        Stat("Reading for", formatTimer(secs))
         Stat("This session", if (t.mode == ProgressMode.PCT) "+$gained%" else "+$gained ${t.unitName(gained)}")
         pace?.let { Stat("Pace", it) }
     }

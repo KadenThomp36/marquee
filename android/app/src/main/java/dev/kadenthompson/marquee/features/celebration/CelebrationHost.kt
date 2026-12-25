@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.ChipButton
+import dev.kadenthompson.marquee.design.DarkMq
 import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.PrimaryButton
@@ -87,8 +88,9 @@ fun CelebrationHost() {
 private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val series = c.isSeries
-    val ground = if (series) Color(0xFF3A0B12) else Color(0xFF0F0D0A)
-    val gel = if (series) Color(0xFFE05C5C) else MqColors.brassOnArt
+    // The scene is dark whatever the phone's appearance is, so DarkMq rather than C.
+    val ground = if (series) Color(0xFF3A0B12) else DarkMq.ground
+    val gel = if (series) DarkMq.chartRed else MqColors.brassOnArt
     val stamp = remember(c.id) { Animatable(2.4f) }
     val stampAlpha = remember(c.id) { Animatable(0f) }
     val shake = remember(c.id) { Animatable(0f) }
@@ -105,7 +107,7 @@ private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
     val chase by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "chase")
     val fall by t.animateFloat(0f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart), label = "fall")
     val confetti = remember(c.id) { List(70) { Triple(Random.nextFloat(), Random.nextFloat(), Random.nextInt(5)) } }
-    val colors = listOf(Color(0xFFF0B544), Color(0xFFFFD98A), Color(0xFFE05C5C), Color(0xFF8F7FE8), Color(0xFF17A377))
+    val colors = listOf(DarkMq.brass, DarkMq.brassBright, DarkMq.chartRed, DarkMq.chartViolet, DarkMq.chartAqua)
 
     Box(Modifier.fillMaxSize().background(ground).clickable(remember { MutableInteractionSource() }, null) {}) {
         Canvas(Modifier.fillMaxSize()) {
@@ -118,11 +120,12 @@ private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
             }
             // bulbs around the frame, chasing
             val n = 22; val m = 12f
+            val bright = DarkMq.brassBright; val dim = bright.copy(alpha = 1 / 3f)
             for (i in 0 until n) {
                 val lit = ((i / n.toFloat() + chase) % 1f) < 0.33f
                 val x = m + i * (size.width - 2 * m) / (n - 1)
-                drawCircle(if (lit) Color(0xFFFFD98A) else Color(0x55FFD98A), 6f, Offset(x, m + 24f))
-                drawCircle(if (!lit) Color(0xFFFFD98A) else Color(0x55FFD98A), 6f, Offset(x, size.height - m - 24f))
+                drawCircle(if (lit) bright else dim, 6f, Offset(x, m + 24f))
+                drawCircle(if (!lit) bright else dim, 6f, Offset(x, size.height - m - 24f))
             }
             // confetti
             confetti.forEach { (x, off, ci) ->

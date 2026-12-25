@@ -51,9 +51,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -72,6 +70,7 @@ import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.TwoPane
 import dev.kadenthompson.marquee.design.grouped
+import dev.kadenthompson.marquee.features.reading.BarChart
 import dev.kadenthompson.marquee.model.Recap
 import dev.kadenthompson.marquee.nav.LocalNav
 import dev.kadenthompson.marquee.net.friendly
@@ -84,6 +83,7 @@ private object Gel {
     val amber = Color(0xFFF0B544); val velvet = Color(0xFFC2414F); val teal = Color(0xFF17A377); val violet = Color(0xFF8F7FE8)
     val blue = Color(0xFF3987E5); val light = Color(0xFFFFD98A); val ground = Color(0xFF0C0A07); val ink = Color(0xFFF2ECDF)
     val inkSoft = Color(0xFFB3A88F); val muted = Color(0xFF7C7360)
+    val ticketInk = Color(0xFF2A1A04); val ticketMuted = Color(0xFF6B4A0E); val onAmber = Color(0xFF221703)
 }
 
 private enum class Slide(val gel: Color) {
@@ -200,7 +200,6 @@ private fun Story(r: Recap, slides: List<Slide>, isMe: Boolean, step: Int, offse
                 Canvas360 { SlideContent(s, r, isMe, pager.currentPage == i, quizAnswer, { quizAnswer = it; haptic.performHapticFeedback(HapticFeedbackType.Confirm) }, onShare) }
             }
         }
-        // progress segments
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 14.dp, end = 56.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             mine.indices.forEach { i -> Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(if (i <= pager.currentPage) Gel.light else Gel.ink.copy(alpha = 0.18f))) }
         }
@@ -277,7 +276,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
                 Kicker("Prime time", s.gel)
                 Big(hourWord(r.peakHour), s.gel, 60f)
                 Say("was when the lights went down most${r.peakWeekday?.let { ", especially on ${it}s" } ?: ""}.", 16f)
-                r.hours?.let { h -> Bars(h, s.gel, Modifier.fillMaxWidth().height(120.dp)); Row(Modifier.fillMaxWidth()) { listOf("12a", "6a", "12p", "6p").forEach { Text(it, style = T.caption, color = Gel.muted, modifier = Modifier.weight(1f)) } } }
+                r.hours?.let { h -> BarChart(h.map { it.toFloat() }, Modifier.fillMaxWidth().height(120.dp), s.gel, grid = null, dimAlpha = 0.4f); Row(Modifier.fillMaxWidth()) { listOf("12a", "6a", "12p", "6p").forEach { Text(it, style = T.caption, color = Gel.muted, modifier = Modifier.weight(1f)) } } }
                 r.daysWatched?.let { Soft("$it days with something on") }
             }
             Slide.MONTH -> {
@@ -285,7 +284,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
                 Kicker("The big month", s.gel)
                 Big(months[top].uppercase(), s.gel, 52f)
                 Say("${(r.busiestMonthCount ?: m[top]).grouped} watched in ${months[top]}", 16f)
-                Bars(m, s.gel, Modifier.fillMaxWidth().height(130.dp), highlight = top)
+                BarChart(m.map { it.toFloat() }, Modifier.fillMaxWidth().height(130.dp), s.gel, grid = null, dimAlpha = 0.4f)
                 Row(Modifier.fillMaxWidth()) { months.forEach { Text(it.take(1), style = T.caption, color = Gel.muted, modifier = Modifier.weight(1f), textAlign = TextAlign.Center) } }
             }
             Slide.GENRES -> {
@@ -393,36 +392,23 @@ private fun Stamp(glyph: String, year: Int, gel: Color, active: Boolean) {
     }
 }
 
-@Composable
-private fun Bars(values: List<Int>, gel: Color, modifier: Modifier, highlight: Int? = null) {
-    Canvas(modifier) {
-        val max = values.maxOrNull()?.coerceAtLeast(1) ?: 1
-        val w = size.width / values.size
-        val top = highlight ?: values.indexOf(max)
-        values.forEachIndexed { i, v ->
-            val h = v.toFloat() / max * size.height
-            drawRoundRect(if (i == top) gel else gel.copy(alpha = 0.4f), Offset(i * w + w * 0.15f, size.height - h), Size(w * 0.7f, h), CornerRadius(3f))
-        }
-    }
-}
-
 /** A ticket stub to keep: admit one, the year in numbers, and Share. */
 @Composable
 private fun Ticket(r: Recap, isMe: Boolean, onShare: () -> Unit) {
     Kicker("That's a wrap", Gel.amber)
     Box(Modifier.width(280.dp).clip(RoundedCornerShape(14.dp)).background(Gel.light).padding(18.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("ADMIT ONE", style = T.body(11f, 800).copy(letterSpacing = 3.sp), color = Color(0xFF6B4A0E))
-            Text("${r.year}", style = T.wordmark(56f), color = Color(0xFF2A1A04))
-            r.persona?.let { Text(it.title, style = T.body(18f, 800), color = Color(0xFF2A1A04)) }
-            Canvas(Modifier.fillMaxWidth().height(2.dp)) { var x = 0f; while (x < size.width) { drawLine(Color(0xFF6B4A0E), Offset(x, 0f), Offset(x + 8f, 0f), 2f); x += 16f } }
-            Row { Column(Modifier.weight(1f)) { Text(hoursLabel(r.minutes), style = T.body(20f, 800), color = Color(0xFF2A1A04)); Text("watched", style = T.caption, color = Color(0xFF6B4A0E)) }
-                Column(Modifier.weight(1f)) { Text("${(r.episodes ?: 0).grouped}", style = T.body(20f, 800), color = Color(0xFF2A1A04)); Text("episodes", style = T.caption, color = Color(0xFF6B4A0E)) } }
-            r.topShows?.firstOrNull()?.let { Text("Show of the year: ${it.title}", style = T.body(13f, 700), color = Color(0xFF2A1A04), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            Text("ADMIT ONE", style = T.body(11f, 800).copy(letterSpacing = 3.sp), color = Gel.ticketMuted)
+            Text("${r.year}", style = T.wordmark(56f), color = Gel.ticketInk)
+            r.persona?.let { Text(it.title, style = T.body(18f, 800), color = Gel.ticketInk) }
+            Canvas(Modifier.fillMaxWidth().height(2.dp)) { var x = 0f; while (x < size.width) { drawLine(Gel.ticketMuted, Offset(x, 0f), Offset(x + 8f, 0f), 2f); x += 16f } }
+            Row { Column(Modifier.weight(1f)) { Text(hoursLabel(r.minutes), style = T.body(20f, 800), color = Gel.ticketInk); Text("watched", style = T.caption, color = Gel.ticketMuted) }
+                Column(Modifier.weight(1f)) { Text("${(r.episodes ?: 0).grouped}", style = T.body(20f, 800), color = Gel.ticketInk); Text("episodes", style = T.caption, color = Gel.ticketMuted) } }
+            r.topShows?.firstOrNull()?.let { Text("Show of the year: ${it.title}", style = T.body(13f, 700), color = Gel.ticketInk, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
     }
     Row(Modifier.clip(CircleShape).background(Gel.amber).clickable(onClick = onShare).padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Filled.Share, null, tint = Color(0xFF221703)); Text("Share ${if (isMe) "my" else "their"} year", style = T.headline, color = Color(0xFF221703))
+        Icon(Icons.Filled.Share, null, tint = Gel.onAmber); Text("Share ${if (isMe) "my" else "their"} year", style = T.headline, color = Gel.onAmber)
     }
     Soft("Text only — nothing names your server.")
 }

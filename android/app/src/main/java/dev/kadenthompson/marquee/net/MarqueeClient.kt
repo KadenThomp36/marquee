@@ -84,8 +84,6 @@ class MarqueeClient(val server: PairedServer, private val http: OkHttpClient = H
     suspend inline fun <reified T> post(path: String, body: JsonObject? = null): T =
         post(path, body, serializer())
 
-    suspend inline fun <reified T> delete(path: String): T = delete(path, serializer())
-
     /** POST where the answer doesn't matter beyond "it worked". */
     suspend fun send(path: String, body: JsonObject? = null) {
         execute(request(path).post((body ?: JsonObject(emptyMap())).toString().toRequestBody(Http.jsonType)).build())
@@ -103,9 +101,6 @@ class MarqueeClient(val server: PairedServer, private val http: OkHttpClient = H
         val payload = (body ?: JsonObject(emptyMap())).toString().toRequestBody(Http.jsonType)
         return decode(execute(request(path).post(payload).build()), s)
     }
-
-    suspend fun <T> delete(path: String, s: KSerializer<T>): T =
-        decode(execute(request(path).delete().build()), s)
 
     /** Multipart upload — avatars, banners, TV Time and Goodreads imports. */
     suspend fun upload(path: String, bytes: ByteArray, filename: String, mime: String): JsonElement {

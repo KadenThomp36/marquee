@@ -9,6 +9,4 @@
     <string name="widget_loading">Marquee</string>
     <string name="shortcut_upnext">Up Next</string>
     <string name="shortcut_search">Search</string>
-    <string name="shortcut_library">Library</string>
-    <string name="shortcut_reading">Reading</string>
 </resources>
