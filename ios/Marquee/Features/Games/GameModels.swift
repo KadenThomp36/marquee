@@ -46,7 +46,6 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
     var publisher: String?
     var franchise: String?
     var platforms: [String]?
-    var themes: [String]?
     var modes: [String]?
     var screens: [String]?
     var ttb: TimeToBeat?
@@ -54,19 +53,17 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
     var releaseDate: String?
     var lastPlayedAt: String?
     var recentMinutes: Int?
-    var recentSessions: Int?
     var last: LastPlay?
     /// Search only: the server's relevance, for ordering sections.
     var rank: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, title, cover, year, minutes, state, platform, summary, backdrop, genres, developer,
-             publisher, franchise, platforms, themes, modes, screens, ttb, last, rank
+             publisher, franchise, platforms, modes, screens, ttb, last, rank
         case ttbMain = "ttb_main"
         case releaseDate = "release_date"
         case lastPlayedAt = "last_played_at"
         case recentMinutes = "recent_minutes"
-        case recentSessions = "recent_sessions"
     }
 
     init(from decoder: any Decoder) throws {
@@ -87,7 +84,6 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
         publisher = try? c.decodeIfPresent(String.self, forKey: .publisher)
         franchise = try? c.decodeIfPresent(String.self, forKey: .franchise)
         platforms = try? c.decodeIfPresent([String].self, forKey: .platforms)
-        themes = try? c.decodeIfPresent([String].self, forKey: .themes)
         modes = try? c.decodeIfPresent([String].self, forKey: .modes)
         screens = try? c.decodeIfPresent([String].self, forKey: .screens)
         ttb = try? c.decodeIfPresent(TimeToBeat.self, forKey: .ttb)
@@ -95,14 +91,11 @@ struct TrackedGame: Codable, Sendable, Equatable, Identifiable {
         releaseDate = try? c.decodeIfPresent(String.self, forKey: .releaseDate)
         lastPlayedAt = try? c.decodeIfPresent(String.self, forKey: .lastPlayedAt)
         recentMinutes = try? c.decodeIfPresent(Int.self, forKey: .recentMinutes)
-        recentSessions = try? c.decodeIfPresent(Int.self, forKey: .recentSessions)
         last = try? c.decodeIfPresent(LastPlay.self, forKey: .last)
         rank = try? c.decodeIfPresent(Double.self, forKey: .rank)
     }
 
-    var genreList: [String] {
-        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
+    var genreList: [String] { genres?.commaList ?? [] }
 
     /// Wide art for a hero: the IGDB artwork when there is one.
     var wideArt: String? { backdrop?.isEmpty == false ? backdrop : nil }
@@ -186,10 +179,7 @@ struct GameHouseMember: Codable, Sendable, Equatable, Identifiable {
     let rating: Int?
     let minutes: Int?
     var id: String { username }
-    var person: Person {
-        Person(id: nil, username: username, displayName: displayName, avatar: avatar,
-               banner: nil, features: nil, isAdmin: nil, isMe: false)
-    }
+    var person: Person { Person(username: username, displayName: displayName, avatar: avatar, isMe: false) }
     var stateLabel: String { state.flatMap { GameShelfState(rawValue: $0)?.title } ?? "" }
     enum CodingKeys: String, CodingKey {
         case username, avatar, state, rating, minutes
@@ -231,7 +221,6 @@ struct RiotSummary: Codable, Sendable, Equatable {
         var queues: [Queue]?
 
         var losses: Int { games - wins }
-        var winRate: Double? { games > 0 ? Double(wins) / Double(games) : nil }
     }
     struct TFT: Codable, Sendable, Equatable {
         let games: Int
@@ -307,15 +296,8 @@ struct GamePlaySession: Codable, Sendable, Equatable, Identifiable {
         return win ? .win : .loss
     }
 
-    var title: String {
-        if meta?.product == "lol" { return meta?.champion.map(LeagueArt.displayName) ?? "League match" }
-        if meta?.product == "tft" { return meta?.queue ?? "TFT match" }
-        switch source {
-        case "manual": return "Logged session"
-        case "psn": return "PlayStation"
-        default: return source.capitalized
-        }
-    }
+    /// Only League match rows show a title.
+    var title: String { meta?.champion.map(LeagueArt.displayName) ?? "League match" }
 
     var sourceLabel: String {
         switch source {
@@ -399,21 +381,14 @@ func gameTime(_ minutes: Int) -> String {
     Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
 }
 
-/// "2h 40m", "45m" — sittings and match totals, where a dozen sit in a column.
-func leagueTime(_ minutes: Int) -> String {
-    let hours = minutes / 60, rest = minutes % 60
-    if hours == 0 { return "\(rest)m" }
-    return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
-}
-
 /// "31 h", "45 min" — whole hours once there are a few of them, for stat strips and tiles.
 func gameHours(_ minutes: Int) -> String {
-    if minutes < 60 { return "\(minutes) min" }
-    if minutes < 600 {
-        let hours = (Double(minutes) / 6).rounded() / 10
-        return hours == hours.rounded() ? "\(Int(hours)) h" : String(format: "%.1f h", hours)
-    }
-    return "\(Int((Double(minutes) / 60).rounded()).formatted()) h"
+    minutes < 60 ? "\(minutes) min" : gameHours(hours: Double(minutes) / 60)
+}
+
+func gameHours(hours: Double) -> String {
+    let shown = hours < 10 ? (hours * 10).rounded() / 10 : hours.rounded()
+    return shown == shown.rounded() ? "\(Int(shown).formatted()) h" : String(format: "%.1f h", shown)
 }
 
 struct GameSessionRequest: Encodable, Sendable {

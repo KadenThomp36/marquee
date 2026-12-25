@@ -41,12 +41,6 @@ enum Scrim {
         LinearGradient(stops: stops(from: 1, to: 0, start: start, end: end),
                        startPoint: .top, endPoint: .bottom)
     }
-
-    /// The reverse: clear down to `start`, solid from `end`.
-    static func fadeIn(start: Double, end: Double) -> LinearGradient {
-        LinearGradient(stops: stops(from: 0, to: 1, start: start, end: end),
-                       startPoint: .top, endPoint: .bottom)
-    }
 }
 
 /// The faint wash of backdrop art behind a film, show or episode hero.

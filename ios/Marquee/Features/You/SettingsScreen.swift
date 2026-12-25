@@ -302,15 +302,7 @@ struct SettingsScreen: View {
                         Toggle(isOn: Binding(
                             get: { pref.enabled },
                             set: { value in Task { await setPref(pref, enabled: value) } })) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(pref.label)
-                                    .font(MarqueeFont.body(13.5, .semibold, relativeTo: .caption))
-                                    .foregroundStyle(Color.mqInk)
-                                Text(pref.help)
-                                    .font(.mqCaption)
-                                    .foregroundStyle(Color.mqInkMuted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            featureLabel(pref.label, pref.help)
                         }
                         .tint(Color.mqBrassFill)
 
@@ -474,9 +466,8 @@ struct SettingsScreen: View {
 
     private func setPref(_ pref: NotificationPref, enabled: Bool) async {
         guard let client = session.client else { return }
-        // Turning a preference on is the moment to ask. Nothing asked before, so the
-        // app had permission for exactly none of this and every notification it raised
-        // was dropped on the floor.
+        // Turning a preference on is the moment to ask. Nothing else does, and without
+        // permission every notification is dropped.
         if enabled {
             let granted = await Notifications.shared.requestPermission()
             notificationsBlocked = !granted

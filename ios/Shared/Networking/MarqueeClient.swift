@@ -67,7 +67,7 @@ public struct MarqueeClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // Several endpoints read the body unconditionally, so an empty POST still
         // has to carry `{}` rather than nothing at all.
-        req.httpBody = try body.map { try JSONEncoder().encode(AnyEncodable($0)) } ?? Data("{}".utf8)
+        req.httpBody = try body.map { try JSONEncoder().encode($0) } ?? Data("{}".utf8)
         return try await send(req, as: T.self)
     }
 
@@ -118,24 +118,34 @@ public struct MarqueeClient: Sendable {
     }
 
     private func send<T: Decodable & Sendable>(_ req: URLRequest, as type: T.Type) async throws -> T {
+        do {
+            return try await Self.perform(req, on: session)
+        } catch APIError.http(401, _) {
+            throw APIError.unauthorized
+        }
+    }
+
+    /// One round trip. Pairing calls this without a token, where a 401 is a wrong
+    /// password and its detail says so, not a session that expired.
+    static func perform<T: Decodable & Sendable>(_ req: URLRequest,
+                                                 on session: URLSession) async throws -> T {
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: req)
         } catch let error as URLError {
-            throw APIError.offline(Self.reason(for: error))
+            throw APIError.offline(reason(for: error))
         }
         guard let http = response as? HTTPURLResponse else { throw APIError.notMarquee }
-        if http.statusCode == 401 { throw APIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else {
-            throw APIError.http(status: http.statusCode, detail: Self.detail(from: data, status: http.statusCode))
+            throw APIError.http(status: http.statusCode, detail: detail(from: data, status: http.statusCode))
         }
         if T.self == Empty.self, let empty = Empty() as? T { return empty }
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             let expected = String(describing: T.self)
-            Self.logger.error("couldn't decode \(expected, privacy: .public): \(Self.mismatch(error), privacy: .public)")
+            logger.error("couldn't decode \(expected, privacy: .public): \(mismatch(error), privacy: .public)")
             throw APIError.decoding(expected)
         }
     }
@@ -186,16 +196,6 @@ public struct Empty: Codable, Sendable, Equatable {
     public func encode(to encoder: any Encoder) throws {}
 }
 
-/// Type-erasing shim so `post(body:)` can take any Encodable without generics
-/// leaking into every call site.
-struct AnyEncodable: Encodable {
-    private let encodeTo: @Sendable (any Encoder) throws -> Void
-    init(_ wrapped: some Encodable & Sendable) {
-        encodeTo = { encoder in try wrapped.encode(to: encoder) }
-    }
-    func encode(to encoder: any Encoder) throws { try encodeTo(encoder) }
-}
-
 public extension URLSession {
     /// One session for the whole app: no cookies (the token is the credential and a
     /// stray `sid` cookie would only confuse things), no URL cache of API responses
@@ -204,7 +204,6 @@ public extension URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
-        config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 120
         return URLSession(configuration: config)
@@ -213,7 +212,7 @@ public extension URLSession {
 
 extension Data {
     mutating func append(_ string: String) {
-        if let data = string.data(using: .utf8) { append(data) }
+        append(Data(string.utf8))
     }
 }
 

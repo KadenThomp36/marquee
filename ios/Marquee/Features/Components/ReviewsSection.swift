@@ -13,7 +13,6 @@ struct ReviewsSection: View {
     var subject = "this"
 
     @Environment(Session.self) private var session
-    @Environment(SpoilerGate.self) private var gate
     @State private var reviews: [Review] = []
     @State private var external: [ExternalReview] = []
     @State private var editing: EditingReview?
@@ -210,12 +209,10 @@ private struct ReviewCard: View {
             }
 
             if let body = review.body, !body.isEmpty {
-                Group {
-                    Text(body)
-                        .font(.mqBody)
-                        .foregroundStyle(Color.mqInkSoft)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                Text(body)
+                    .font(.mqBody)
+                    .foregroundStyle(Color.mqInkSoft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if let replies = review.replies, !replies.isEmpty {
@@ -301,6 +298,20 @@ private struct ExternalReviewCard: View {
 
 // MARK: - Editors
 
+private extension View {
+    /// The box a review or a reply is typed into.
+    func mqEditorField(minHeight: CGFloat) -> some View {
+        font(.mqBody)
+            .foregroundStyle(Color.mqInk)
+            .scrollContentBackground(.hidden)
+            .frame(minHeight: minHeight)
+            .padding(10)
+            .background(Color.mqPanel, in: .rect(cornerRadius: MQ.radiusSmall))
+            .overlay(RoundedRectangle(cornerRadius: MQ.radiusSmall)
+                .strokeBorder(Color.mqHairline, lineWidth: 1))
+    }
+}
+
 private struct ReviewEditor: View {
     let draft: EditingReview
     let save: (Int?, String) async -> Void
@@ -326,14 +337,7 @@ private struct ReviewEditor: View {
                     }
 
                     TextEditor(text: $text)
-                        .font(.mqBody)
-                        .foregroundStyle(Color.mqInk)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 140)
-                        .padding(10)
-                        .background(Color.mqPanel, in: .rect(cornerRadius: MQ.radiusSmall))
-                        .overlay(RoundedRectangle(cornerRadius: MQ.radiusSmall)
-                            .strokeBorder(Color.mqHairline, lineWidth: 1))
+                        .mqEditorField(minHeight: 140)
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
                                 Text("What did you think?")
@@ -394,14 +398,7 @@ private struct ReplyEditor: View {
                         .font(.mqSub)
                         .foregroundStyle(Color.mqInkMuted)
                     TextEditor(text: $text)
-                        .font(.mqBody)
-                        .foregroundStyle(Color.mqInk)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 110)
-                        .padding(10)
-                        .background(Color.mqPanel, in: .rect(cornerRadius: MQ.radiusSmall))
-                        .overlay(RoundedRectangle(cornerRadius: MQ.radiusSmall)
-                            .strokeBorder(Color.mqHairline, lineWidth: 1))
+                        .mqEditorField(minHeight: 110)
                     if let failure {
                         Label(failure, systemImage: "exclamationmark.triangle")
                             .font(.mqCaption)

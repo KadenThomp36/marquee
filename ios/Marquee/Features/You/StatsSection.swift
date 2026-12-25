@@ -229,9 +229,9 @@ struct StatsSection: View {
 
     private func caption(for cells: [[Int]]) -> String {
         let total = cells.reduce(0) { $0 + ($1.count > 2 ? $1[2] : 0) }
-        guard total > 0 else { return "no watches recorded for this range" }
-        let peak = cells.max { ($0.count > 2 ? $0[2] : 0) < ($1.count > 2 ? $1[2] : 0) }
-        guard let peak, peak.count > 2 else { return "when you watch" }
+        guard total > 0,
+              let peak = cells.max(by: { ($0.count > 2 ? $0[2] : 0) < ($1.count > 2 ? $1[2] : 0) })
+        else { return "no watches recorded for this range" }
         return "busiest \(WatchClock.weekdayNames[peak[0] % 7]) around \(WatchClock.hourLabel(peak[1]))"
     }
 
@@ -376,12 +376,14 @@ struct StatsSection: View {
                                     .foregroundStyle(Color.mqInk)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
-                                Text("\(title.rating)")
-                                    .font(MarqueeFont.body(14, .bold, relativeTo: .caption))
-                                    .foregroundStyle(Color.mqRating(title.rating))
-                                Text("/10")
-                                    .font(.mqCaption)
-                                    .foregroundStyle(Color.mqInkMuted)
+                                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                    Text("\(title.rating)")
+                                        .font(MarqueeFont.body(14, .bold, relativeTo: .caption))
+                                        .foregroundStyle(Color.mqRating(title.rating))
+                                    Text("/10")
+                                        .font(.mqCaption)
+                                        .foregroundStyle(Color.mqInkMuted)
+                                }
                             }
                             .padding(.vertical, 7)
                             .accessibilityElement(children: .combine)
@@ -534,13 +536,10 @@ struct WatchClock: View {
                                "Thursday", "Friday", "Saturday"]
     private static let short = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
-    static func hourLabel(_ hour: Int) -> String {
-        switch hour {
-        case 0: "12 AM"
-        case 12: "12 PM"
-        case ..<12: "\(hour) AM"
-        default: "\(hour - 12) PM"
-        }
+    /// "6 PM", or "6p" where it's a tick on a narrow axis.
+    static func hourLabel(_ hour: Int, compact: Bool = false) -> String {
+        let half = hour < 12 ? (compact ? "a" : " AM") : (compact ? "p" : " PM")
+        return "\(hour % 12 == 0 ? 12 : hour % 12)\(half)"
     }
 
     private var grid: [[Int]] {

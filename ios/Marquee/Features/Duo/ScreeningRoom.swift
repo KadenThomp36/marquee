@@ -497,7 +497,7 @@ struct ScreeningRoom: View {
     }
 
     private func step(_ delta: Int) {
-        guard !queue.isEmpty, let show = current,
+        guard let show = current,
               let index = queue.firstIndex(where: { $0.id == show.id }) else { return }
         let next = (index + delta + queue.count) % queue.count
         withAnimation(.easeInOut(duration: 0.3)) { showID = queue[next].id }
@@ -580,6 +580,30 @@ struct Showtime {
     }
 }
 
+/// The ring both clocks fill, with their numbers stacked in the middle.
+private struct ClockRing<Centre: View>: View {
+    let fraction: Double
+    let diameter: CGFloat
+    var glow = Color.clear
+    var glowRadius: CGFloat = 0
+    @ViewBuilder var centre: Centre
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.mqBrassDim.opacity(0.5), lineWidth: 10)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(Color.mqBrassFill, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .shadow(color: glow, radius: glowRadius)
+            VStack(spacing: 4) { centre }
+                .padding(diameter * 0.14)
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
 /// Elapsed time against the episode's length, as a ring that fills.
 private struct ShowtimeClock: View {
     let showtime: Showtime
@@ -591,29 +615,18 @@ private struct ShowtimeClock: View {
             let fraction = elapsed.flatMap { e in showtime.runtime.map { min(e / $0, 1) } } ?? 0
             let done = fraction >= 1
 
-            ZStack {
-                Circle()
-                    .stroke(Color.mqBrassDim.opacity(0.5), lineWidth: 10)
-                Circle()
-                    .trim(from: 0, to: fraction)
-                    .stroke(Color.mqBrassFill, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: Color.mqBrassFill.opacity(done ? 0.8 : 0.3), radius: done ? 12 : 4)
-
-                VStack(spacing: 4) {
-                    Text(elapsed.map(Self.clock) ?? "0:00")
-                        .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.mqInk)
-                        .contentTransition(.numericText())
-                    Text(caption(elapsed: elapsed, at: context.date, done: done))
-                        .font(.mqCaption)
-                        .foregroundStyle(done ? Color.mqBrass : Color.mqInkSoft)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(diameter * 0.14)
+            ClockRing(fraction: fraction, diameter: diameter,
+                      glow: Color.mqBrassFill.opacity(done ? 0.8 : 0.3), glowRadius: done ? 12 : 4) {
+                Text(elapsed.map(Self.clock) ?? "0:00")
+                    .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.mqInk)
+                    .contentTransition(.numericText())
+                Text(caption(elapsed: elapsed, at: context.date, done: done))
+                    .font(.mqCaption)
+                    .foregroundStyle(done ? Color.mqBrass : Color.mqInkSoft)
+                    .multilineTextAlignment(.center)
             }
-            .frame(width: diameter, height: diameter)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(elapsed == nil ? "Showtime clock, not started"
                                 : "\(Self.clock(elapsed ?? 0)) elapsed")
@@ -652,27 +665,17 @@ private struct SessionClock: View {
         let fraction = session.total.map { $0 > 0 ? min(Double(position) / Double($0), 1) : 0 } ?? 0
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = started.map { max(0, context.date.timeIntervalSince($0)) } ?? 0
-            ZStack {
-                Circle()
-                    .stroke(Color.mqBrassDim.opacity(0.5), lineWidth: 10)
-                Circle()
-                    .trim(from: 0, to: fraction)
-                    .stroke(Color.mqBrassFill, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                VStack(spacing: 4) {
-                    Text(ShowtimeClock.clock(elapsed))
-                        .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.mqInk)
-                    Text(session.total == nil ? "this session"
-                                              : "this session · \(Int((fraction * 100).rounded()))% through")
-                        .font(.mqCaption)
-                        .foregroundStyle(Color.mqInkSoft)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(diameter * 0.14)
+            ClockRing(fraction: fraction, diameter: diameter) {
+                Text(ShowtimeClock.clock(elapsed))
+                    .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.mqInk)
+                Text(session.total == nil ? "this session"
+                                          : "this session · \(Int((fraction * 100).rounded()))% through")
+                    .font(.mqCaption)
+                    .foregroundStyle(Color.mqInkSoft)
+                    .multilineTextAlignment(.center)
             }
-            .frame(width: diameter, height: diameter)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Reading for \(ShowtimeClock.clock(elapsed))")
             .accessibilityValue("\(Int((fraction * 100).rounded())) percent through")

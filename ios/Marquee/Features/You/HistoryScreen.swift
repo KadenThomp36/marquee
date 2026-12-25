@@ -24,7 +24,7 @@ struct HistoryScreen: View {
     var body: some View {
         MarqueeScreen {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     PageHeading(title: "History")
                         .padding(.bottom, 12)
                     Picker("Kind", selection: $tab) {
@@ -268,7 +268,6 @@ private struct DayRule: View {
 /// The full grid behind a profile's watched rail, split by the year you watched it.
 struct WatchedGridScreen: View {
     var username: String?
-    var kind: String
 
     @Environment(Session.self) private var session
     @State private var items: [WatchedItem] = []
@@ -281,16 +280,11 @@ struct WatchedGridScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12) }
     private var who: String { username ?? "me" }
 
     init(username: String?, kind: String) {
         self.username = username
-        self.kind = kind
         _selected = State(initialValue: kind)
     }
 
@@ -370,7 +364,6 @@ struct WatchedGridScreen: View {
             }
         }
         .mqUntitledNavigationBar()
-        .navigationBarTitleDisplayMode(.inline)
         .task(id: selected) { await load() }
     }
 

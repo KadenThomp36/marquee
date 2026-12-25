@@ -86,11 +86,7 @@ struct FilmsShelf: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12) }
 
     private var films: [MovieCard] {
         guard let value = data.value else { return [] }
@@ -258,12 +254,7 @@ private struct FilmTile: View {
                 PosterArt(url: film.poster)
                     .overlay(alignment: .topTrailing) {
                         if let rating = film.rating {
-                            Text("\(rating)/10")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .padding(6)
+                            PosterBadge(text: "\(rating)/10").padding(6)
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
@@ -358,21 +349,10 @@ private struct FilmTile: View {
     @ViewBuilder
     private var quickActions: some View {
         if shelf == .watchlist {
-            tileButton("checkmark", "Mark watched") { await perform("watched") }
+            PosterButton(symbol: "checkmark", label: "Mark watched") {
+                Task { await perform("watched") }
+            }
         }
-    }
-
-    private func tileButton(_ symbol: String, _ label: String,
-                            action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.mqInk)
-                .frame(width: 28, height: 28)
-                .background(.ultraThinMaterial, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 
@@ -390,12 +370,7 @@ struct WatchedTile: View {
                 PosterArt(url: item.poster)
                     .overlay(alignment: .topTrailing) {
                         if let rating = item.rating {
-                            Text("\(rating)/10")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
-                                .padding(6)
+                            PosterBadge(text: "\(rating)/10").padding(6)
                         }
                     }
                     .overlay(alignment: .topLeading) {

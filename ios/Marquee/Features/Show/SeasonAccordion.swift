@@ -273,7 +273,8 @@ struct SeasonStateBadge: View {
     }
 }
 
-/// The long-press sheet: toggle, or correct the date you actually watched it.
+/// The long-press sheet for a watched episode: unmark it, or correct the date you
+/// actually watched it.
 private struct EpisodeActionSheet: View {
     let episode: EpisodeRow
     /// Pushes the episode on the show's own stack: the sheet is too short to hold it.
@@ -295,28 +296,25 @@ private struct EpisodeActionSheet: View {
                     Button {
                         Task { await perform(.toggle); dismiss() }
                     } label: {
-                        Label(episode.watched ? "Mark unwatched" : "Mark watched",
-                              systemImage: episode.watched ? "minus.circle" : "checkmark.circle")
+                        Label("Mark unwatched", systemImage: "minus.circle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .tint(Color.mqBrass)
 
-                    if episode.watched {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Watched on").mqEyebrowStyle()
-                            DatePicker("Watched on", selection: $date,
-                                       in: ...Date(), displayedComponents: .date)
-                                .datePickerStyle(.compact)
-                                .labelsHidden()
-                                .tint(Color.mqBrass)
-                            Button("Save date") {
-                                // Midday, so a timezone nudge can't slide it a day.
-                                let stamp = MQTime.today(date) + "T12:00:00"
-                                Task { await perform(.setDate(stamp)); dismiss() }
-                            }
-                            .buttonStyle(.mqChip)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Watched on").mqEyebrowStyle()
+                        DatePicker("Watched on", selection: $date,
+                                   in: ...Date(), displayedComponents: .date)
+                            .datePickerStyle(.compact)
+                            .labelsHidden()
+                            .tint(Color.mqBrass)
+                        Button("Save date") {
+                            // Midday, so a timezone nudge can't slide it a day.
+                            let stamp = MQTime.today(date) + "T12:00:00"
+                            Task { await perform(.setDate(stamp)); dismiss() }
                         }
+                        .buttonStyle(.mqChip)
                     }
 
                     Button {

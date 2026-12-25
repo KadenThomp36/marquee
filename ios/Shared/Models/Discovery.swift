@@ -64,16 +64,8 @@ public struct Artwork: Codable, Sendable, Hashable, Identifiable {
     public var kind: String
     public var thumb: String?
     public var full: String?
-    public var w: Int?
-    public var h: Int?
-    public var lang: String?
 
     public var id: String { full ?? thumb ?? UUID().uuidString }
-    public var isWide: Bool { kind == "backdrop" }
-    public var aspect: CGFloat {
-        guard let w, let h, h > 0 else { return isWide ? MQ.stillAspect : MQ.posterAspect }
-        return CGFloat(w) / CGFloat(h)
-    }
 }
 
 // MARK: - Where to watch
@@ -86,12 +78,6 @@ public struct WatchProviders: Codable, Sendable, Equatable {
     public var flatrate: [Provider]
     public var rent: [Provider]
     public var buy: [Provider]
-    public var hasAny: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case region, link, flatrate, rent, buy
-        case hasAny = "has_any"
-    }
 }
 
 public struct Provider: Codable, Sendable, Hashable, Identifiable {

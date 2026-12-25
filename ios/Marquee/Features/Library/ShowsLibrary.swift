@@ -389,13 +389,7 @@ struct ShowsShelf: View {
         guard let episode = card.nextEp, let client = session.client else { return }
         punchTick += 1
         undo = nil
-        receipt = PunchReceipt(showID: card.id,
-                               season: episode.season,
-                               number: episode.number,
-                               showTitle: card.displayTitle,
-                               episodeTitle: episode.title,
-                               code: episode.code,
-                               art: card.poster)
+        receipt = PunchReceipt(show: card, episode: episode)
         do {
             let response: MarkResponse = try await client.post(
                 "show/\(card.id)/watch",
@@ -424,7 +418,7 @@ struct ShowsShelf: View {
     /// button until the next sync.
     private func advancedLocally(_ card: ShowCard) -> ShowCard {
         var out = card
-        out.watched = min(card.watched + 1, max(card.aired, card.watched + 1))
+        out.watched = card.watched + 1
         out.remaining = max(card.remaining - 1, 0)
         out.lastWatched = MQTime.stamp()
         out.nextEp = nil
@@ -789,11 +783,9 @@ struct DealSheet: View {
 
 /// The watchlist on its own page — where Home's "On your watchlist" rail leads.
 struct ShowsShelfScreen: View {
-    var shelf: ShowShelf = .watchlist
-
     var body: some View {
         MarqueeScreen {
-            ShowsShelf(initialShelf: shelf)
+            ShowsShelf(initialShelf: .watchlist)
                 .padding(.top, 6)
         }
         .navigationTitle("Your shows")

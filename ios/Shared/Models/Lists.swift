@@ -226,9 +226,3 @@ public struct FavoriteRequest: Codable, Sendable, Equatable {
         case itemID = "item_id"
     }
 }
-
-public struct FavoriteReorder: Codable, Sendable, Equatable {
-    /// `[["show", "1396"], …]` — the server takes the pair as strings.
-    public var order: [[String]]
-    public init(order: [[String]]) { self.order = order }
-}

@@ -26,8 +26,7 @@ struct UpcomingScreen: View {
     }
 
     /// "Tonight", "Tomorrow", "Thursday" — and past the coming week the weekday
-    /// too, since the full date already sits beside it. Using the date for both
-    /// printed "Oct 31, 2026  Oct 31, 2026".
+    /// too, since the full date already sits beside it.
     private func dayTitle(_ stamp: String) -> String {
         let label = MQTime.upcomingLabel(stamp)
         guard label == MQTime.medium(stamp), let date = MQTime.date(from: stamp) else { return label }

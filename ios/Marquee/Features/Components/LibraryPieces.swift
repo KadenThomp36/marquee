@@ -196,10 +196,8 @@ struct HouseholdSummary: Equatable {
         if let first = on.first, let code = first.lastEpCode, bits.count < 2 {
             bits.append("\(first.displayName) is on \(code)")
         }
-        if let first = want.first, bits.count < 2 {
-            bits.append(want.count == 1 && bits.isEmpty
-                        ? "On \(first.displayName)\u{2019}s watchlist too"
-                        : "\(names(want.map(\.displayName))) want\(want.count == 1 ? "s" : "") it too")
+        if !want.isEmpty, bits.count < 2 {
+            bits.append(wantLine(want.map(\.displayName), alone: bits.isEmpty))
         }
         guard !bits.isEmpty else { return nil }
         let faces = (done + on + want).prefix(3).map(\.person)
@@ -218,14 +216,19 @@ struct HouseholdSummary: Equatable {
                         ? "\(first.displayName) watched it\(star(first.rating?.value))"
                         : "\(names(done.map(\.displayName))) watched it")
         }
-        if let first = want.first, bits.count < 2 {
-            bits.append(want.count == 1 && bits.isEmpty
-                        ? "On \(first.displayName)\u{2019}s watchlist too"
-                        : "\(names(want.map(\.displayName))) want\(want.count == 1 ? "s" : "") it too")
+        if !want.isEmpty, bits.count < 2 {
+            bits.append(wantLine(want.map(\.displayName), alone: bits.isEmpty))
         }
         guard !bits.isEmpty else { return nil }
         let faces = (done + want).prefix(3).map(\.person)
         return HouseholdSummary(text: bits.joined(separator: " · "), people: Array(faces))
+    }
+
+    /// `alone` when nothing comes before it on the line.
+    private static func wantLine(_ people: [String], alone: Bool) -> String {
+        people.count == 1 && alone
+            ? "On \(people[0])\u{2019}s watchlist too"
+            : "\(names(people)) want\(people.count == 1 ? "s" : "") it too"
     }
 
     private static func names(_ all: [String]) -> String {
@@ -290,8 +293,7 @@ struct ProviderScoreLine: View {
                             .foregroundStyle(.black)
                             .padding(.horizontal, 3)
                             .padding(.vertical, 1)
-                            .background(Color(red: 0.961, green: 0.773, blue: 0.094),
-                                        in: .rect(cornerRadius: 2.5))
+                            .background(Color.mqIMDb, in: .rect(cornerRadius: 2.5))
                         Text(String(format: "%.1f", imdb)).foregroundStyle(Color.mqInk)
                     }
                     .accessibilityElement(children: .ignore)

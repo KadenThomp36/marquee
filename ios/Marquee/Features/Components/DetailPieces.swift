@@ -15,7 +15,7 @@ struct RatingChip: View {
                     .foregroundStyle(.black)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1.5)
-                    .background(Color(red: 0.961, green: 0.773, blue: 0.094), in: .rect(cornerRadius: 3))
+                    .background(Color.mqIMDb, in: .rect(cornerRadius: 3))
                 Text(String(format: "%.1f", rating))
                     .font(MarqueeFont.body(11.5, .bold, relativeTo: .caption))
                     .foregroundStyle(Color.mqInk)

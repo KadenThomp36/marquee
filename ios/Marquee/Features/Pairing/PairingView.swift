@@ -5,7 +5,6 @@ import SwiftUI
 /// discovery, and no demo mode.
 struct PairingView: View {
     @Environment(Session.self) private var session
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var step: Step = .address
     @State private var address = ""
@@ -314,7 +313,7 @@ struct PairingView: View {
             focus = nil
             step = .method
         } catch {
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -344,12 +343,8 @@ struct PairingView: View {
                       username: response.username ?? username,
                       displayName: response.username ?? username,
                       isAdmin: response.isAdmin ?? false)
-        } catch APIError.http(let status, let detail) where status == 401 {
-            error = detail.isEmpty ? "Wrong username or password." : detail
-        } catch APIError.unauthorized {
-            error = "Wrong username or password."
         } catch {
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -375,7 +370,7 @@ struct PairingView: View {
         } catch {
             code = ""
             focus = .code
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -392,8 +387,8 @@ struct PairingView: View {
         try session.adopt(server: server, me: person)
     }
 
-    /// Pairing happens before there's a client, so these two calls are made by hand.
-    private func post<Body: Encodable & Sendable, Result: Decodable>(
+    /// Pairing happens before there's a token, so before there's a client to post with.
+    private func post<Body: Encodable & Sendable, Result: Decodable & Sendable>(
         _ path: String, body: Body, to base: URL
     ) async throws -> Result {
         var request = URLRequest(url: base.appendingPathComponent(path))
@@ -402,27 +397,7 @@ struct PairingView: View {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 20
         request.httpBody = try JSONEncoder().encode(body)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.marqueeShared.data(for: request)
-        } catch let error as URLError {
-            throw APIError.offline(error.code == .timedOut
-                                   ? "The server didn't answer in time."
-                                   : "Couldn't reach that server.")
-        }
-        guard let http = response as? HTTPURLResponse else { throw APIError.notMarquee }
-        guard (200..<300).contains(http.statusCode) else {
-            let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?
-                .flatMap { $0["detail"] as? String } ?? ""
-            throw APIError.http(status: http.statusCode,
-                                detail: detail.isEmpty ? "That didn't work." : detail)
-        }
-        guard let decoded = try? JSONDecoder().decode(Result.self, from: data) else {
-            throw APIError.decoding(String(describing: Result.self))
-        }
-        return decoded
+        return try await MarqueeClient.perform(request, on: .marqueeShared)
     }
 }
 
@@ -586,7 +561,6 @@ private struct CodeField: View {
             .allowsHitTesting(false)
         }
         .contentShape(.rect)
-        .onTapGesture { focused = true }
         .accessibilityElement()
         .accessibilityLabel("Pairing code")
         .accessibilityValue(code.isEmpty ? "Empty" : code.map(String.init).joined(separator: " "))

@@ -132,7 +132,7 @@ public final class Navigator {
         case "settings":
             return .settings
         case "recap":
-            return parts.count > 1 ? Int(parts[1]).map { .recap(year: $0, username: nil) } ?? nil : nil
+            return parts.count > 1 ? Int(parts[1]).map { .recap(year: $0, username: nil) } : nil
         default:
             return nil
         }

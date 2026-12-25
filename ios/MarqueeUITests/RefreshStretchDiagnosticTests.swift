@@ -3,14 +3,11 @@ import XCTest
 /// Photographs the You page through a full pull-to-refresh, because the banner's
 /// behaviour under the spinner can't be asserted on — it has to be looked at.
 /// Launched with `-mq-slow-refresh` so the spinner stays up for three seconds.
-final class RefreshStretchDiagnosticTests: XCTestCase {
-
-    private var app: XCUIApplication!
+final class RefreshStretchDiagnosticTests: MarqueeUITestCase {
 
     override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-mq-reset-pairing", "-mq-slow-refresh"]
+        super.setUp()
+        app.launchArguments += ["-mq-slow-refresh"]
     }
 
     func testBannerDuringRefreshSpinner() throws {
@@ -21,7 +18,7 @@ final class RefreshStretchDiagnosticTests: XCTestCase {
 
         app.tabBars.buttons["You"].tap()
         sleep(4)                      // profile + banner art
-        attach(app.screenshot().image, name: "40-refresh-00-rest")
+        attach(name: "40-refresh-00-rest")
 
         // Photograph continuously while the main thread performs the pull.
         // app.screenshot() waits for idle; XCUIScreen from another thread doesn't.
@@ -48,54 +45,5 @@ final class RefreshStretchDiagnosticTests: XCTestCase {
             attach(frame, name: String(format: "40-refresh-%02d", index + 1))
         }
         lock.unlock()
-    }
-
-    // MARK: - Helpers
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-        dismissSystemPrompts()
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }   // re-checked: the celebration can auto-dismiss between existence and tap
-    }
-
-    private func dismissSystemPrompts() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [app, springboard] {
-            for label in ["Not Now", "Not now"] {
-                let button = host!.buttons[label]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap()
-                    sleep(1)
-                    return
-                }
-            }
-        }
-    }
-
-    private func attach(_ image: UIImage, name: String) {
-        let shot = XCTAttachment(image: image)
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

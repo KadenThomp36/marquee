@@ -78,9 +78,6 @@ extension View {
 struct FoldLine: Equatable {
     /// The crease plus the margin the system wants kept clear around it.
     var frame: CGRect
-    /// True while the phone is actually bent: anything placed across it now is
-    /// genuinely hard to read.
-    var isActive: Bool
 
     /// A crease running top to bottom — two pages side by side, like a book.
     var isVertical: Bool { frame.height >= frame.width }
@@ -96,7 +93,7 @@ extension GeometryProxy {
         guard let region = reservedRegions(kind: .division, options: [.includeInactive]).first,
               region.frame.intersects(bounds)
         else { return nil }
-        return FoldLine(frame: region.frame, isActive: region.isActive)
+        return FoldLine(frame: region.frame)
     }
 }
 

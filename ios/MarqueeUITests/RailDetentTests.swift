@@ -6,15 +6,7 @@ import XCTest
 /// drag the rail should settle with a card edge on the leading edge rather than a card
 /// sliced arbitrarily. Cards are a known width, so "settled" is measurable — the gap
 /// between the screen edge and the first full card is either ~0 or it isn't.
-final class RailDetentTests: XCTestCase {
-
-    private var app: XCUIApplication!
-
-    override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-mq-reset-pairing"]
-    }
+final class RailDetentTests: MarqueeUITestCase {
 
     func testRailSettlesOnACardEdge() throws {
         let (host, user, secret) = try pairingCredentials()
@@ -48,51 +40,9 @@ final class RailDetentTests: XCTestCase {
             // card right behind it (gutter 18, divider 22, gap 13). What it must not be
             // is somewhere arbitrary in between.
             let gap = first - leading
-            print("RAILDETENT drag=\(distance) gap=\(gap)")
             XCTAssertTrue(gap < 30 || abs(gap - 53) < 4,
                           "Drag \(index + 1) left the leading card \(Int(gap))pt in, "
                           + "so the rail is resting mid-card rather than on an edge")
         }
-    }
-
-    // MARK: - Helpers
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for target in [app, springboard] {
-            for title in ["Not Now", "Not now"] {
-                let button = target!.buttons[title]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap(); sleep(1); break
-                }
-            }
-        }
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }   // re-checked: the celebration can auto-dismiss between existence and tap
-    }
-
-    private func attach(name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

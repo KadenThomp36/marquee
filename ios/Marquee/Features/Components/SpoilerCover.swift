@@ -13,10 +13,6 @@ final class SpoilerGate {
     var earned = false
     var revealed = false
 
-    init(earned: Bool = false) {
-        self.earned = earned
-    }
-
     var hiding: Bool { !earned && !revealed }
 }
 

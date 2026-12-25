@@ -100,8 +100,6 @@ public enum Vault {
     /// A human explanation for the handful of Keychain failures that actually happen.
     public static func explain(_ status: OSStatus) -> String {
         switch status {
-        case errSecSuccess:
-            "Saved."
         case errSecMissingEntitlement:
             "iOS wouldn't let Marquee use the Keychain. The app needs to be signed to store your session."
         case errSecInteractionNotAllowed:

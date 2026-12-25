@@ -121,11 +121,6 @@ public final class OfflineStore: @unchecked Sendable {
         }
     }
 
-    public func clearQueue() {
-        lock.lock(); defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: queueURL)
-    }
-
     /// Unpairing wipes everything — the cache holds titles, posters and watch dates
     /// from the household, and none of it should outlive the pairing.
     public func clearAll() {

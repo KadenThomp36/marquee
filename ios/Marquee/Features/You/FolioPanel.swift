@@ -536,10 +536,10 @@ struct FolioMatchSheet: View {
             .map(String.init).filter { $0.count > 2 && !Self.stop.contains($0) }
         guard !words.isEmpty else { return [] }
         let need = max(1, Int((Double(words.count) / 2).rounded(.up)))
-        return shelf.filter { item in
+        return Array(shelf.filter { item in
             let hay = "\(item.displayTitle) \(item.author ?? "")".lowercased()
             return words.filter { hay.contains($0) }.count >= need
-        }.prefix(6).map { $0 }
+        }.prefix(6))
     }
 
     private func search() async {

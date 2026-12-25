@@ -321,10 +321,9 @@ struct RequestButton: View {
         default:
             VStack(alignment: .leading, spacing: 7) {
                 Button(action: action) {
-                    HStack(spacing: 5) {
-                        RequestStatusPill(label: label, symbol: shown.symbol, tone: shown.tone)
-                    }
-                    .contentShape(.rect)
+                    RequestStatusPill(label: label, symbol: status.shownState.symbol,
+                                      tone: status.shownState.tone)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(label). Opens the request.")
@@ -338,9 +337,6 @@ struct RequestButton: View {
         }
     }
 
-    /// A running download outranks whatever Overseerr calls the request overall.
-    private var shown: RequestState { status.download != nil ? .downloading : status.state }
-
     private var label: String {
         if status.download != nil { return "Downloading" }
         if status.state == .available || status.state == .partial,
@@ -348,17 +344,6 @@ struct RequestButton: View {
             return "Request more"
         }
         return status.state.pillLabel
-    }
-}
-
-/// Live download progress in a single line. Polled only while something is in flight.
-struct DownloadPill: View {
-    let progress: DownloadProgress
-
-    var body: some View {
-        RequestProgressTrack(fraction: progress.fraction, percent: progress.progress,
-                             eta: progress.eta, height: 5)
-            .frame(maxWidth: 210)
     }
 }
 
@@ -506,7 +491,7 @@ struct SeasonRequestSheet: View {
                     .font(MarqueeFont.body(17, .bold, relativeTo: .headline))
                     .foregroundStyle(Color.mqInk)
                 Spacer(minLength: 8)
-                let shown: RequestState = status.download != nil ? .downloading : status.state
+                let shown = status.shownState
                 RequestStatusPill(label: shown.pillLabel, symbol: shown.symbol, tone: shown.tone, compact: true)
             }
             if seasons.count > 1 { SeasonStrip(seasons: seasons) }
@@ -643,7 +628,7 @@ struct SeasonRequestSheet: View {
             try? await Task.sleep(for: .seconds(2))
             await onDone()
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
@@ -673,6 +658,7 @@ struct MovieRequestSheet: View {
                                 .font(MarqueeFont.body(19, .bold, relativeTo: .title3))
                                 .foregroundStyle(Color.mqInk)
                             Spacer(minLength: 8)
+                            let shown = status.shownState
                             RequestStatusPill(label: shown.pillLabel, symbol: shown.symbol, tone: shown.tone)
                         }
 
@@ -732,10 +718,8 @@ struct MovieRequestSheet: View {
         .presentationBackground(Color.mqGround)
     }
 
-    private var shown: RequestState { status.download != nil ? .downloading : status.state }
-
     private var headline: String {
-        switch shown {
+        switch status.shownState {
         case .none: "Not on Plex yet"
         case .available: "Ready to watch"
         case .downloading: "On its way"
@@ -745,7 +729,7 @@ struct MovieRequestSheet: View {
     }
 
     private var explainer: String {
-        switch shown {
+        switch status.shownState {
         case .none: "Ask Overseerr for it and it lands on Plex once it\u{2019}s downloaded. Everyone in the house can see the request."
         case .pending: "Waiting for approval in Overseerr."
         case .processing: "Approved. Radarr is looking for a copy."
@@ -771,7 +755,7 @@ struct MovieRequestSheet: View {
             try? await Task.sleep(for: .seconds(2))
             await onDone()
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }

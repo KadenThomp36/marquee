@@ -8,20 +8,16 @@ public enum MQ {
     public static let radiusSmall: CGFloat = 11
     /// Posters are 2:3, always.
     public static let posterAspect: CGFloat = 2.0 / 3.0
-    /// Stills and backdrops.
-    public static let stillAspect: CGFloat = 16.0 / 9.0
 
     /// The horizontal gutter every screen shares.
     public static let gutter: CGFloat = 18
     /// Gap between cards in a rail.
     public static let railGap: CGFloat = 13
-    /// Width of an Up Next card in a rail. Deliberately the same as `showCardWidth`:
-    /// the two rails sit one above the other and any difference reads as a mistake.
-    public static let upNextWidth: CGFloat = 158
+    /// Width of a card in Home's Up Next, Continue reading and "haven't watched in a
+    /// while" rails. They sit one above the other and any difference reads as a mistake.
+    public static let showCardWidth: CGFloat = 158
     /// Width of a poster tile in a rail.
     public static let tileWidth: CGFloat = 124
-    /// Width of a punch card in the "haven't watched in a while" rail.
-    public static let showCardWidth: CGFloat = 158
     /// Width of a small "what you watched" card.
     public static let watchedWidth: CGFloat = 116
     /// Vertical slack inside a rail's clip so card shadows survive being clipped.
@@ -70,14 +66,5 @@ public extension View {
     func mqPanel(radius: CGFloat = MQ.radiusSmall) -> some View {
         self.background(Color.mqPanel, in: .rect(cornerRadius: radius))
             .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Color.mqHairline, lineWidth: 1))
-    }
-
-    /// Poster art: fixed ratio, clipped, with a faint edge so light-mode art
-    /// doesn't bleed into the page.
-    func mqPosterFrame(radius: CGFloat = MQ.radiusSmall) -> some View {
-        self.aspectRatio(MQ.posterAspect, contentMode: .fill)
-            .clipShape(.rect(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius)
-                .strokeBorder(Color.mqHairline.opacity(0.6), lineWidth: 0.5))
     }
 }

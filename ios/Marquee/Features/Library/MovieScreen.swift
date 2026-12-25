@@ -7,9 +7,7 @@ struct MovieScreen: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.mqTopInset) private var topInset
 
-    private var hasBackdrop: Bool { movie?.info?.backdrop?.isEmpty == false }
     @State private var movie: MovieDetail?
     @State private var providers: WatchProviders?
     @State private var requestStatus: RequestStatus?
@@ -65,104 +63,104 @@ struct MovieScreen: View {
 
     @ViewBuilder
     private func hero(_ movie: MovieDetail) -> some View {
-        ZStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 16) {
-                    Button { showingGallery = true } label: {
-                        PosterArt(url: movie.poster, radius: 14)
-                            .frame(width: MQ.heroPoster(typeSize))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
+                Button { showingGallery = true } label: {
+                    PosterArt(url: movie.poster, radius: 14)
+                        .frame(width: MQ.heroPoster(typeSize))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(movie.displayTitle) poster. Opens the artwork gallery.")
+
+                VStack(alignment: .leading, spacing: 7) {
+                    if let tagline = movie.info?.tagline, !tagline.isEmpty {
+                        Text(tagline)
+                            .font(.mqCaption).italic()
+                            .foregroundStyle(Color.mqInkMuted)
+                            .lineLimit(2)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(movie.displayTitle) poster. Opens the artwork gallery.")
+                    ChipRow {
+                        if let cert = movie.info?.contentRating, !cert.isEmpty {
+                            MetaChip(text: cert)
+                        }
+                        RatingChip(imdb: movie.info?.imdb, tmdbVote: movie.info?.vote)
+                        if let runtime = LibraryFormat.runtime(movie.info?.runtime ?? movie.runtime) {
+                            MetaChip(text: runtime)
+                        }
+                        if let genres = movie.info?.genres, !genres.isEmpty {
+                            MetaChip(text: genres.prefix(2).joined(separator: " · "))
+                        }
+                    }
+                    Text(facts(movie))
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    VStack(alignment: .leading, spacing: 7) {
-                        if let tagline = movie.info?.tagline, !tagline.isEmpty {
-                            Text(tagline)
-                                .font(.mqCaption).italic()
-                                .foregroundStyle(Color.mqInkMuted)
-                                .lineLimit(2)
+                    // Beside the poster, where there's room, rather than in the
+                    // empty band underneath it.
+                    if movie.isWatched {
+                        StarRating(rating: $rating) { value in
+                            Task { await rate(value) }
                         }
-                        ChipRow {
-                            if let cert = movie.info?.contentRating, !cert.isEmpty {
-                                MetaChip(text: cert)
-                            }
-                            RatingChip(imdb: movie.info?.imdb, tmdbVote: movie.info?.vote)
-                            if let runtime = movie.info?.runtime ?? movie.runtime, runtime > 0 {
-                                MetaChip(text: "\(runtime / 60)h \(runtime % 60)m")
-                            }
-                            if let genres = movie.info?.genres, !genres.isEmpty {
-                                MetaChip(text: genres.prefix(2).joined(separator: " · "))
-                            }
-                        }
-                        Text(facts(movie))
-                            .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkSoft)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        // Beside the poster, where there's room, rather than in the
-                        // empty band underneath it.
-                        if movie.isWatched {
-                            StarRating(rating: $rating) { value in
-                                Task { await rate(value) }
-                            }
-                            .padding(.top, 2)
-                        }
+                        .padding(.top, 2)
                     }
                 }
+            }
 
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    Task { await toggleWatched(movie) }
+                } label: {
+                    Label(movie.isWatched ? "Watched" : "Mark watched", systemImage: "checkmark")
+                        .font(.mqSub)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(movie.isWatched ? Color.mqPanelRaised : Color.mqBrassFill)
+                .foregroundStyle(movie.isWatched ? Color.mqInkSoft : Color.mqBrassOnFill)
+
+                if movie.state == nil {
                     Button {
-                        Task { await toggleWatched(movie) }
+                        Task { await setState("watchlist") }
                     } label: {
-                        Label(movie.isWatched ? "Watched" : "Mark watched", systemImage: "checkmark")
+                        Label("Watchlist", systemImage: "bookmark")
                             .font(.mqSub)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(movie.isWatched ? Color.mqPanelRaised : Color.mqBrassFill)
-                    .foregroundStyle(movie.isWatched ? Color.mqInkSoft : Color.mqBrassOnFill)
-
-                    if movie.state == nil {
-                        Button {
-                            Task { await setState("watchlist") }
-                        } label: {
-                            Label("Watchlist", systemImage: "bookmark")
-                                .font(.mqSub)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Color.mqBrass)
-                    }
-
-                    if session.requestConfig?.enabled == true, let status = requestStatus {
-                        RequestButton(status: status) { showingRequestSheet = true }
-                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.mqBrass)
                 }
 
-                ChipRow {
-                    FavoriteChip(itemType: "movie", itemID: movieID)
-                    AddToListChip(itemType: "movie", itemID: movieID, title: movie.displayTitle)
-                    ShareLink(item: shareURL) {
+                if session.requestConfig?.enabled == true, let status = requestStatus {
+                    RequestButton(status: status) { showingRequestSheet = true }
+                }
+            }
+
+            ChipRow {
+                FavoriteChip(itemType: "movie", itemID: movieID)
+                AddToListChip(itemType: "movie", itemID: movieID)
+                if let url = session.webLink("movie/\(movieID)") {
+                    ShareLink(item: url) {
                         Label("Share", systemImage: "square.and.arrow.up")
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.mqChip)
-                    if let imdbID = movie.info?.imdbID, !imdbID.isEmpty,
-                       let url = URL(string: "https://www.imdb.com/title/\(imdbID)/") {
-                        Link(destination: url) {
-                            Label("IMDb", systemImage: "arrow.up.right.square")
-                                .labelStyle(.titleAndIcon)
-                        }
-                        .buttonStyle(.mqChip)
+                }
+                if let imdbID = movie.info?.imdbID, !imdbID.isEmpty,
+                   let url = URL(string: "https://www.imdb.com/title/\(imdbID)/") {
+                    Link(destination: url) {
+                        Label("IMDb", systemImage: "arrow.up.right.square")
+                            .labelStyle(.titleAndIcon)
                     }
-                    if movie.state != nil {
-                        ChipButton(title: "Remove", symbol: "trash", isDestructive: true) {
-                            Task { await setState("none") }
-                        }
+                    .buttonStyle(.mqChip)
+                }
+                if movie.state != nil {
+                    ChipButton(title: "Remove", symbol: "trash", isDestructive: true) {
+                        Task { await setState("none") }
                     }
                 }
             }
-            .padding(.horizontal, MQ.gutter)
-            .padding(.top, 12)
         }
+        .padding(.horizontal, MQ.gutter)
+        .padding(.top, 12)
     }
 
     @ViewBuilder
@@ -187,11 +185,6 @@ struct MovieScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private var shareURL: URL {
-        session.server.map { $0.baseURL.appendingPathComponent("movie/\(movieID)") }
-            ?? URL(string: "https://example.invalid")!
-    }
-
     // MARK: - Actions
 
     private func load() async {
@@ -201,8 +194,6 @@ struct MovieScreen: View {
             movie = fresh
             rating = fresh.myRating
             error = nil
-        } catch let failure as APIError {
-            if movie == nil { error = failure.errorDescription }
         } catch {
             if movie == nil { self.error = error.localizedDescription }
         }

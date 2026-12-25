@@ -12,7 +12,9 @@ public enum ReadingKind: String, Codable, Sendable, CaseIterable {
     public var unitShort: String { self == .book ? "p" : "ch" }
 }
 
-public enum ReadingState: String, Codable, Sendable, CaseIterable {
+/// Not Codable: models keep the server's raw string, so a state newer than this build
+/// reads as nil instead of failing the whole shelf.
+public enum ReadingState: String, Sendable, CaseIterable {
     case want
     case reading
     case finished
@@ -38,14 +40,6 @@ public enum ReadingState: String, Codable, Sendable, CaseIterable {
 
     /// Shelves in the order the Library lists them.
     public static let shelfOrder: [ReadingState] = [.reading, .want, .paused, .finished, .dnf]
-
-    /// A state the server invents after this build shipped must not take the whole
-    /// shelf down with it. Decoding directly falls back to "want"; the `readingState`
-    /// accessors on the models use `init(rawValue:)` and simply return nil.
-    public init(from decoder: any Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = ReadingState(rawValue: raw) ?? .want
-    }
 }
 
 /// How the owner of a title thinks about its progress. The canonical stored value is
@@ -139,8 +133,6 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     /// Newest chapter MangaDex knows about.
     public var latestCh: Int?
     public var latestAt: String?
-    /// The last session or checkpoint on this title.
-    public var lastReadAt: String?
 
     // books
     public var author: String?
@@ -150,7 +142,6 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     public var storyEnd: Int?
     /// "folio" or "you".
     public var storyEndBy: String?
-    public var olid: String?
     public var hcID: Int?
     public var communityRating: Double?
     public var series: String?
@@ -175,10 +166,7 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     public var readingKind: ReadingKind { kind.flatMap(ReadingKind.init(rawValue:)) ?? .book }
     /// Unique across a mixed list — a book and a manga can share an id.
     public var railID: String { "\(readingKind.rawValue):\(id)" }
-    public var genreList: [String] {
-        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
+    public var genreList: [String] { genres?.commaList ?? [] }
 
     /// Chapters out past where you are — manga only.
     public var newChapters: Int {
@@ -246,7 +234,7 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, cover, year, state, progress, mode, author, pages, olid
+        case id, title, cover, year, state, progress, mode, author, pages
         case chapters, volumes, status, origin, genres, series, kind, pace
         case storyEnd = "story_end"
         case storyEndBy = "story_end_by"
@@ -259,7 +247,6 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
         case finishDays = "finish_days"
         case latestCh = "latest_ch"
         case latestAt = "latest_at"
-        case lastReadAt = "last_read_at"
     }
 }
 
@@ -304,7 +291,6 @@ public struct ReadingDetailItem: Codable, Sendable, Equatable {
     public var desc: String?
     /// Comma-separated for a book; AniList returns a joined string too.
     public var genres: String?
-    public var subjects: [String]?
     /// Chapter titles scraped from an Open Library table of contents.
     public var toc: [String]?
     /// `[[chapter number, title], …]` from MangaDex.
@@ -313,16 +299,13 @@ public struct ReadingDetailItem: Codable, Sendable, Equatable {
     public var slug: String?
 
     public var displayTitle: String { title ?? "Untitled" }
-    public var genreList: [String] {
-        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
+    public var genreList: [String] { genres?.commaList ?? [] }
     /// A book's finish line: the story end, else the printed pages.
     public var bookEnd: Int? { storyEndPage(pages: pages, storyEnd: storyEnd) }
 
     enum CodingKeys: String, CodingKey {
         case id, title, cover, year, author, pages, chapters, volumes, status, origin
-        case series, score, desc, genres, subjects, toc, chlist, slug
+        case series, score, desc, genres, toc, chlist, slug
         case storyEnd = "story_end"
         case storyEndBy = "story_end_by"
         case seriesPos = "series_pos"
@@ -390,7 +373,6 @@ public struct ReadingSession: Codable, Sendable, Identifiable, Hashable {
 
     /// Under three minutes isn't a sitting — it's a progress note.
     public var isTimed: Bool { minutes >= 3 }
-    public var isFolio: Bool { source == "folio" }
 
     enum CodingKeys: String, CodingKey {
         case id, date, minutes, from, to, source
@@ -414,10 +396,7 @@ public struct HouseholdRead: Codable, Sendable, Hashable, Identifiable {
         guard let state else { return "" }
         return ReadingState(rawValue: state)?.label ?? state
     }
-    public var person: Person {
-        Person(id: nil, username: username, displayName: displayName, avatar: avatar,
-               banner: nil, features: nil, isAdmin: nil, isMe: false)
-    }
+    public var person: Person { Person(username: username, displayName: displayName, avatar: avatar, isMe: false) }
 
     enum CodingKeys: String, CodingKey {
         case username, avatar, state
@@ -756,8 +735,6 @@ public struct BrowseResponse: Codable, Sendable, Equatable {
     public var header: BrowseHeader?
     public var shelf: [ReadingItem]
     public var more: [BookSearchResult]
-
-    public var isAuthor: Bool { by == "author" }
 }
 
 public struct BrowseHeader: Codable, Sendable, Equatable {
@@ -821,15 +798,11 @@ public struct ReadingTotals: Codable, Sendable, Equatable {
     public var month: Int
     public var year: Int
     public var all: Int
-    public var hoursAll: Double
-    public var hoursMonth: Double
     public var sessions: Int
     public var timedSessions: Int
 
     enum CodingKeys: String, CodingKey {
         case week, month, year, all, sessions
-        case hoursAll = "hours_all"
-        case hoursMonth = "hours_month"
         case timedSessions = "timed_sessions"
     }
 }

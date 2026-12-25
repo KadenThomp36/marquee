@@ -2,16 +2,16 @@ import SwiftUI
 
 /// The profile banner: sharp along the top, dissolving into the page by the bottom.
 ///
-/// Three layers, each eased rather than linear. Linear ramps were what made the old
-/// fade look cheap: every band had a visible start and end, and the colour washed
-/// through a muddy grey on its way to the page.
+/// Three layers, each eased rather than linear. Linear ramps look cheap: every band
+/// has a visible start and end, and the colour washes through a muddy grey on its way
+/// to the page.
 ///
 /// 1. **A progressive blur.** One `.blur()` can only do a single uniform radius, so
 ///    this is the same art at stepped radii. Each level is solid from where it
 ///    fades in all the way to the bottom, and each sits on top of the one before.
 ///    So every point down the banner is fully covered. (Crossfading neighbouring
-///    bands, as before, left the page showing through between them.) The blurs are
-///    opaque, so the art doesn't go see-through at the sides.
+///    bands would let the page show through between them.) The blurs are opaque, so
+///    the art doesn't go see-through at the sides.
 /// 2. **A legibility scrim** behind the name, numbers and buttons, which stay light
 ///    over the art in both appearances.
 /// 3. **A dissolve** of the whole stack into the page, by opacity and not by
@@ -94,8 +94,8 @@ struct ProfileBanner: View {
                    over: full))
         .frame(height: tall)
         // Bottom-aligned in the visible frame, so the extra `bleed` hangs out the
-        // top. Frames don't clip; the mask below re-clips the sides and bottom the
-        // way `.clipped()` used to, while leaving the top open.
+        // top. Frames don't clip; the mask below clips the sides and bottom while
+        // leaving the top open, which `.clipped()` can't do.
         .frame(height: full, alignment: .bottom)
         .mask {
             Color.black.padding(.top, -Self.bleed)

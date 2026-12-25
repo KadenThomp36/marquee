@@ -234,7 +234,7 @@ enum RequestDetailText {
         if sorted.count == 1 { return "Season \(first)" }
         if last - first + 1 == sorted.count { return "Seasons \(first)\u{2013}\(last)" }
         let words = sorted.map(String.init)
-        return "Seasons " + words.dropLast().joined(separator: ", ") + " and " + (words.last ?? "")
+        return "Seasons " + words.dropLast().joined(separator: ", ") + " and \(last)"
     }
 
     /// The file at a glance: "4K · Dolby Vision · HEVC · EAC3 5.1 · 58.2 GB".
@@ -429,7 +429,7 @@ struct RequestDetailsPanel: View {
             await onChanged()
             await load()
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }

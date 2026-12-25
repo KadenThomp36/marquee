@@ -111,7 +111,7 @@ struct ReadingStatsScreen: View {
                             AxisMarks(values: [0, 6, 12, 18]) { value in
                                 AxisValueLabel {
                                     if let hour = value.as(Int.self) {
-                                        Text(hourLabel(hour)).font(.mqCaption)
+                                        Text(WatchClock.hourLabel(hour, compact: true)).font(.mqCaption)
                                     }
                                 }
                             }
@@ -166,15 +166,6 @@ struct ReadingStatsScreen: View {
         if !items.isEmpty { StatTileGrid(tiles: items) }
     }
 
-    private func hourLabel(_ hour: Int) -> String {
-        switch hour {
-        case 0: "12a"
-        case 12: "12p"
-        case ..<12: "\(hour)a"
-        default: "\(hour - 12)p"
-        }
-    }
-
     private func load() async {
         guard let client = session.client else { return }
         await stats.load { try await client.get("reading/stats", as: ReadingStatsResponse.self) }
@@ -200,11 +191,7 @@ struct StatTileGrid: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 150, spacing: 10)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 150, spacing: 10) }
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: 10) {
@@ -234,10 +221,7 @@ struct StatTileGrid: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                // Tinted glass rather than a panel with a coloured stripe down one
-                // edge. The stripe was a separate object sitting against the card
-                // instead of part of it, and it caught the corner radius awkwardly;
-                // the tint carries the same colour through the whole tile.
+                // Tinted all through: a coloured stripe down one edge fights the corner radius.
                 .glassEffect(.regular.tint(tile.tint.opacity(0.18)),
                              in: .rect(cornerRadius: MQ.radius))
                 .accessibilityElement(children: .combine)
@@ -270,8 +254,7 @@ struct ChartReadout: View {
         .padding(.vertical, 6)
         // Opaque panel, not material: a chart annotation renders where a material
         // has no backdrop to sample, and the fallback comes out dark in both
-        // appearances — a black bubble around light-mode black text. The house
-        // rule would have caught this: nothing translucent behind body text.
+        // appearances — a black bubble around light-mode black text.
         .background(Color.mqPanelRaised, in: .rect(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.mqHairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.22), radius: 8, y: 2)

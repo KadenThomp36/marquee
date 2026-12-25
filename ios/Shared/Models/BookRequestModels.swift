@@ -49,8 +49,6 @@ public struct ReleaseSize: Codable, Sendable, Hashable {
 public struct LooseID: Codable, Sendable, Hashable {
     public let value: String
 
-    public init(_ value: String) { self.value = value }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let string = try? container.decode(String.self) { value = string }
@@ -111,7 +109,6 @@ public struct BookRequestChoice: Codable, Sendable, Hashable, Identifiable {
 /// One request, as every endpoint returns it.
 public struct BookRequest: Codable, Sendable, Hashable, Identifiable {
     public var id: Int
-    public var userID: Int?
     public var bookID: Int?
     public var providerID: String?
     public var title: String?
@@ -143,7 +140,6 @@ public struct BookRequest: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, title, author, year, cover, state, message, progress, attempts, mine, copy
         case already, choices
-        case userID = "user_id"
         case bookID = "book_id"
         case providerID = "provider_id"
         case requestedBy = "requested_by"

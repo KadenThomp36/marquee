@@ -455,8 +455,8 @@ struct RecapSlideView: View {
         let best = months.firstIndex(of: peak) ?? 0
         return Column(spacing: 10) {
             Say(text: "The big month was").rise(0)
-            BigNumber(text: MQTime.monthName(best).prefix(3).description, size: 84, gel: slide.gel).rise(1)
-            Unit(text: RecapText.plural(months[safe: best] ?? 0, "episode")).rise(2)
+            BigNumber(text: String(Calendar.current.monthSymbols[best].prefix(3)), size: 84, gel: slide.gel).rise(1)
+            Unit(text: RecapText.plural(peak, "episode")).rise(2)
             HStack(alignment: .bottom, spacing: 5) {
                 ForEach(Array(months.enumerated()), id: \.offset) { slot, value in
                     VStack(spacing: 5) {
@@ -530,7 +530,7 @@ struct RecapSlideView: View {
                     }
                     .frame(width: films.count == 1 ? 160 : 108)
                     .rotationEffect(.degrees(o * (films.count > 3 ? 6 : 8)), anchor: .bottom)
-                    .offset(y: -abs(o) * -6)
+                    .offset(y: abs(o) * 6)
                     .zIndex(-abs(o))
                     .accessibilityElement(children: .combine)
                 }
@@ -975,8 +975,4 @@ private struct Line: Shape {
             p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         }
     }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

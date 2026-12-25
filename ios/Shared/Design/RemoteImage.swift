@@ -78,14 +78,13 @@ struct RemoteImage: View {
 struct FilledArt: View {
     let url: String?
     let height: CGFloat
-    var contentMode: ContentMode = .fill
 
     var body: some View {
         Color.clear
             .frame(height: height)
             .frame(maxWidth: .infinity)
             .overlay {
-                RemoteImage(url: url, contentMode: contentMode)
+                RemoteImage(url: url, contentMode: .fill)
             }
             .clipped()
     }
@@ -95,9 +94,10 @@ struct FilledArt: View {
 struct PosterArt: View {
     let url: String?
     var radius: CGFloat = MQ.radiusSmall
+    var placeholderSymbol = "film"
 
     var body: some View {
-        RemoteImage(url: url, contentMode: .fill, placeholderSymbol: "film")
+        RemoteImage(url: url, contentMode: .fill, placeholderSymbol: placeholderSymbol)
             .aspectRatio(MQ.posterAspect, contentMode: .fit)
             .clipShape(.rect(cornerRadius: radius))
             .overlay(
@@ -114,13 +114,7 @@ struct CoverArt: View {
     var radius: CGFloat = MQ.radiusSmall
 
     var body: some View {
-        RemoteImage(url: url, contentMode: .fill, placeholderSymbol: "book.closed")
-            .aspectRatio(MQ.posterAspect, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(Color.mqHairline.opacity(0.7), lineWidth: 0.5)
-            )
+        PosterArt(url: url, radius: radius, placeholderSymbol: "book.closed")
     }
 }
 

@@ -37,7 +37,6 @@ struct CelebrationView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.openURL) private var openURL
 
     @State private var appeared = false
     @State private var stamped = false
@@ -273,7 +272,7 @@ struct CelebrationView: View {
         FlowLayout(spacing: 9, lineSpacing: 9, alignment: .center) {
             StatPill(value: "\(celebration.episodes)",
                      label: celebration.episodes == 1 ? "episode" : "episodes")
-            StatPill(value: hoursLabel(celebration.minutes), label: "watched")
+            StatPill(value: MQTime.clock(minutes: celebration.minutes), label: "watched")
             if isSeries {
                 StatPill(value: "\(celebration.seasons)",
                          label: celebration.seasons == 1 ? "season" : "seasons")
@@ -307,16 +306,9 @@ struct CelebrationView: View {
         done()
     }
 
-    private func hoursLabel(_ minutes: Int) -> String {
-        minutes >= 60
-            ? "\(minutes / 60)h\(minutes % 60 > 0 ? " \(minutes % 60)m" : "")"
-            : "\(minutes)m"
-    }
-
     private func ordinal(_ n: Int) -> String {
         let suffixes = ["th", "st", "nd", "rd"]
-        let value = n % 100
-        let index = (value >= 11 && value <= 13) ? 0 : min(n % 10, 4)
+        let index = (11...13).contains(n % 100) ? 0 : n % 10
         return "\(n)\(suffixes.indices.contains(index) ? suffixes[index] : "th")"
     }
 }
@@ -349,7 +341,6 @@ private struct StatPill: View {
 /// The slow sweep of house lights behind the card.
 private struct SpotlightRays: View {
     let velvet: Bool
-    @State private var angle: Double = 0
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in

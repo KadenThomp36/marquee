@@ -209,7 +209,7 @@ struct BookBrowseScreen: View {
                                         as: BrowseResponse.self)
             error = nil
         } catch {
-            if data == nil { self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription }
+            if data == nil { self.error = error.localizedDescription }
         }
     }
 
@@ -256,31 +256,13 @@ private struct BrowseTile: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if let score {
-                        Label(String(format: "%.1f", score), systemImage: "star.fill")
-                            .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                            .foregroundStyle(Color.mqBrassOnArt)
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: .capsule)
+                        PosterBadge(text: String(format: "%.1f", score), symbol: "star.fill")
                             .padding(6)
                     }
                 }
                 .overlay(alignment: .topLeading) {
                     if let add {
-                        if added {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Color.mqBrassOnArt)
-                                .frame(width: 28, height: 28)
-                                .background(.ultraThinMaterial, in: .circle)
-                                .padding(6)
-                                .accessibilityLabel("On your shelf")
-                        } else {
-                            VStack(spacing: 6) {
-                                quickAdd("bookmark", "Want to read") { await add(.want) }
-                                quickAdd("book", "Start reading now") { await add(.reading) }
-                            }
-                            .padding(6)
-                        }
+                        QuickAddButtons(added: added, add: add).padding(6)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -307,21 +289,6 @@ private struct BrowseTile: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel([position.map { "Book \($0.dropFirst())" }, title, subtitle]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
-    }
-
-    private func quickAdd(_ symbol: String, _ label: String,
-                          action: @escaping () async -> Void) -> some View {
-        Button {
-            Task { await action() }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Color.mqInk)
-                .frame(width: 28, height: 28)
-                .background(.ultraThinMaterial, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 

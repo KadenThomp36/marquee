@@ -22,10 +22,6 @@ settings:
     # DEVELOPMENT_TEAM comes from Config/Signing.local.xcconfig (gitignored — this
     # repo is public). See Config/Signing.local.xcconfig.example.
     CODE_SIGN_STYLE: Automatic
-    IPHONEOS_DEPLOYMENT_TARGET: "26.2"
-    SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
-    GCC_TREAT_WARNINGS_AS_ERRORS: NO
-    ENABLE_MODULE_VERIFIER: NO
 
 targetTemplates:
   Common:
@@ -91,7 +87,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.kadenthompson.marquee.uitests
         TEST_TARGET_NAME: Marquee
-        SWIFT_STRICT_CONCURRENCY: minimal
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: Marquee

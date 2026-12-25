@@ -24,12 +24,12 @@ struct MainTabView: View {
         TabView(selection: $navigator.selected) {
             Tab("Next", systemImage: "play.rectangle.on.rectangle",
                 value: Navigator.Destination.next) {
-                NextTab()
+                RoutedTab(tab: .next) { WatchNextScreen() }
             }
 
             Tab("Upcoming", systemImage: "calendar",
                 value: Navigator.Destination.upcoming) {
-                UpcomingTab()
+                RoutedTab(tab: .upcoming) { UpcomingScreen() }
             }
 
             Tab("Library", systemImage: "square.stack.fill",
@@ -39,11 +39,11 @@ struct MainTabView: View {
 
             Tab("You", systemImage: "person.crop.circle",
                 value: Navigator.Destination.you) {
-                YouTab()
+                RoutedTab(tab: .you) { ProfileScreen(username: nil) }
             }
 
             Tab(value: Navigator.Destination.search, role: .search) {
-                SearchTab()
+                RoutedTab(tab: .search) { SearchScreen() }
             }
         }
         // Poster art owns the screen while you're scrolling; the bar comes back the

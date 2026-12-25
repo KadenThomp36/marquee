@@ -3,17 +3,7 @@ import XCTest
 /// Screens the app has to survive: the light appearance, accessibility text sizes,
 /// and Reduce Motion. These take screenshots rather than asserting pixel values —
 /// the point is that a person can look at the result and see nothing is clipped.
-final class AppearanceTests: XCTestCase {
-
-    private var app: XCUIApplication!
-
-    override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        // Every test starts from genuinely unpaired, so one test's session can't make
-        // the next one pass (or fail) for the wrong reason.
-        app.launchArguments += ["-mq-reset-pairing"]
-    }
+final class AppearanceTests: MarqueeUITestCase {
 
     override func tearDown() {
         XCUIDevice.shared.appearance = .dark
@@ -106,54 +96,5 @@ final class AppearanceTests: XCTestCase {
             sleep(2)
             attach(name: "16-axxl-\(tab.lowercased())")
         }
-    }
-
-    // MARK: - Helpers
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-        dismissSystemPrompts()
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }   // re-checked: the celebration can auto-dismiss between existence and tap
-    }
-
-    private func dismissSystemPrompts() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [app, springboard] {
-            for label in ["Not Now", "Not now"] {
-                let button = host!.buttons[label]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap()
-                    sleep(1)
-                    return
-                }
-            }
-        }
-    }
-
-    private func attach(name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

@@ -5,14 +5,10 @@ import XCTest
 /// An animation can't be asserted on, so this is a contact sheet: rapid screenshots
 /// across the ~700ms flight, to be looked at. If the stub never appears, or appears
 /// and doesn't move, that shows up immediately.
-final class PunchAnimationTests: XCTestCase {
-
-    private var app: XCUIApplication!
+final class PunchAnimationTests: MarqueeUITestCase {
 
     override func setUp() {
-        continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-mq-reset-pairing"]
+        super.setUp()
         // Ten times slower, so a 700ms flight can actually be photographed. This is
         // UIKit's own debug knob, not anything the app knows about.
         app.launchArguments += ["-UIAnimationDragCoefficient", "10"]
@@ -67,46 +63,5 @@ final class PunchAnimationTests: XCTestCase {
         attach(name: "30-punch-99-after")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@", episode)).firstMatch.exists,
                        "The punched episode should have left the queue")
-    }
-
-    // MARK: - Helpers
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for target in [app, springboard] {
-            for title in ["Not Now", "Not now"] {
-                let button = target!.buttons[title]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap(); sleep(1); break
-                }
-            }
-        }
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }   // re-checked: the celebration can auto-dismiss between existence and tap
-    }
-
-    private func attach(name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

@@ -67,6 +67,8 @@ public extension Color {
     // MARK: partners
     static let mqOverseerr = Color("Overseerr", bundle: .marquee)
     static let mqPlex = Color("PlexGold", bundle: .marquee)
+    /// IMDb's badge yellow. Pinned: it always carries black text, in either appearance.
+    static let mqIMDb = Color(red: 0.961, green: 0.773, blue: 0.094)
 
     // MARK: chart hues
     // The categorical ramp from the web client, CVD-validated against the panel

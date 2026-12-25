@@ -164,7 +164,6 @@ public struct TVHistoryGroup: Codable, Sendable, Identifiable, Hashable {
     /// `[[season, number, title?], …]`
     public var eps: [[HistoryEpisodeField]]
     public var minutes: Int
-    public var lastAt: String?
 
     public var id: String { "\(day):\(showID)" }
     public var episodes: [(season: Int, number: Int, title: String?)] {
@@ -177,7 +176,6 @@ public struct TVHistoryGroup: Codable, Sendable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case day, title, poster, eps, minutes
         case showID = "show_id"
-        case lastAt = "last_at"
     }
 }
 

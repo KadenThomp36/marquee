@@ -14,11 +14,7 @@ struct PersonScreen: View {
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
-    private var columns: [GridItem] {
-
-        MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12)
-
-    }
+    private var columns: [GridItem] { MQ.adaptiveColumns(gridTypeSize, minimum: 104, maximum: 150, spacing: 12) }
 
     var body: some View {
         MarqueeScreen {
@@ -111,8 +107,6 @@ struct PersonScreen: View {
         do {
             person = try await client.get("person/\(personID)", as: PersonDetail.self)
             error = nil
-        } catch let failure as APIError {
-            if person == nil { error = failure.errorDescription }
         } catch {
             if person == nil { self.error = error.localizedDescription }
         }
@@ -132,11 +126,7 @@ private struct CreditTile: View {
                     }
                     .overlay(alignment: .topTrailing) {
                         if let vote = credit.vote, vote > 0 {
-                            Label(String(format: "%.1f", vote), systemImage: "star.fill")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .foregroundStyle(Color.mqBrass)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: .capsule)
+                            PosterBadge(text: String(format: "%.1f", vote), symbol: "star.fill")
                                 .padding(6)
                         }
                     }

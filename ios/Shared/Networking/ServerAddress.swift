@@ -12,16 +12,10 @@ public enum ServerAddress {
     /// second attempt for a local address, which is exactly the intended shape.
     public static func candidates(for input: String) -> [URL] {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
         guard !text.isEmpty else { return [] }
 
         // People paste the page they were looking at; take the origin from it.
-        while text.hasSuffix("/") { text.removeLast() }
-        for suffix in ["/api/build", "/api", "/#", "/#/"] where text.hasSuffix(suffix) {
-            text.removeLast(suffix.count)
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard !text.isEmpty else { return [] }
-
         if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https", url.host != nil {
             return [origin(of: url)].compactMap { $0 }

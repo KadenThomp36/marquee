@@ -148,11 +148,11 @@ struct NowPlayingCard: View {
         return parts.joined(separator: " · ")
     }
 
-    static func relative(_ date: Date) -> String {
+    static func relative(_ date: Date, short: Bool = false) -> String {
         switch MQTime.daysAgo(date) {
         case 0: "today"
         case 1: "yesterday"
-        case let days where days < 7: "\(days) days ago"
+        case let days where days < 7: short ? "\(days)d ago" : "\(days) days ago"
         default: date.formatted(.dateTime.day().month(.abbreviated))
         }
     }

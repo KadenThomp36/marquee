@@ -50,10 +50,7 @@ struct BookStatsScreen: View {
         .mqUntitledNavigationBar()
         .task { await load() }
         .sheet(item: $editing) { sitting in
-            SessionEditorSheet(entry: sitting.logEntry, kind: .book,
-                               mode: ProgressMode(rawValue: stats?.state?.mode ?? "") ?? .pages,
-                               total: stats?.book.bookEnd, chapters: stats?.book.chapters,
-                               pages: stats?.book.pages) {
+            SessionEditorSheet(entry: sitting.logEntry) {
                 await load()
             }
         }
@@ -220,16 +217,14 @@ struct BookStatsScreen: View {
     }
 
     private var empty: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("No sittings yet. Start a session on the book’s page, or read it in Folio — every sitting lands here with its time, pages and chapters.")
-                .font(.mqBody)
-                .foregroundStyle(Color.mqInkSoft)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .mqPanel(radius: MQ.radius)
-        .padding(.horizontal, MQ.gutter)
+        Text("No sittings yet. Start a session on the book’s page, or read it in Folio — every sitting lands here with its time, pages and chapters.")
+            .font(.mqBody)
+            .foregroundStyle(Color.mqInkSoft)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .mqPanel(radius: MQ.radius)
+            .padding(.horizontal, MQ.gutter)
     }
 
     // MARK: - Facing page
@@ -286,8 +281,6 @@ struct BookStatsScreen: View {
         do {
             stats = try await client.get("book/\(bookID)/stats", as: BookStats.self)
             error = nil
-        } catch let failure as APIError {
-            if stats == nil { error = failure.errorDescription }
         } catch {
             if stats == nil { self.error = error.localizedDescription }
         }

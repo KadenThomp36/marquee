@@ -4,14 +4,11 @@ import XCTest
 /// whose frame pokes outside the screen. Horizontal overflow on a vertical page is
 /// invisible in a screenshot — the content is simply clipped — so this is how the
 /// offender gets named.
-final class OverflowDiagnosticTests: XCTestCase {
-
-    private var app: XCUIApplication!
+final class OverflowDiagnosticTests: MarqueeUITestCase {
 
     override func setUp() {
+        super.setUp()
         continueAfterFailure = true
-        app = XCUIApplication()
-        app.launchArguments += ["-mq-reset-pairing"]
     }
 
     func testNothingOverflowsTheShowPage() throws {
@@ -69,36 +66,5 @@ final class OverflowDiagnosticTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "\(label): \(offenders.count) element(s) cross the screen edge:\n"
                       + offenders.prefix(25).joined(separator: "\n"))
-    }
-
-    private func pair(host: String, user: String, secret: String) {
-        let address = app.textFields["pairing.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText(host)
-        app.buttons["pairing.connect"].tap()
-        let signIn = app.buttons["pairing.method.password"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
-        signIn.tap()
-        let usernameField = app.textFields["pairing.username"]
-        XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
-        usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
-        app.buttons["pairing.signIn"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [app, springboard] {
-            for title in ["Not Now", "Not now"] {
-                let button = host!.buttons[title]
-                if button.waitForExistence(timeout: 2), button.isHittable {
-                    button.tap(); sleep(1); break
-                }
-            }
-        }
-        let nice = app.buttons["Nice"]
-        if nice.waitForExistence(timeout: 4), nice.exists, nice.isHittable { nice.tap(); sleep(1) }   // re-checked: the celebration can auto-dismiss between existence and tap
     }
 }

@@ -10,53 +10,60 @@ import SwiftUI
 extension BookRequestPhase {
     var tone: RequestTone {
         switch self {
-        case .finding: .waiting
-        case .downloading, .importing: .working
+        case .finding, .downloading, .importing: .working
         case .done: .ready
         case .pick: .attention
         case .failed: .failed
-        case .cancelled, .unknown: .muted
+        case .cancelled: .muted
+        case .unknown: .waiting
         }
     }
 
     var symbol: String {
         switch self {
         case .finding: "magnifyingglass"
-        case .downloading: "arrow.down.circle.fill"
-        case .importing: "tray.and.arrow.down.fill"
+        case .downloading: "arrow.down.circle"
+        case .importing: "books.vertical"
         case .done: "checkmark.circle.fill"
-        case .pick: "hand.point.up.left.fill"
-        case .failed: "exclamationmark.triangle.fill"
+        case .pick: "hand.point.up.left"
+        case .failed: "exclamationmark.circle"
         case .cancelled: "xmark.circle"
-        case .unknown: "questionmark.circle"
+        case .unknown: "clock"
         }
     }
 
     var label: String {
         switch self {
-        case .finding: "Finding copies"
+        case .finding: "Finding a copy"
         case .downloading: "Downloading"
         case .importing: "Adding to Calibre"
         case .done: "In Calibre"
-        case .pick: "Waiting on you"
-        case .failed: "Didn\u{2019}t work"
+        case .pick: "Choose a copy"
+        case .failed: "No copy yet"
         case .cancelled: "Cancelled"
-        case .unknown: "Unknown"
+        case .unknown: "Requested"
         }
     }
 
     var pill: RequestStatusPill { RequestStatusPill(label: label, symbol: symbol, tone: tone) }
 }
 
+private extension RequestProgressTrack {
+    /// An active request, as the book's page and its details sheet show it.
+    init(_ request: BookRequest) {
+        self.init(fraction: request.phase == .importing ? 1 : request.fraction,
+                  percent: request.phase == .downloading ? request.percent : nil,
+                  note: request.phase == .finding ? "Searching every indexer, about a minute"
+                      : request.message,
+                  tone: .working, indeterminate: request.phase == .finding)
+    }
+}
+
 // MARK: - Card
 
 /// One request: what it is, who asked, where it stands, and what you can do about it.
-///
-/// `compact` drops the cover and the title, for the book's own page where both are
-/// already the hero.
 struct BookRequestCard: View {
     let request: BookRequest
-    var compact = false
     /// Replace the card's request with what the server sent back.
     let onUpdate: (BookRequest) -> Void
 
@@ -73,28 +80,20 @@ struct BookRequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 13) {
-                if !compact {
-                    CoverArt(url: request.cover, radius: 8)
-                        .frame(width: 58)
-                        .saturation(phase == .cancelled ? 0 : 1)
-                }
+                CoverArt(url: request.cover, radius: 8)
+                    .frame(width: 58)
+                    .saturation(phase == .cancelled ? 0 : 1)
                 VStack(alignment: .leading, spacing: 5) {
-                    if compact {
-                        Text(request.isMine ? "You asked for a copy" : "\(request.requestedBy ?? "Someone") asked for a copy")
-                            .font(MarqueeFont.body(15, .bold, relativeTo: .headline))
-                            .foregroundStyle(Color.mqInk)
-                    } else {
-                        Text(request.displayTitle)
-                            .font(MarqueeFont.body(15, .bold, relativeTo: .headline))
-                            .foregroundStyle(Color.mqInk)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        if let byline {
-                            Text(byline)
-                                .font(.mqCaption)
-                                .foregroundStyle(Color.mqInkSoft)
-                                .lineLimit(1)
-                        }
+                    Text(request.displayTitle)
+                        .font(MarqueeFont.body(15, .bold, relativeTo: .headline))
+                        .foregroundStyle(Color.mqInk)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if let byline {
+                        Text(byline)
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqInkSoft)
+                            .lineLimit(1)
                     }
                     phase.pill
                         .padding(.top, 2)
@@ -141,7 +140,6 @@ struct BookRequestCard: View {
 
     private var askedLine: String {
         let when = MQTime.relative(request.createdAt)
-        if compact { return when.isEmpty ? "" : "Asked \(when)" }
         let who = request.isMine ? "You asked" : "\(request.requestedBy ?? "Someone") asked"
         return when.isEmpty ? who : "\(who) \(when)"
     }
@@ -191,7 +189,7 @@ struct BookRequestCard: View {
         let showChoose = phase == .pick && canManage
         let showRetry = (phase == .failed || phase == .pick) && canManage
         let showCancel = phase.isCancellable && request.isMine
-        let showOpen = !compact && request.bookID != nil
+        let showOpen = request.bookID != nil
         if showChoose || showRetry || showCancel || showOpen {
             ChipRow {
                 if showChoose {
@@ -232,7 +230,7 @@ struct BookRequestCard: View {
             let updated = try await client.post("book-requests/\(request.id)/\(verb)", as: BookRequest.self)
             onUpdate(updated)
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
@@ -275,10 +273,8 @@ struct BookRequestControl: View {
                         status(request)
                     } else if inCalibre != nil, !anyway {
                         Button { showingDetails = true } label: {
-                            HStack(spacing: 5) {
-                                RequestStatusPill(label: "In Calibre", symbol: "checkmark.circle.fill", tone: .ready)
-                            }
-                            .contentShape(.rect)
+                            RequestStatusPill(label: "In Calibre", symbol: "checkmark.circle.fill", tone: .ready)
+                                .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("In Calibre. Opens the details.")
@@ -359,31 +355,16 @@ struct BookRequestControl: View {
 
     @ViewBuilder
     private func status(_ request: BookRequest) -> some View {
-        let (label, symbol, tone): (String, String, RequestTone) = switch request.phase {
-        case .finding: ("Finding a copy", "magnifyingglass", .working)
-        case .downloading: ("Downloading", "arrow.down.circle", .working)
-        case .importing: ("Adding to Calibre", "books.vertical", .working)
-        case .done: ("In Calibre", "checkmark.circle.fill", .ready)
-        case .pick: ("Choose a copy", "hand.point.up.left", .attention)
-        case .failed: ("No copy yet", "exclamationmark.circle", .failed)
-        default: ("Requested", "clock", .waiting)
-        }
         Button {
             showingDetails = true
         } label: {
-            HStack(spacing: 5) {
-                RequestStatusPill(label: label, symbol: symbol, tone: tone)
-            }
-            .contentShape(.rect)
+            request.phase.pill
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(label). Opens the request.")
+        .accessibilityLabel("\(request.phase.label). Opens the request.")
         if request.phase.isActive {
-            RequestProgressTrack(fraction: request.phase == .importing ? 1 : request.fraction,
-                                 percent: request.phase == .downloading ? request.percent : nil,
-                                 note: request.phase == .finding ? "Searching every indexer, about a minute"
-                                     : request.message,
-                                 tone: .working, indeterminate: request.phase == .finding)
+            RequestProgressTrack(request)
                 .frame(maxWidth: 260)
         } else if let message = request.message, !message.isEmpty {
             Text(message).font(.mqCaption).foregroundStyle(Color.mqInkSoft)
@@ -426,13 +407,9 @@ struct BookRequestControl: View {
                 notice = created.isMine ? "You'd already asked for this one."
                     : "\(created.requestedBy ?? "Someone") had already asked for this one."
             }
-        } catch let error as APIError {
-            if case .http(404, let detail) = error {
-                failure = detail
-                notFound = true
-            } else {
-                failure = error.errorDescription
-            }
+        } catch APIError.http(404, let detail) {
+            failure = detail
+            notFound = true
         } catch {
             failure = error.localizedDescription
         }
@@ -680,7 +657,7 @@ struct BookRequestsScreen: View {
             requests = list.requests ?? []
             loadError = nil
         } catch {
-            if requests == nil { loadError = (error as? APIError)?.errorDescription ?? error.localizedDescription }
+            if requests == nil { loadError = error.localizedDescription }
         }
     }
 
@@ -740,7 +717,7 @@ struct BookRequestsScreen: View {
                 createdTick += 1
             }
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
@@ -860,7 +837,7 @@ struct CopyPickerSheet: View {
             detail = try await client.get("book-requests/\(request.id)", as: BookRequest.self)
             error = nil
         } catch {
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -875,7 +852,7 @@ struct CopyPickerSheet: View {
             onPicked(updated)
             dismiss()
         } catch {
-            self.error = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -1019,17 +996,7 @@ struct BookRequestDetailSheet: View {
         guard let phase, !(phase == .failed && inCalibre != nil) else {
             return RequestStatusPill(label: "In Calibre", symbol: "checkmark.circle.fill", tone: .ready)
         }
-        let (label, symbol, tone): (String, String, RequestTone) = switch phase {
-        case .finding: ("Finding a copy", "magnifyingglass", .working)
-        case .downloading: ("Downloading", "arrow.down.circle", .working)
-        case .importing: ("Adding to Calibre", "books.vertical", .working)
-        case .done: ("In Calibre", "checkmark.circle.fill", .ready)
-        case .pick: ("Choose a copy", "hand.point.up.left", .attention)
-        case .failed: ("No copy yet", "exclamationmark.circle", .failed)
-        case .cancelled: ("Cancelled", "xmark.circle", .muted)
-        case .unknown: ("Requested", "clock", .waiting)
-        }
-        return RequestStatusPill(label: label, symbol: symbol, tone: tone)
+        return phase.pill
     }
 
     private var byline: String? {
@@ -1041,11 +1008,7 @@ struct BookRequestDetailSheet: View {
     @ViewBuilder
     private var progress: some View {
         if let shown, shown.phase.isActive {
-            RequestProgressTrack(fraction: shown.phase == .importing ? 1 : shown.fraction,
-                                 percent: shown.phase == .downloading ? shown.percent : nil,
-                                 note: shown.phase == .finding ? "Searching every indexer, about a minute"
-                                     : shown.message,
-                                 tone: .working, indeterminate: shown.phase == .finding)
+            RequestProgressTrack(shown)
         } else if let shown, shown.phase == .pick || shown.phase == .failed,
                   let message = shown.message, !message.isEmpty {
             Text(message)
@@ -1176,7 +1139,7 @@ struct BookRequestDetailSheet: View {
             current = updated
             onUpdate(updated)
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 
@@ -1191,7 +1154,7 @@ struct BookRequestDetailSheet: View {
             await onDeleted()
             dismiss()
         } catch {
-            failure = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
