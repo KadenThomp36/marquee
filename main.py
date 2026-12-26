@@ -2509,9 +2509,14 @@ def notify_auto_tracked(con, new_watches):
                    "Played on Plex", f"movie/{mid}")
 
 
+AIRS_TODAY_HOUR = 9        # "airs today" waits for the morning, household time
+
+
 def scan_airing(con):
-    today_s = date.today().isoformat()
-    soon = (date.today() + timedelta(days=14)).isoformat()   # premiere look-ahead window
+    now = datetime.now()       # read once: the scan must not straddle midnight
+    today = now.date()
+    today_s = today.isoformat()
+    soon = (today + timedelta(days=14)).isoformat()   # premiere look-ahead window
     prefs = {}
     for f in con.execute("SELECT user_id, show_id FROM follows WHERE archived=0").fetchall():
         uid = f["user_id"]
@@ -2542,7 +2547,9 @@ def scan_airing(con):
             leads = {max(0, int(x)) for x in str(val or "1").split(",")
                      if x.strip().lstrip("-").isdigit()} or {1}
             for d in sorted(leads):
-                target = (date.today() + timedelta(days=d)).isoformat()
+                if d == 0 and now.hour < AIRS_TODAY_HOUR:
+                    continue
+                target = (today + timedelta(days=d)).isoformat()
                 for e in con.execute("""SELECT season, number, title FROM episodes
                     WHERE show_id=? AND air_date=? AND season>0 ORDER BY season, number""",
                     (f["show_id"], target)).fetchall():
@@ -2588,8 +2595,23 @@ def scan_available(con, seed=False, only_user=None):
                    f"{'show' if mt == 'tv' else 'movie'}/{tmdb}", dedup=f"available:{mt}:{tmdb}", seed=seed)
 
 
+_airs_today = {"sent": None}        # the day the morning scan last ran
+
+
+def airs_today_tick():
+    """The regular scan comes round every half hour from whenever the server started; this
+    one makes "airs today" go out at 9:00, or as soon as the server is back after that."""
+    now = datetime.now()
+    if now.hour < AIRS_TODAY_HOUR or _airs_today["sent"] == now.date():
+        return
+    with db(write=True) as con:
+        scan_airing(con)
+    _airs_today["sent"] = now.date()
+
+
 def notif_scan():
-    with db() as con:
+    # the write lock from the start: two scans at once would both find an alert unsent
+    with db(write=True) as con:
         scan_airing(con)
     with db() as con:          # its own: this one waits on Overseerr before it writes anything
         scan_available(con)
@@ -7114,11 +7136,11 @@ def build_discover(uid):
     rails = [("Trending shows this week", tv_items, "/trending/tv/week", {})]
     rails += [(f"Because you watched {s['title']}", tv_items, f"/tv/{s['id']}/recommendations", {}) for s in seeds]
     rails += [("Popular right now", movie_items, "/movie/popular", {}),
-              ("Trending films", movie_items, "/trending/movie/week", {}),
+              ("Trending movies", movie_items, "/trending/movie/week", {}),
               # vote_count threshold keeps these to recognizable, widely-rated titles
               ("Acclaimed television", tv_items, "/discover/tv",
                {"sort_by": "vote_average.desc", "vote_count.gte": 800, "without_genres": "10767,10763"}),
-              ("Critically adored films", movie_items, "/discover/movie",
+              ("Critically adored movies", movie_items, "/discover/movie",
                {"sort_by": "vote_average.desc", "vote_count.gte": 4000})]
     down = []
 
@@ -7583,7 +7605,7 @@ def recap_persona(d, rhythm):
                           f"{round(weekend * 100)}% of it on Saturdays and Sundays."))
     if watch_min and d["movie_minutes"] / watch_min >= 0.4:
         share = d["movie_minutes"] / watch_min
-        cands.append((share * 2.6, "cinephile", "The Cinephile", f"Films were {round(share * 100)}% of the hours."))
+        cands.append((share * 2.6, "cinephile", "The Cinephile", f"Movies were {round(share * 100)}% of the hours."))
     binge = d.get("binge") or {}
     if binge.get("count", 0) >= 6:
         cands.append((1 + binge["count"] / 10, "binger", "The Binger",
@@ -8626,35 +8648,66 @@ _ov_user_cache = {"at": 0, "map": {}}
 
 
 def overseerr_user_id(url, key, plex_username):
-    """Match a Marquee user's Plex username -> Overseerr user id (cached 1h)."""
-    if not plex_username:
-        return None
-    if time.time() - _ov_user_cache["at"] > 3600 or not _ov_user_cache["map"]:
-        try:
-            r = _http.get(f"{url}/api/v1/user?take=100", headers={"X-Api-Key": key}, timeout=15)
+    """Match a Marquee user's Plex username -> Overseerr user id, or None when Overseerr has
+    nobody by that name. Cached 1h, but a name that isn't there is asked about again after a
+    minute, so someone just added can request. Raises httpx.HTTPError or ValueError when
+    Overseerr can't say: that must never read as "nobody"."""
+    name, age = plex_username.lower(), time.time() - _ov_user_cache["at"]
+    if age > 3600 or (age > 60 and name not in _ov_user_cache["map"]):
+        users, size = {}, 100
+        for page in range(20):
+            r = _http.get(f"{url}/api/v1/user", params={"take": size, "skip": page * size},
+                          headers={"X-Api-Key": key}, timeout=15)
             r.raise_for_status()
-            _ov_user_cache["map"] = {(u.get("plexUsername") or "").lower(): u["id"]
-                                     for u in r.json().get("results", [])}
-            _ov_user_cache["at"] = time.time()
-        except (httpx.HTTPError, ValueError):
-            return None
-    return _ov_user_cache["map"].get(plex_username.lower())
+            d = r.json()
+            if not isinstance(d, dict) or not isinstance(d.get("results"), list):
+                raise ValueError("not a list of users")
+            users.update({u["plexUsername"].lower(): u["id"] for u in d["results"] if u.get("plexUsername")})
+            if len(d["results"]) < size:
+                break
+        _ov_user_cache.update(at=time.time(), map=users)
+    return _ov_user_cache["map"].get(name)
+
+
+# why someone can't request: (what Settings says, what a refused request says)
+REQUESTER_PROBLEMS = {
+    "plex_not_linked": ("Link your Plex account first.",
+                        "Link your Plex account in Settings to request this."),
+    "not_in_overseerr": ("Your Plex account isn't set up in Overseerr. Ask the server's owner to add it.",
+                         "Your Plex account isn't set up in Overseerr yet. Ask the server's owner to add it."),
+    "unavailable": ("Overseerr isn't answering. Try again in a minute.",
+                    "Overseerr isn't answering. Try again in a minute."),
+}
+
+
+def overseerr_requester(url, key, plex_username):
+    """(Overseerr user id, None), or (None, a REQUESTER_PROBLEMS key). A request sent without
+    a user is filed under the API key's owner and approved on the spot, so there is no
+    falling back to that."""
+    if not plex_username:
+        return None, "plex_not_linked"
+    try:
+        oid = overseerr_user_id(url, key, plex_username)
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("overseerr users: %s", _err_text(e))
+        return None, "unavailable"
+    return (oid, None) if oid else (None, "not_in_overseerr")
 
 
 @app.get("/api/overseerr/me")
 def overseerr_me(user=Depends(current_user)):
-    """The Overseerr account this Marquee user maps to (via Plex identity)."""
+    """The Overseerr account this Marquee user maps to (via Plex identity). When there is
+    none, `problem` says which of REQUESTER_PROBLEMS it is and `reason` says it in words."""
     with db() as con:
         url, key = overseerr_cfg(con)
         u = con.execute("SELECT plex_username FROM users WHERE id=?", (user["id"],)).fetchone()
     if not url or not key:
         return {"enabled": False}
-    if not u or not u["plex_username"]:
-        return {"enabled": True, "linked": False, "reason": "Link your Plex account first."}
-    oid = overseerr_user_id(url, key, u["plex_username"])
-    if not oid:
-        return {"enabled": True, "linked": False, "reason": "Overseerr doesn't know your Plex account."}
-    return {"enabled": True, "linked": True, "account": u["plex_username"]}
+    plex = u["plex_username"] if u else None
+    _, problem = overseerr_requester(url, key, plex)
+    if problem:
+        return {"enabled": True, "linked": False, "problem": problem, "reason": REQUESTER_PROBLEMS[problem][0]}
+    return {"enabled": True, "linked": True, "account": plex}
 
 
 def _dl_progress(items):
@@ -8759,9 +8812,9 @@ def make_request(user=Depends(current_user), body=Depends(json_body)):
     payload = {"mediaType": "movie" if item_type == "movie" else "tv", "mediaId": tmdb_id}
     if item_type == "show":
         payload["seasons"] = seasons or "all"     # list of season numbers or "all"
-    oid = overseerr_user_id(url, key, u["plex_username"] if u else None)
-    if oid:
-        payload["userId"] = oid                                # attribute to the requesting user
+    payload["userId"], problem = overseerr_requester(url, key, u["plex_username"] if u else None)
+    if problem:      # always a 400: the web app replaces the text of a 5xx with its own
+        raise HTTPException(400, REQUESTER_PROBLEMS[problem][1])
     try:
         r = httpx.post(f"{url}/api/v1/request", json=payload, headers={"X-Api-Key": key}, timeout=20)
         if r.status_code in (202, 409):      # 202: every season asked for is already in
@@ -11949,6 +12002,7 @@ def startup():
     run_every(12 * 3600, 120, purge_removed_shows, refresh_catalog, refresh_upcoming_movies)
     run_every(75, 90, plex_poll_tick)
     run_every(1800, 150, notif_scan)
+    run_every(60, 150, airs_today_tick)
     run_every(6 * 3600, 25, imdb_tick)
     run_every(3 * 3600, 240, refresh_manga_releases)
     run_every(FOLIO_HEAL_INTERVAL, 40, folio_heal_tick)

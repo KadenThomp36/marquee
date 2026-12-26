@@ -407,6 +407,67 @@ class Watching(Server):
         self.assertEqual(tuple(self.sql("SELECT title, body, link FROM notifications ORDER BY id")[0]),
                          ("Lost airs tomorrow", "Season 1, episode 1: E", "show/7/e/1/1"))
 
+    def at(self, when):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromisoformat(when)
+        self.patch("datetime", Clock)
+
+    def airing_alerts(self):
+        return [r[0] for r in self.sql("SELECT title FROM notifications ORDER BY id")]
+
+    def airs(self, day, leads="0,1"):
+        self.show(episodes=((1, 1),), air=day)
+        self.sql("INSERT INTO follows(user_id,show_id,added_at,archived) VALUES(1,7,'a',0)")
+        self.sql("INSERT INTO watches VALUES(1,7,9,9,'2020-01-01')")
+        self.sql("INSERT INTO notif_prefs(user_id,type,enabled,value) VALUES(1,'airing',1,?)", leads)
+        self.patch("deliver_push", mock.Mock())
+        self.restart()
+        self.addCleanup(self.restart)
+
+    def restart(self):
+        main._airs_today["sent"] = None
+
+    def test_airs_today_waits_for_nine_and_is_sent_once(self):
+        self.airs("2026-12-26")
+        self.at("2026-12-25T00:05:00")
+        main.notif_scan()
+        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow"])      # as early as ever
+        for early in ("2026-12-26T00:05:00", "2026-12-26T08:59:59"):
+            self.at(early)
+            main.notif_scan()
+            main.airs_today_tick()
+        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow"])
+        self.at("2026-12-26T09:00:10")
+        main.airs_today_tick()
+        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow", "Lost airs today"])
+        for later in ("2026-12-26T09:01:10", "2026-12-26T23:59:00", "2026-12-27T00:01:00", "2026-12-27T09:00:10"):
+            self.at(later)
+            self.restart()
+            main.airs_today_tick()
+            main.notif_scan()
+        self.assertEqual(len(self.airing_alerts()), 2)
+
+    def test_airs_today_catches_up_later_that_day_but_not_the_next(self):
+        self.airs("2026-12-26", leads="0")
+        self.at("2026-12-26T14:30:00")          # down at nine
+        main.airs_today_tick()
+        self.assertEqual(self.airing_alerts(), ["Lost airs today"])
+        self.sql("DELETE FROM notifications")
+        self.sql("DELETE FROM notif_sent")
+        self.restart()
+        self.at("2026-12-27T09:30:00")          # down all day: too late to say "today"
+        main.airs_today_tick()
+        self.assertEqual(self.airing_alerts(), [])
+
+    def test_the_two_scans_meeting_at_nine_send_one_alert(self):
+        self.airs("2026-12-26", leads="0")
+        self.at("2026-12-26T09:00:00")
+        with main.ThreadPoolExecutor(6) as pool:
+            list(pool.map(lambda fn: fn(), [main.airs_today_tick, main.notif_scan] * 3))
+        self.assertEqual(self.airing_alerts(), ["Lost airs today"])
+
     def test_the_bell_can_ask_for_just_the_count(self):
         self.sql("INSERT INTO notifications(user_id,title,read_at) VALUES(1,'a',NULL),(1,'b','x'),(1,'c',NULL)")
         self.assertEqual(main.list_notifications(self.user, 0), {"unread": 2, "items": []})
@@ -529,6 +590,8 @@ class Requests(Server):
 
     def test_overseerrs_refusal_reaches_the_person_without_its_address(self):
         self.settings(overseerr_url="http://10.0.0.9", overseerr_key="k")
+        self.patch("overseerr_user_id", lambda *_: 5)
+        self.sql("UPDATE users SET plex_username='ann'")
         for answer, status, words in (((403, {"message": "Series Quota exceeded."}), 400, "Quota"), ((500, {}), 504, "answering")):
             self.patch("post", lambda url, **_: httpx.Response(answer[0], json=answer[1], request=httpx.Request("POST", url)), main.httpx)
             with self.assertRaises(main.HTTPException) as caught:
@@ -536,6 +599,75 @@ class Requests(Server):
             self.assertEqual(caught.exception.status_code, status)
             self.assertIn(words, caught.exception.detail)
             self.assertNotIn("10.0.0.9", caught.exception.detail)
+
+    def overseerr(self, *names, plex="Ann.Plex"):
+        """An Overseerr that knows these Plex usernames. Returns the requests it was sent."""
+        self.settings(overseerr_url="http://o", overseerr_key="k")
+        self.sql("UPDATE users SET plex_username=?", plex)
+        main._ov_user_cache.update(at=0, map={})
+        self.addCleanup(main._ov_user_cache.update, at=0, map={})
+        self.users, sent = [{"id": i, "plexUsername": n} for i, n in enumerate(names, 1)], []
+
+        def get(url, params=None, **_):
+            if self.users is None:
+                raise DOWN
+            skip = params["skip"]
+            return httpx.Response(200, json={"results": self.users[skip:skip + params["take"]]},
+                                  request=httpx.Request("GET", url))
+
+        def post(url, json=None, **_):
+            sent.append(json)
+            return httpx.Response(201, json={}, request=httpx.Request("POST", url))
+        self.patch("get", get, main._http)
+        self.patch("post", post, main.httpx)
+        return sent
+
+    def ask(self, **body):
+        return main.make_request(self.user, {"item_type": "movie", "item_id": 7, **body})
+
+    def refusal(self, **body):
+        with self.assertRaises(main.HTTPException) as caught:
+            self.ask(**body)
+        self.assertEqual(caught.exception.status_code, 400)
+        return caught.exception.detail
+
+    def test_a_request_is_filed_under_whoever_asked(self):
+        sent = self.overseerr("owner", None, "ann.plex")
+        self.assertEqual(self.ask(), {"ok": True, "status": "requested"})
+        self.ask(item_type="show", seasons=[2])
+        self.assertEqual([r["userId"] for r in sent], [3, 3])
+        self.assertEqual(main.overseerr_me(self.user), {"enabled": True, "linked": True, "account": "Ann.Plex"})
+
+    def test_everyone_in_a_long_user_list_is_found(self):
+        sent = self.overseerr(*[f"u{i}" for i in range(150)], "ann.plex")
+        self.ask()
+        self.assertEqual(sent[0]["userId"], 151)
+
+    def test_no_request_without_a_linked_plex_account(self):
+        sent = self.overseerr("owner", None, plex=None)
+        for body in ({}, {"item_type": "show", "seasons": [1]}):
+            self.assertEqual(self.refusal(**body), "Link your Plex account in Settings to request this.")
+        self.assertEqual(sent, [])
+        me = main.overseerr_me(self.user)
+        self.assertEqual((me["linked"], me["problem"]), (False, "plex_not_linked"))
+
+    def test_no_request_for_someone_overseerr_does_not_know(self):
+        sent = self.overseerr("owner")
+        self.assertIn("isn't set up in Overseerr", self.refusal())
+        me = main.overseerr_me(self.user)
+        self.assertEqual((sent, me["linked"], me["problem"]), ([], False, "not_in_overseerr"))
+        # added since: found again without waiting out the hour
+        self.users.append({"id": 9, "plexUsername": "ann.plex"})
+        main._ov_user_cache["at"] -= 61
+        self.ask()
+        self.assertEqual(sent[0]["userId"], 9)
+
+    def test_a_failed_lookup_says_try_again_and_sends_nothing(self):
+        sent = self.overseerr()
+        self.users = None
+        self.assertIn("Try again", self.refusal())
+        me = main.overseerr_me(self.user)
+        self.assertEqual((sent, me["linked"], me["problem"]), ([], False, "unavailable"))
 
     def test_calibre_being_down_is_waited_out_once(self):
         main._cal_down["until"] = 0.0
