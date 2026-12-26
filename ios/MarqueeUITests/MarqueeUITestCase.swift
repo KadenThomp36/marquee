@@ -29,10 +29,10 @@ class MarqueeUITestCase: XCTestCase {
         let usernameField = app.textFields["pairing.username"]
         XCTAssertTrue(usernameField.waitForExistence(timeout: 5))
         usernameField.tap()
-        usernameField.typeText(user)
-        let passwordField = app.secureTextFields["pairing.password"]
-        passwordField.tap()
-        passwordField.typeText(secret)
+        // Return moves on to the password. At large text sizes that field is behind the
+        // keyboard, where a tap meant for it lands on a key.
+        usernameField.typeText(user + "\n")
+        app.secureTextFields["pairing.password"].typeText(secret)
         app.buttons["pairing.signIn"].tap()
 
         XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))

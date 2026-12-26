@@ -29,7 +29,8 @@ struct ContinueReadingCard: View {
         .overlay { CardScrim() }
         .overlay(alignment: .bottom) { info }
         .clipShape(.rect(cornerRadius: MQ.radius))
-        .overlay(alignment: .topLeading) { kindBadge.padding(9) }
+        // Clear of the round button in the other corner.
+        .overlay(alignment: .topLeading) { kindBadge.padding(9).padding(.trailing, 48) }
         .overlay(alignment: .topTrailing) { actionButton.padding(7) }
         .shadow(color: .black.opacity(colorScheme == .light ? 0.12 : 0.3),
                 radius: colorScheme == .light ? 7 : 12,
@@ -76,10 +77,9 @@ struct ContinueReadingCard: View {
     }
 
     private var kindBadge: some View {
-        Group {
-            Text(live != nil ? "Reading now" : (kind == .book ? "Book" : (item.origin?.capitalizedFirst ?? "Manga")))
-        }
+        Text(live != nil ? "Reading now" : (kind == .book ? "Book" : (item.origin?.capitalizedFirst ?? "Manga")))
         .lineLimit(1)
+        .minimumScaleFactor(0.6)
         .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
         .foregroundStyle(.white.opacity(0.9))
         .padding(.horizontal, 7)

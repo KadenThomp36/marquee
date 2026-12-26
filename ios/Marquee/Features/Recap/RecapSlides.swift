@@ -507,7 +507,7 @@ struct RecapSlideView: View {
         let mid = Double(films.count - 1) / 2
         return Column(spacing: 10) {
             Say(text: rated ? (isMe ? "Films you loved" : "Films they loved") : "On the big screen").rise(0)
-            HStack(alignment: .bottom, spacing: films.count > 3 ? -14 : -6) {
+            HStack(alignment: .bottom, spacing: -6) {
                 ForEach(Array(films.enumerated()), id: \.offset) { offset, film in
                     let o = Double(offset) - mid
                     VStack(spacing: 6) {
@@ -528,7 +528,8 @@ struct RecapSlideView: View {
                             .foregroundStyle(RecapGel.inkSoft)
                             .lineLimit(2).multilineTextAlignment(.center)
                     }
-                    .frame(width: films.count == 1 ? 160 : 108)
+                    // Five across have to fit the 360-point canvas with the outer two tilted.
+                    .frame(width: films.count == 1 ? 160 : films.count > 3 ? 68 : 108)
                     .rotationEffect(.degrees(o * (films.count > 3 ? 6 : 8)), anchor: .bottom)
                     .offset(y: abs(o) * 6)
                     .zIndex(-abs(o))
