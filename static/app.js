@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261225e";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261226a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -420,8 +420,26 @@ async function addToListMenu(itemType, itemId, title) {
 
 let SEER = null;   // promise of {enabled, url}, so callers racing on one page share the request
 function ensureSeer() {
-  SEER = SEER || api("/request/config").catch(() => SEER = null);   // a failure is asked again next time
+  SEER = SEER || api("/request/config", { quiet: true }).catch(() => SEER = null);   // a failure is asked again next time
   return SEER;
+}
+/* Who Overseerr files your requests under: {linked}, or {problem, reason}. Only a good answer is
+   kept, since the fix (linking Plex) can happen in another tab. */
+let SEER_ME = null;
+async function seerMe() {
+  if (SEER_ME) return SEER_ME;
+  const me = await api("/overseerr/me", { quiet: true }).catch(() => null);
+  if (me?.linked) SEER_ME = me;
+  return me;
+}
+// Overseerr being down isn't the person's to fix: let them try, and show what the server says
+const seerBlocked = me => !!me && me.enabled && !me.linked && me.problem !== "unavailable";
+const seerFixHTML = me => `<div class="rq-need"><p>${me.problem === "not_in_overseerr" ? esc(me.reason) : "Requests are sent from your Plex account. Link it first."}</p>
+  ${me.problem === "not_in_overseerr" ? "" : `<a class="btn pri" href="#/settings/connections">Link Plex</a>`}</div>`;
+function seerFixSheet(me) {
+  const sh = sheet(`<div class="sh-t">${me.problem === "not_in_overseerr" ? "You can’t request yet" : "Link Plex to request"}</div>
+    ${seerFixHTML(me)}<button class="btn ghost" data-a="close">Close</button>`, { cls: "editor" });
+  sh.el.addEventListener("click", e => { if (e.target.closest("[data-a=close], a")) sh.close(); });
 }
 const OV_ICON = `<svg class="ico ov" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.4" stroke="currentColor" stroke-width="1.9"/><path d="M12 8v5.4M9.4 11.2 12 13.8l2.6-2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const ST_LABEL = { none: "Not on server", pending: "Requested", processing: "Processing", partial: "Partial", available: "On Plex", downloading: "Downloading" };
@@ -495,12 +513,14 @@ function paintReq(slot, itemType, tmdbId, st) {
       slot.innerHTML = `<button class="btn seerbtn">${OV_ICON} Request</button>`;
       slot.querySelector("button").onclick = async () => {
         const b = slot.querySelector("button"); b.disabled = true; b.innerHTML = "Requesting…";
+        const me = await seerMe();
+        if (seerBlocked(me)) { b.disabled = false; b.innerHTML = `${OV_ICON} Request`; if (b.isConnected) seerFixSheet(me); return; }
         try {
           await api("/request", { body: { item_type: itemType, item_id: tmdbId } });
           toast("Requested on Overseerr");
           paintReq(slot, itemType, tmdbId, { status: "pending" });   // optimistic
           setTimeout(() => mountRequest(slot, itemType, tmdbId), 2500);   // real status soon after
-        } catch { b.disabled = false; b.innerHTML = `${OV_ICON} Request`; }
+        } catch { SEER_ME = null; b.disabled = false; b.innerHTML = `${OV_ICON} Request`; }
       };
     }
     // the On Plex / Requested pill opens what's behind it
@@ -512,8 +532,13 @@ function paintReq(slot, itemType, tmdbId, st) {
   const label = status === "available" ? `${I.check} On Plex`
     : status === "none" ? `${OV_ICON} Request` : `${OV_ICON} Manage request`;
   slot.innerHTML = `<button class="btn ${status === "available" ? "onplex" : "seerbtn"}">${label}</button>${st.download ? dlPill(st.download) : ""}`;
-  slot.querySelector("button").onclick = () =>
-    seasonRequestSheet(tmdbId, st, () => mountRequest(slot, itemType, tmdbId));
+  slot.querySelector("button").onclick = async e => {
+    const b = e.currentTarget, open = (st.seasons || []).some(s => s.status === "none");
+    b.disabled = true;
+    const me = open ? await seerMe() : null;
+    b.disabled = false;
+    if (b.isConnected) seasonRequestSheet(tmdbId, st, () => mountRequest(slot, itemType, tmdbId), seerBlocked(me) ? me : null);
+  };
 }
 // one clear state badge per season, the way Overseerr surfaces it
 function reqStateBadge(s) {
@@ -527,9 +552,9 @@ function reqStateBadge(s) {
   const m = M[s.status];
   return m ? `<span class="rq-state ${m[0]}">${m[1]}</span>` : "";
 }
-function seasonRequestSheet(tmdbId, st, done) {
+function seasonRequestSheet(tmdbId, st, done, need) {
   const seasons = st.seasons || [];
-  const canSelect = s => s.status === "none";
+  const canSelect = s => s.status === "none" && !need;
   const anyOpen = seasons.some(canSelect);
   const avail = seasons.filter(s => s.status === "available").length;
   const dling = seasons.filter(s => s.status === "downloading").length;
@@ -553,7 +578,7 @@ function seasonRequestSheet(tmdbId, st, done) {
     <div class="rq-overall ${hcls}"><span class="rq-ohead">${head}</span>${oBar}</div>
     <div class="rq-list">${seasons.map(row).join("") || '<div class="hint">No seasons found.</div>'}</div>
     ${anyOpen ? `<label class="rq-all"><input type="checkbox" id="seasall"><span class="rq-check">${I.check}</span> Select all not on Plex</label>
-    <button class="btn pri" data-a="req" disabled>Request selected</button>` : ""}
+    <button class="btn pri" data-a="req" disabled>Request selected</button>` : need ? seerFixHTML(need) : ""}
     <div class="rqd" id="rqdshow"></div>
     <button class="btn ghost" data-a="cancel">${anyOpen ? "Cancel" : "Close"}</button>`, { cls: "editor rqsheet" });
   reqDetailHTML("show", tmdbId).then(html => {
@@ -588,7 +613,7 @@ function seasonRequestSheet(tmdbId, st, done) {
         a.textContent = "Requested ✓";
         setTimeout(() => { sh.close(); done(); }, 900);
         setTimeout(done, 3500);   // re-confirm from Overseerr in case the first refetch was too early
-      } catch { a.disabled = false; a.textContent = "Request selected"; }
+      } catch { SEER_ME = null; updateBtn(); }
     }
   });
 }
@@ -4333,7 +4358,7 @@ function renderGames(d, animate = true) {
   const T = d.totals || {};
   view.innerHTML = `${libHeadHTML("games")}${gmTabs("shelf")}
     ${total ? `<div class="gm-sum ${rv}"><span><b>${gmHrs(T.minutes)}</b> played</span><span><b>${num(T.finished)}</b> beaten</span>
-      <span><b>${num(total)}</b> on the shelf</span>${(d.accounts || []).map(a => `<a class="gm-acct ${a.last_error ? "err" : ""}" href="#/settings"
+      <span><b>${num(total)}</b> on the shelf</span>${(d.accounts || []).map(a => `<a class="gm-acct ${a.last_error ? "err" : ""}" href="#/settings/connections"
         title="${esc(a.last_error || "Syncing automatically")}" style="--h:${(GM_SRC[a.provider] || GM_SRC.manual)[1]}"><i></i>${esc((GM_SRC[a.provider] || [a.provider])[0])}</a>`).join("")}</div>` : ""}
     ${sec("Playing", g.playing || [], "playing")}
     ${sec("Want to play", g.want || [], "want")}
@@ -4341,8 +4366,8 @@ function renderGames(d, animate = true) {
     ${sec("Beaten", g.finished || [], "finished")}
     ${sec("Dropped", g.dropped || [], "dropped")}
     ${sec("Played", g.played || [], "played")}
-    ${total ? (d.accounts || []).length ? "" : `<a class="lib-pick home-nudge" href="#/settings">${PAD_ICO}<span><b>Play League, TFT or on Steam?</b> Link your account in Settings and play logs itself.</span>${I.chevS}</a>`
-      : `<div class="empty gm-empty">${PAD_ICO}<b>No games yet.</b>Find one in <a class="tlink" href="#/search">Discover</a>, or link Riot or Steam in <a class="tlink" href="#/settings">Settings</a> and what you play shows up here.</div>`}`;
+    ${total ? (d.accounts || []).length ? "" : `<a class="lib-pick home-nudge" href="#/settings/connections">${PAD_ICO}<span><b>Play League, TFT or on Steam?</b> Link your account and play logs itself.</span>${I.chevS}</a>`
+      : `<div class="empty gm-empty">${PAD_ICO}<b>No games yet.</b>Find one in <a class="tlink" href="#/search">Discover</a>, or link Riot or Steam in <a class="tlink" href="#/settings/connections">Connections</a> and what you play shows up here.</div>`}`;
   wireLibHead("games"); wireGmTabs();
   const live = routeGuard(), redraw = () => { if (live()) renderGames(CACHE["/games"] || d, false); };
   view.onclick = async e => {
@@ -4749,7 +4774,7 @@ function gmAccountsHTML(a) {
           <span class="gm-link-acts"><button class="btn" data-gsync="${p}">Sync now</button>
             <button class="btn ghost" data-gunlink="${p}">Unlink</button></span></div>`
         : avail ? `<div class="hint">${help}</div><div class="rowset gm-link-f">${form}<button class="btn" data-glink="${p}">Link</button></div>`
-        : `<div class="hint">Not set up yet. ${ME.is_admin ? "Add its key under Household." : "Ask whoever runs Marquee."}</div>`}
+        : `<div class="hint">Not set up yet. ${ME.is_admin ? "Add its key in <a class=\"tlink\" href=\"#/settings/admin\">Admin</a>." : "Ask whoever runs Marquee."}</div>`}
     </div>`;
   };
   return `<div class="panel gm-panel" id="gmpanel"><h3><span class="h3-ic">${PAD_ICO}</span> Game accounts</h3>
@@ -5727,7 +5752,7 @@ routes.profile = async (username) => {
       ${me ? "" : `<div class="page-head">${crumb("#/profile", "Your profile")}</div>`}
       <div class="prof-hero reveal${p.banner ? " has-banner" : ""}">
         <div class="prof-banner" id="banner">${bannerLayers(p.banner)}</div>
-        ${me ? `<a class="prof-gear" href="#/settings" title="Settings & Plex" aria-label="Settings">${gearIcon()}</a>
+        ${me ? `<a class="prof-gear" href="#/settings" title="Settings" aria-label="Settings">${gearIcon()}</a>
         <button class="banner-edit" id="banneredit" title="Change banner" aria-label="Change banner">${I.image}</button>` : ""}
         <div class="prof-av" id="avwrap">${avatarHTML(p, "xl")}
           ${me ? `<button class="av-edit" id="avedit" title="Change photo">${I.camera}</button>
@@ -5804,8 +5829,9 @@ routes.profile = async (username) => {
   c.refresh(render, errorScreen);
 };
 
-function editProfile(p) {
+function editProfile(p, saved) {
   const live = routeGuard();
+  saved = saved || (() => { if (live()) routes.profile(); });
   const s = sheet(`<div class="sh-t">Edit profile</div>
     <label>Display name</label><input id="dn" value="${esc(p.display_name)}" maxlength="40">
     <label>Username</label><input id="un" value="${esc(p.username)}" autocapitalize="none">
@@ -5824,7 +5850,7 @@ function editProfile(p) {
         ME.username = body.username;
         delete CACHE["/profile"];
         paintAvatars();
-        s.close(); toast("Profile saved"); if (live()) routes.profile();
+        s.close(); toast("Profile saved"); saved();
       });
     }
   });
@@ -5966,7 +5992,7 @@ routes.inbox = async () => {
   if (!data) return;
   const host = $("#nlist"); if (!host) return;
   if (!data.items.length)
-    host.innerHTML = `<div class="empty">Replies to your reviews and news about your shows appear here. <a class="tlink" href="#/settings">Choose what you hear about</a></div>`;
+    host.innerHTML = `<div class="empty">Replies to your reviews and news about your shows appear here. <a class="tlink" href="#/settings/notifications">Choose what you hear about</a></div>`;
   else
     host.innerHTML = data.items.map(n => `
       <a class="notif ${n.read ? "" : "unread"}" href="#/${n.link || ""}">
@@ -7403,7 +7429,7 @@ routes.requests = async () => {
   if (!page.isConnected) return;
   if (!on) {
     page.innerHTML = `<div class="empty">${BRQ_ON === null ? "Couldn’t load book requests. Try again in a moment."
-      : ME.is_admin ? `Book requests aren’t set up. Add the downloader’s address in <a class="tlink" href="#/settings">Settings</a>.`
+      : ME.is_admin ? `Book requests aren’t set up. Add the downloader’s address in <a class="tlink" href="#/settings/admin">Admin settings</a>.`
       : "Book requests aren’t set up. Ask whoever runs Marquee."}</div>`;
     return;
   }
@@ -7550,200 +7576,157 @@ const PLEX_LOGO = `<svg class="plexlogo" viewBox="0 0 24 24" aria-hidden="true">
   <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#1a1a1a"/>
   <path d="M8.2 3.5h4.6L17.2 12l-4.4 8.5H8.2L12.6 12z" fill="#e5a00d"/></svg>`;
 
-/* an import runs on the server whether or not Settings is open: keep asking until it's
+/* an import runs on the server whether or not its page is open: keep asking until it's
    done (to say so), but only write progress into the page while it's on screen */
+const IMPORTS = {};           // element id -> what it last said, for when you come back to the page
 function pollImport(elId, missWord, done) {
+  const say = t => { IMPORTS[elId] = t; const el = document.getElementById(elId); if (el) el.textContent = t; };
   const poll = setInterval(async () => {
     let s;
-    try { s = await api("/import/status"); } catch { return; }
-    const el = document.getElementById(elId);
+    try { s = await api("/import/status", { quiet: true }); } catch { return; }
     if (!ME) { clearInterval(poll); return; }
     const miss = s.errors?.length ? `, ${s.errors.length} ${missWord}` : "";
-    if (el) el.textContent = s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}${s.waiting ? ". Paused until the catalogue answers again." : ""}`
+    say(s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}${s.waiting ? ". Paused until the catalogue answers again." : ""}`
       : s.state === "done" ? `Finished${miss}`
-      : s.error || (s.state === "idle" ? "The import stopped before it finished. Import the same file again." : "That file couldn’t be imported.");
+      : s.error || (s.state === "idle" ? "The import stopped before it finished. Import the same file again." : "That file couldn’t be imported."));
     if (s.state !== "running") { clearInterval(poll); done(s.state); }
   }, 2500);
 }
-routes.settings = async () => {
-  navHere("Settings");
-  const live = routeGuard(), again = () => { if (live()) routes.settings(); };
-  // a change on this page redraws it in place; arriving from elsewhere shows it loading
-  if (!$(".settings-page")) view.innerHTML = `<div class="page-head">${crumb("#/profile", "Profile")}</div>
-    <h1>Settings</h1>${Array.from({ length: 4 }, () => `<div class="sk panel-sk"></div>`).join("")}`;
-  // independent fetches — in parallel, not one after another
-  const get = (path, other = null) => api(path, { quiet: true }).catch(() => other);
-  const feats = ME.features || {}, admin = ME.is_admin;
-  let [plex, oseer, np, imdb, folio, gacc, rgoal, users, reg, rcs, smc, gadm] = await Promise.all([
-    get("/plex/status", {}), get("/overseerr/me", { enabled: false }), get("/notifications/prefs", { prefs: [] }),
-    admin && get("/imdb/status"), feats.books && get("/integrations/folio"), feats.games && get("/games/accounts"),
-    feats.books && get("/reading/goal"),
-    ...(admin ? [get("/users", []), get("/admin/registration", { closed: false }), get("/admin/recap", { release_md: "12-26" }),
-      get("/admin/shelfmark", {}), get("/admin/games")] : [])]);
+
+/* Settings is a list of sections, each with its own address. On a phone the list and a
+   section are separate screens; from 860px they sit side by side, and picking a section
+   there is like switching a tab: Back leaves Settings. */
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const SET_WIDE = matchMedia("(min-width:860px)");
+const setOn = () => ME.features || {};
+const SETTINGS = [
+  { key: "account", title: "Account and devices", about: () => "Name, password, signed-in devices" },
+  { key: "preferences", title: "Preferences", about: () => "Track books, manga and games" },
+  { key: "notifications", title: "Notifications", about: () => "Alerts, reminders" },
+  { key: "connections", title: "Connections", about: () => ["Plex", setOn().books && "Folio", setOn().games && "game accounts"].filter(Boolean).join(", ") },
+  { key: "requests", title: "Requests", about: () => [SEER_ON && "Shows, movies", BRQ_ON && "books"].filter(Boolean).join(", ").replace(/^b/, "B"), show: () => SEER_ON || BRQ_ON },
+  { key: "imports", title: "Imports", about: () => setOn().books ? "TV Time, Goodreads" : "TV Time" },
+  { key: "app", title: "App", about: () => IS_IOS ? "Version" : "Android download, version" },
+  { key: "admin", title: "Admin", about: () => "Household, services, ratings", show: () => ME.is_admin },
+];
+let SEER_ON = false, SET_ALERTS = {}, SET_SEQ = 0;
+// a section and the list's warnings can want the same answer at once
+const _setReq = {};
+const setGet = path => _setReq[path] = _setReq[path]
+  || api(path, { quiet: true }).catch(() => null).finally(() => delete _setReq[path]);   // null: couldn't load
+const setFail = title => `<div class="panel"><h3>${title}</h3><div class="set-fail"><span class="hint">Couldn’t load this.</span>
+  <button class="btn" data-again>Try again</button></div></div>`;
+
+// what needs fixing, said in the list under the section where you'd fix it
+async function settingsAlerts() {
+  const f = setOn(), who = ME;
+  const [plex, folio, games, seer] = await Promise.all([setGet("/plex/status"), f.books && setGet("/integrations/folio"),
+    f.games && setGet("/games/accounts"), SEER_ON && setGet("/overseerr/me")]);
+  if (ME !== who) return;
+  const bad = (games?.accounts || []).filter(a => a.error).map(a => (GM_SRC[a.provider] || [a.provider])[0]);
+  if (plex?.plex_username && !plex.direct_sync) bad.unshift("Plex");
+  if (folio?.enabled && (folio.devices || []).some(d => !d.signed_in)) bad.push("Folio");
+  const wait = folio?.enabled ? (folio.waiting || []).length : 0;
+  SET_ALERTS = {
+    connections: bad.length ? `${bad.join(" and ")} need${bad.length === 1 ? "s" : ""} attention`
+      : wait ? `${wait} book${wait === 1 ? "" : "s"} from Folio to match` : "",
+    requests: seer?.problem === "not_in_overseerr" ? "Your Plex account isn’t in Overseerr" : "",
+  };
+  paintSetNotes();
+}
+// under each section's name: what's in it, or what's wrong with it
+function paintSetNotes() {
+  $$(".set-nav a").forEach(a => {
+    const x = SETTINGS.find(z => z.key === a.dataset.sec), warn = SET_ALERTS[x.key], sub = $("small", a);
+    sub.textContent = warn || x.about();
+    sub.classList.toggle("warn", !!warn);
+  });
+}
+
+routes.settings = async sec => {
+  const live = routeGuard();
+  if (!$(".set-page")) view.innerHTML = `<div class="set-top page-head">${crumb("#/profile", "Profile")}</div>
+    <h1>${SETTINGS.find(x => x.key === sec)?.title || "Settings"}</h1><div class="sk panel-sk"></div>`;
+  const [seer] = await Promise.all([ensureSeer(), brqEnabled()]);     // asked once a session
   if (!live()) return;
-  const nprefs = np.prefs;
-  const LEADS = [["0", "When it airs"], ["1", "1 day before"], ["3", "3 days before"], ["7", "1 week before"]];
-  const notifPanel = `<div class="panel notif-panel"><h3><span class="h3-ic">${I.bell}</span> Notifications</h3>
-    <div class="push-block">
-      <div class="push-head">
-        <div class="pd-txt"><b>Alerts on this device</b><span class="hint" id="pushhint">Checking…</span></div>
-        <button class="switch-btn" id="pushtoggle" role="switch" aria-checked="false" hidden><span></span></button>
-      </div>
-      <button class="btn ghost np-test" id="pushtest" hidden>${I.bell}<span>Send a test</span></button>
-    </div>
-    <div class="notif-prefs">${nprefs.map(p => {
-      const leads = String(p.value ?? "").split(",").map(s => s.trim()).filter(Boolean);
-      return `<div class="np-row ${p.enabled ? "on" : ""}" data-type="${p.type}">
-        <div class="np-main">
-          <div class="np-txt"><b class="np-label">${esc(p.label)}</b><span class="np-help">${esc(p.help)}</span></div>
-          <button class="switch-btn ${p.enabled ? "on" : ""}" role="switch" aria-checked="${p.enabled}" data-np="${p.type}"><span></span></button>
-        </div>
-        ${p.has_days ? `<div class="np-opts ${p.enabled ? "" : "hidden"}">
-          <span class="np-opts-lbl">Remind me</span>
-          <div class="lead-chips">${LEADS.map(([v, l]) =>
-            `<button type="button" class="lead-chip ${leads.includes(v) ? "on" : ""}" data-lead="${v}">${l}</button>`).join("")}</div>
-        </div>` : ""}
-      </div>`;
-    }).join("")}</div></div>`;
-  let usersHtml = "";
-  if (admin) {
-    const [rcm, rcd] = (rcs.release_md || "12-26").split("-").map(Number);
-    usersHtml = `<div class="panel"><h3>Household</h3>
-      <div class="userlist">${users.map(u => `
-        <div class="userrow">
-          ${avatarHTML({ display_name: u.display_name || u.username, username: u.username, avatar: u.avatar }, "md")}
-          <div class="ur-mid"><b>${esc(u.display_name || u.username)}</b>
-            <span class="ur-sub">${["@" + esc(u.username), u.is_admin && "Admin", u.plex_username && "Plex: " + esc(u.plex_username)].filter(Boolean).join(GAP)}</span></div>
-        </div>`).join("")}</div>
-      <label>Add an account</label>
-      <div class="rowset">
-        <input id="nu" placeholder="Username" aria-label="Username" autocapitalize="none" autocomplete="off">
-        <input id="np" placeholder="Password" aria-label="Password" autocomplete="off">
-        <button class="btn" id="mkuser">${I.plus} Create account</button>
-      </div>
-      <label class="toggle-row"><span>Public sign-ups
-        <span class="hint">${reg.closed ? "Only accounts you create can sign in." : "Anyone with the link can create an account."}</span></span>
-        <button class="switch-btn ${reg.closed ? "" : "on"}" id="regtoggle" role="switch" aria-checked="${!reg.closed}"><span></span></button>
-      </label>
-      <div class="toggle-row sm-admin"><span>Book downloader
-        <span class="hint">Shelfmark’s address on your network, for book requests.</span></span>
-        <span class="sm-admin-pick"><input id="smurl" placeholder="http://…:8084" value="${esc(smc.url || "")}" autocapitalize="none" spellcheck="false">
-          <button class="btn" id="smsave">Save</button></span>
-      </div>
-      <div class="toggle-row sm-admin"><span>Calibre library
-        <span class="hint">Calibre-Web’s address and a view-only login, so books you already have aren’t offered as requests.</span></span>
-        <span class="sm-admin-pick cal-admin">
-          <input id="calurl" placeholder="http://…:8083" value="${esc(smc.calibre_url || "")}" autocapitalize="none" spellcheck="false">
-          <input id="caluser" placeholder="user" value="${esc(smc.calibre_user || "")}" autocapitalize="none" spellcheck="false">
-          <input id="calpw" type="password" placeholder="${smc.calibre_password_set ? "unchanged" : "password"}" autocomplete="new-password">
-          <button class="btn" id="calsave">Save</button></span>
-      </div>
-      ${gmAdminHTML(gadm)}
-      <div class="toggle-row ry-admin"><span>Year in Review goes live
-        <span class="hint"><a class="tlink" href="#/recap/${new Date().getFullYear()}?preview">Preview ${new Date().getFullYear()}</a></span></span>
-        <span class="ry-admin-pick">
-          <select id="rcmonth" aria-label="Month">${[[10, "Oct"], [11, "Nov"], [12, "Dec"]].map(([v, l]) =>
-            `<option value="${v}" ${v === rcm ? "selected" : ""}>${l}</option>`).join("")}</select>
-          <select id="rcday" aria-label="Day">${Array.from({ length: 31 }, (_, i) => i + 1).map(v =>
-            `<option value="${v}" ${v === rcd ? "selected" : ""}>${v}</option>`).join("")}</select>
-        </span>
-      </div>
-    </div>`;
+  SEER_ON = !!seer?.enabled;
+  const shown = SETTINGS.filter(x => !x.show || x.show());
+  if (sec && !shown.some(x => x.key === sec)) return swapTo("#/settings");
+  const cur = shown.find(x => x.key === sec) || (SET_WIDE.matches ? shown[0] : null);
+  navHere(sec ? cur.title : "Settings");
+  if (!$(".set-page")) {
+    view.innerHTML = `<div class="set-top page-head"></div><h1 class="set-h">Settings</h1>
+      <div class="set-page"><nav class="set-nav" aria-label="Settings"></nav>
+        <section class="set-sec"><h2></h2><div class="set-box"></div></section></div>`;
+    $(".set-nav").onclick = e => {
+      const a = e.target.closest("a");
+      if (!a || !SET_WIDE.matches || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      if (!a.classList.contains("on")) swapTo(a.getAttribute("href"));
+    };
   }
-  const plexPanel = `<div class="panel plexpanel">
-    <div class="plexhead">${PLEX_LOGO}
-      <div><h3>Plex sync</h3>
-      <div class="hint">What you watch in Plex is marked watched here.</div></div>
-    </div>
-    <div class="plexbody" id="plexbody">
-      ${plex.plex_username ? `
-        <div class="linked">${I.check}<div>
-          <b>Linked to ${esc(plex.plex_username)}</b>
-          <div class="hint">${plex.direct_sync
-              ? `Checked every minute.` : `Re-link once so Marquee can read your history directly.`}
-            ${plex.last_event ? `<br>Last watch synced ${fmtDate(plex.last_event)}` : ""}</div></div>
-          ${plex.has_own_token ? "" : `<button class="btn" id="plexlink">Re-link</button>`}
-          <button class="btn danger" id="plexunlink">Unlink</button></div>
-         <div class="hint" id="plexwait"></div>`
-      : `<button class="btn plexbtn" id="plexlink">${PLEX_LOGO} Link with Plex</button>
-         <div class="hint" id="plexwait"></div>`}
-    </div>
-    ${oseer.enabled ? `<div class="ov-sub">
-      <span class="ov-mark">${OV_ICON}</span>
-      <div class="ov-txt"><b>Requests</b>
-        <span class="hint">${oseer.linked ? `Sent to Overseerr as ${esc(oseer.account)}`
-          : esc(oseer.reason || "Link your Plex account to request shows and movies.")}</span></div>
-      ${oseer.linked ? `<span class="ov-ok">${I.check}</span>` : ""}
-    </div>` : ""}
-  </div>`;
+  const page = $(".set-page"), nav = $(".set-nav");
+  page.classList.toggle("at-list", !sec);
+  $(".set-h").classList.toggle("at-list", !sec);
+  const top = document.createElement("div");      // a new one each time: restoreScroll waits for it
+  top.className = "set-top page-head";
+  $(".set-top").replaceWith(top);
+  top.innerHTML = `<span class="set-narrow">${sec ? crumb("#/settings", "Settings") : crumb("#/profile", "Profile")}</span>
+    <span class="set-wide">${crumb("#/profile", "Profile")}</span>`;
+  // kept in place while the same sections apply, so keyboard focus stays on the link just used
+  if ($$("a", nav).map(a => a.dataset.sec).join() !== shown.map(x => x.key).join())
+    nav.innerHTML = shown.map(x => `<a href="#/settings/${x.key}" data-sec="${x.key}">
+      <span><b>${x.title}</b><small></small></span>${I.chevR}</a>`).join("");
+  $$("a", nav).forEach(a => {
+    const on = a.dataset.sec === cur?.key;
+    a.classList.toggle("on", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  paintSetNotes();
+  $(".set-sec h2").textContent = cur ? cur.title : "";
+  if (cur) openSection(cur.key); else { SET_SEQ++; $(".set-box").innerHTML = ""; }
+  if (!sec || SET_WIDE.matches) settingsAlerts();
+};
+// widening the window from the bare list leaves an empty half: open the first section in it
+SET_WIDE.addEventListener("change", () => { if (ME && seg()[0] === "settings" && !seg()[1] && $(".set-page")) routes.settings(); });
+
+/* Draw a section into the open page. `again` redraws it with fresh data, as long as it's still
+   the one being looked at: a Plex sign-in can finish after you've wandered off and back. */
+async function openSection(key, redraw = false) {
+  const box = $(".set-box"); if (!box) return;
+  const mine = ++SET_SEQ, live = () => mine === SET_SEQ && box.isConnected;
+  box.dataset.key = key;
+  if (!redraw) box.innerHTML = `<div class="set-wait">${`<div class="sk panel-sk"></div>`.repeat(2)}</div>`;
+  await setSections[key](box, live, () => {
+    if ($(".set-box")?.dataset.key !== key) return;
+    openSection(key, true);
+    if (key === "connections") settingsAlerts();
+  });
+}
+const setSections = {};
+const setPaint = (box, html, again) => {
+  box.innerHTML = html;
+  $$("[data-again]", box).forEach(b => b.onclick = () => { b.disabled = true; again(); });
+};
+
+setSections.account = async (box, live, again) => {
   // Devices: the app pairs with a short code generated here, so a phone never has to
   // be told the household password — and any device can be cut off from this list.
-  const devicePanel = `<div class="panel devpanel"><h3><span class="h3-ic">${I.lock}</span> Devices</h3>
-    <p class="hint">Sign in to the Marquee app with a code instead of your password.</p>
-    <div id="pairbox"><button class="btn" id="pairstart">${I.plus} Pair a new device</button></div>
-    <div id="devlist" class="devlist">${skRows(2)}</div>
-    <button class="btn ghost" id="revokeothers" hidden>Sign out every other device</button>
-  </div>`;
-  view.innerHTML = `<div class="page-head">${crumb("#/profile", "Profile")}</div>
-    <h1>Settings</h1><div class="settings-page">
-    ${plexPanel}
-    ${folio ? `<div class="panel folio" id="foliopanel">${folioPanelHTML(folio)}</div>` : ""}
-    ${devicePanel}
-    ${notifPanel}
-    <div class="panel"><h3><span class="h3-ic">${BOOK_ICO}</span> Also track</h3>
-      <label class="toggle-row"><span>Books
-          <span class="hint">Progress, ratings and reading time.</span></span>
-        <button class="switch-btn ${feats.books ? "on" : ""}" data-feat="books" role="switch"
-          aria-checked="${!!feats.books}"><span></span></button></label>
-      <div class="toggle-row rg-row" id="goalrow" ${feats.books ? "" : "hidden"}>
-        <span>Yearly reading goal</span>
-        <button class="btn" id="goalbtn">${rgoal && rgoal.target ? `${rgoal.target} books` : "Set goal"}</button></div>
-      <label class="toggle-row"><span>Manga
-          <span class="hint">Manga, manhwa and manhua, chapter by chapter.</span></span>
-        <button class="switch-btn ${feats.manga ? "on" : ""}" data-feat="manga" role="switch"
-          aria-checked="${!!feats.manga}"><span></span></button></label>
-      <label class="toggle-row"><span>Video games
-          <span class="hint">Hours and ratings. Link an account to log play automatically.</span></span>
-        <button class="switch-btn ${feats.games ? "on" : ""}" data-feat="games" role="switch"
-          aria-checked="${!!feats.games}"><span></span></button></label>
-    </div>
-    ${gmAccountsHTML(gacc)}
-    <div class="panel"><h3>Import</h3>
-      <label>TV Time export (.zip)<span class="hint">Shows, movies, watch dates and ratings.</span></label>
-      <input type="file" id="tvt" accept=".zip">
-      <div class="hint" id="imps"></div>
-      <div id="grblock" ${feats.books ? "" : "hidden"}>
-        <label>Goodreads library (.csv)<span class="hint">Export it from My Books on goodreads.com. Brings your shelves, ratings and read dates.</span></label>
-        <input type="file" id="grcsv" accept=".csv,text/csv">
-        <div class="hint" id="grs"></div>
-      </div>
-    </div>${usersHtml}
-    ${imdb ? `<div class="panel"><h3><span class="h3-ic imdb-ic">${SRC_LOGO.IMDb}</span> Ratings</h3>
-      <div class="imdb-row"><p class="hint">${(imdb.episodes_rated || 0).toLocaleString()} of ${(imdb.episodes || 0).toLocaleString()} episodes have an IMDb rating.
-          TMDB covers the rest.${imdb.last ? ` Updated ${fmtDate(imdb.last.slice(0, 10))}.` : ""}</p>
-        <button class="btn" id="imdbsync" ${imdb.running ? "disabled" : ""}>${imdb.running ? "Updating…" : "Update now"}</button>
-      </div></div>` : ""}
-    <div class="panel android-panel" id="androidpanel" hidden></div></div>
-    <div class="build-tag">Build ${BUILD}</div>`;
-
-  // Android app: only once a build is published, and not on an iPhone or iPad, where an
-  // APK is useless. The app keeps itself up to date after this first install.
-  if (!/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
-    api("/android/latest", { quiet: true }).then(a => {
-      const box = $("#androidpanel"); if (!box || !a || !a.url) return;
-      box.innerHTML = `<h3>Android app</h3>
-        <p class="hint">For Android 10 and later. Open the download on your phone, then pair it with a code from Devices.</p>
-        <a class="btn" href="${esc(a.url)}" download="Marquee-${esc(a.version_name || "latest")}.apk">${I.download} Download${
-          a.version_name ? ` version ${esc(a.version_name)}` : ""}</a>`;
-      box.hidden = false;
-    }).catch(() => {});
-  }
-
+  setPaint(box, `<div class="panel set-me">${avatarHTML(ME, "md")}
+      <div class="ur-mid"><b>${esc(ME.display_name || ME.username)}</b><span class="ur-sub">@${esc(ME.username)}</span></div>
+      <button class="btn" id="setedit">Edit profile</button></div>
+    <div class="panel devpanel"><h3>Devices</h3>
+      <p class="hint">Sign in to the Marquee app with a code instead of your password.</p>
+      <div id="pairbox"><button class="btn" id="pairstart">${I.plus} Pair a new device</button></div>
+      <div id="devlist" class="devlist">${skRows(2)}</div>
+      <button class="btn ghost" id="revokeothers" hidden>Sign out every other device</button>
+    </div>`, again);
+  $("#setedit").onclick = () => editProfile({ display_name: ME.display_name || ME.username, username: ME.username }, again);
   const loadDevices = async () => {
     const box = $("#devlist"); if (!box) return;
     const d = await api("/sessions").catch(() => null);
     if (!box.isConnected) return;
-    if (!d) { box.innerHTML = ""; return; }
+    if (!d) { box.innerHTML = `<p class="hint">Couldn’t load your devices.</p>`; return; }
     box.innerHTML = d.sessions.map(s => `
       <div class="devrow ${s.current ? "cur" : ""}">
         <span class="dev-ic">${s.current ? I.check : I.lock}</span>
@@ -7769,7 +7752,6 @@ routes.settings = async () => {
     });
   };
   loadDevices();
-  if (folio) wireFolio(folio, loadDevices);
   if ($("#revokeothers")) $("#revokeothers").onclick = async () => {
     if (await ask("Sign out every device except this one?", "Sign out the others", null) !== "primary") return;
     const r = await api("/sessions/others", { method: "DELETE" }).catch(() => null);
@@ -7801,6 +7783,128 @@ routes.settings = async () => {
     }, 1000);
   };
   pairIdle();
+};
+
+setSections.preferences = async (box, live, again) => {
+  const feats = setOn();
+  let rgoal = feats.books ? await setGet("/reading/goal") : null;
+  if (!live()) return;
+  setPaint(box, `<div class="panel"><h3>Also track</h3>
+      <label class="toggle-row"><span>Books
+          <span class="hint">Progress, ratings and reading time.</span></span>
+        <button class="switch-btn ${feats.books ? "on" : ""}" data-feat="books" role="switch"
+          aria-checked="${!!feats.books}"><span></span></button></label>
+      <div class="toggle-row rg-row" id="goalrow" ${feats.books ? "" : "hidden"}>
+        <span>Yearly reading goal</span>
+        <button class="btn" id="goalbtn">${rgoal && rgoal.target ? `${rgoal.target} books` : "Set goal"}</button></div>
+      <label class="toggle-row"><span>Manga
+          <span class="hint">Manga, manhwa and manhua, chapter by chapter.</span></span>
+        <button class="switch-btn ${feats.manga ? "on" : ""}" data-feat="manga" role="switch"
+          aria-checked="${!!feats.manga}"><span></span></button></label>
+      <label class="toggle-row"><span>Video games
+          <span class="hint">Hours and ratings.<span id="gmhint" ${feats.games ? "" : "hidden"}> <a class="tlink" href="#/settings/connections">Link an account</a> to log play automatically.</span></span></span>
+        <button class="switch-btn ${feats.games ? "on" : ""}" data-feat="games" role="switch"
+          aria-checked="${!!feats.games}"><span></span></button></label>
+    </div>`, again);
+  $$(".switch-btn[data-feat]", view).forEach(btn => btn.onclick = async () => {
+    const on = !btn.classList.contains("on");
+    btn.classList.toggle("on", on); btn.setAttribute("aria-checked", on);
+    const r = await api("/profile/features", { body: { [btn.dataset.feat]: on ? 1 : 0 } }).catch(() => null);
+    if (!r) { btn.classList.toggle("on", !on); btn.setAttribute("aria-checked", !on); return; }
+    ME.features = r.features;
+    if ($("#goalrow")) $("#goalrow").hidden = !ME.features.books;
+    delete CACHE["/reading"]; delete CACHE["/reading/stats"]; delete CACHE["/games"]; delete CACHE["/dashboard"];
+    if ($("#gmhint")) $("#gmhint").hidden = !ME.features.games;
+    if (on) toast(`${{ books: "Books are", manga: "Manga is", games: "Games are" }[btn.dataset.feat]} in your Library`);
+    settingsAlerts();                      // Connections lists what goes with them
+  });
+  $("#goalbtn").onclick = async () => {
+    rgoal = rgoal || await api("/reading/goal").catch(() => null);
+    goalSheet(rgoal, r => {
+      rgoal = r; delete CACHE["/reading/stats"];
+      if ($("#goalbtn")) $("#goalbtn").textContent = r.target ? `${r.target} books` : "Set goal";
+    });
+  };
+};
+
+setSections.notifications = async (box, live, again) => {
+  const np = await setGet("/notifications/prefs");
+  if (!live()) return;
+  const LEADS = [["0", "When it airs"], ["1", "1 day before"], ["3", "3 days before"], ["7", "1 week before"]];
+  setPaint(box, `<div class="panel notif-panel">
+    <div class="push-block">
+      <div class="push-head">
+        <div class="pd-txt"><b>Alerts on this device</b><span class="hint" id="pushhint">Checking…</span></div>
+        <button class="switch-btn" id="pushtoggle" role="switch" aria-checked="false" hidden><span></span></button>
+      </div>
+      <button class="btn ghost np-test" id="pushtest" hidden>${I.bell}<span>Send a test</span></button>
+    </div>
+    <div class="notif-prefs">${(np?.prefs || []).map(p => {
+      const leads = String(p.value ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      return `<div class="np-row ${p.enabled ? "on" : ""}" data-type="${p.type}">
+        <div class="np-main">
+          <div class="np-txt"><b class="np-label">${esc(p.label)}</b><span class="np-help">${esc(p.help)}</span></div>
+          <button class="switch-btn ${p.enabled ? "on" : ""}" role="switch" aria-checked="${p.enabled}" data-np="${p.type}"><span></span></button>
+        </div>
+        ${p.has_days ? `<div class="np-opts ${p.enabled ? "" : "hidden"}">
+          <span class="np-opts-lbl">Remind me</span>
+          <div class="lead-chips">${LEADS.map(([v, l]) =>
+            `<button type="button" class="lead-chip ${leads.includes(v) ? "on" : ""}" data-lead="${v}">${l}</button>`).join("")}</div>
+        </div>` : ""}
+      </div>`;
+    }).join("")}</div>
+    ${np ? "" : `<div class="set-fail"><span class="hint">Couldn’t load your notification choices.</span><button class="btn" data-again>Try again</button></div>`}</div>`, again);
+  const saveNotif = (type) => {
+    const row = view.querySelector(`.np-row[data-type="${type}"]`);
+    const on = row.querySelector(".switch-btn[data-np]").classList.contains("on");
+    let value;
+    if (row.querySelector(".lead-chips"))
+      value = [...row.querySelectorAll(".lead-chip.on")].map(c => c.dataset.lead).join(",");
+    return api("/notifications/prefs", { body: { type, enabled: on, value } }).catch(again);   // redrawn as the server has it
+  };
+  $$(".switch-btn[data-np]", view).forEach(btn => btn.onclick = () => {
+    const row = btn.closest(".np-row"), type = row.dataset.type, on = !btn.classList.contains("on");
+    btn.classList.toggle("on", on); btn.setAttribute("aria-checked", on);
+    row.classList.toggle("on", on);
+    const opts = row.querySelector(".np-opts");
+    if (opts) opts.classList.toggle("hidden", !on);
+    saveNotif(type);
+  });
+  $$(".lead-chip", view).forEach(chip => chip.onclick = () => {
+    const row = chip.closest(".np-row");
+    chip.classList.toggle("on");
+    if (!row.querySelector(".lead-chip.on")) chip.classList.add("on");   // keep at least one
+    saveNotif(row.dataset.type);
+  });
+  wirePush();
+};
+
+setSections.connections = async (box, live, again) => {
+  const f = setOn();
+  const [plex, folio, gacc] = await Promise.all([setGet("/plex/status"), f.books && setGet("/integrations/folio"), f.games && setGet("/games/accounts")]);
+  if (!live()) return;
+  setPaint(box, `${!plex ? setFail("Plex") : `<div class="panel plexpanel">
+    <div class="plexhead">${PLEX_LOGO}
+      <div><h3>Plex sync</h3>
+      <div class="hint">What you watch in Plex is marked watched here.</div></div>
+    </div>
+    <div class="plexbody" id="plexbody">
+      ${plex.plex_username ? `
+        <div class="linked">${I.check}<div>
+          <b>Linked to ${esc(plex.plex_username)}</b>
+          <div class="hint">${plex.direct_sync
+              ? `Checked every minute.` : `Re-link once so Marquee can read your history directly.`}
+            ${plex.last_event ? `<br>Last watch synced ${fmtDate(plex.last_event)}` : ""}</div></div>
+          ${plex.has_own_token ? "" : `<button class="btn" id="plexlink">Re-link</button>`}
+          <button class="btn danger" id="plexunlink">Unlink</button></div>
+         <div class="hint" id="plexwait"></div>`
+      : `<button class="btn plexbtn" id="plexlink">${PLEX_LOGO} Link with Plex</button>
+         <div class="hint" id="plexwait"></div>`}
+    </div>
+  </div>`}
+    ${!f.books ? "" : folio ? `<div class="panel folio" id="foliopanel">${folioPanelHTML(folio)}</div>` : setFail("Folio")}
+    ${!f.games ? "" : gacc ? gmAccountsHTML(gacc) : setFail("Game accounts")}`, again);
+  if (folio) wireFolio(folio, () => {});
   if ($("#plexlink")) $("#plexlink").onclick = async () => {
     const b = $("#plexlink");
     b.disabled = true;
@@ -7817,13 +7921,134 @@ routes.settings = async () => {
         if (Date.now() - t0 > 150000) { clearInterval(poll); b.disabled = false; say("Timed out. Try again."); return; }
         try {
           const r = await api(`/plex/pin/${pin.id}`, { quiet: true });
-          if (r.linked) { clearInterval(poll); toast(`Plex linked to ${r.username}`); again(); }
+          if (r.linked) { clearInterval(poll); toast(`Plex linked to ${r.username}`); SEER_ME = null; again(); }
         } catch (e) {
           if (e.status && e.status < 500) { clearInterval(poll); b.disabled = false; say(e.message); }   // else ask again
         }
       }, 3000);
     } catch { if (w) w.close(); b.disabled = false; }
   };
+  if ($("#plexunlink")) $("#plexunlink").onclick = async () => {
+    if (await ask("Unlink Plex? What you watch there stops syncing.", "Unlink Plex", null) !== "primary") return;
+    if (await api("/plex/unlink", { body: {} }).catch(() => null)) { SEER_ME = null; again(); }
+  };
+  // a redraw would wipe a form being filled in, so a background refresh waits its turn
+  wireGmAccounts(bg => { if (!bg || !document.activeElement?.matches("input, select")) again(); });
+};
+
+setSections.requests = async (box, live, again) => {
+  const seer = SEER_ON ? await setGet("/overseerr/me") : null;
+  if (!live()) return;
+  setPaint(box, `${!SEER_ON ? "" : !seer || seer.problem === "unavailable" ? setFail("Shows and movies").replace("Couldn’t load this.", esc(seer?.reason || "Couldn’t load this."))
+      : `<div class="panel"><h3>Shows and movies</h3>
+        <div class="set-fail"><span class="hint">${seer.linked ? `Sent to Overseerr as ${esc(seer.account)}.` : esc(seer.reason)}</span>
+          ${seer.problem === "plex_not_linked" ? `<a class="btn pri" href="#/settings/connections">Link Plex</a>` : ""}</div></div>`}
+    ${BRQ_ON ? `<a class="hublink" href="#/requests"><span>Book requests</span>${I.chevR}</a>` : ""}`, again);
+};
+
+setSections.imports = async (box, live, again) => {
+  setPaint(box, `<div class="panel">
+      <label>TV Time export (.zip)<span class="hint">Shows, movies, watch dates and ratings.</span></label>
+      <input type="file" id="tvt" accept=".zip">
+      <div class="hint" id="imps"></div>
+      <div id="grblock" ${setOn().books ? "" : "hidden"}>
+        <label>Goodreads library (.csv)<span class="hint">Export it from My Books on goodreads.com. Brings your shelves, ratings and read dates.</span></label>
+        <input type="file" id="grcsv" accept=".csv,text/csv">
+        <div class="hint" id="grs"></div>
+      </div>
+    </div>`, again);
+  for (const id of ["imps", "grs"]) if (IMPORTS[id]) $("#" + id).textContent = IMPORTS[id];
+  $("#tvt").onchange = async () => {
+    const f = $("#tvt").files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("file", f);
+    $("#tvt").value = "";
+    if (!await api("/import/tvtime", { method: "POST", body: fd }).catch(() => null)) return;
+    if ($("#imps")) $("#imps").textContent = "Importing…";
+    pollImport("imps", "skipped", st => { Object.keys(CACHE).forEach(k => delete CACHE[k]); toast(st === "done" ? "TV Time import finished" : "The TV Time import didn’t finish"); });
+  };
+  $("#grcsv").onchange = async () => {
+    const f = $("#grcsv").files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("file", f);
+    $("#grcsv").value = "";
+    if (!await api("/import/goodreads", { method: "POST", body: fd }).catch(() => null)) return;
+    if ($("#grs")) $("#grs").textContent = "Matching your library…";
+    pollImport("grs", "unmatched", st => { delete CACHE["/reading"]; delete CACHE["/reading/stats"]; toast(st === "done" ? "Goodreads import finished" : "The Goodreads import didn’t finish"); });
+  };
+};
+
+setSections.app = async (box, live, again) => {
+  setPaint(box, `<div class="panel android-panel" id="androidpanel" hidden></div>
+    <div class="panel set-row"><b>Version</b><span class="hint">${BUILD}</span></div>`, again);
+  // Android app: only once a build is published, and not on an iPhone or iPad, where an
+  // APK is useless. The app keeps itself up to date after this first install.
+  if (!IS_IOS) {
+    api("/android/latest", { quiet: true }).then(a => {
+      const box = $("#androidpanel"); if (!box || !a || !a.url) return;
+      box.innerHTML = `<h3>Android app</h3>
+        <p class="hint">For Android 10 and later. Open the download on your phone, then pair it with a code from <a class="tlink" href="#/settings/account">Account and devices</a>.</p>
+        <a class="btn" href="${esc(a.url)}" download="Marquee-${esc(a.version_name || "latest")}.apk">${I.download} Download${
+          a.version_name ? ` version ${esc(a.version_name)}` : ""}</a>`;
+      box.hidden = false;
+    }).catch(() => {});
+  }
+};
+
+setSections.admin = async (box, live, again) => {
+  // a form drawn from a failed load would look empty, and saving it would wipe what's there
+  const [users, reg, rcs, smc, gadm, imdb] = await Promise.all(["/users", "/admin/registration", "/admin/recap",
+    "/admin/shelfmark", "/admin/games", "/imdb/status"].map(setGet));
+  if (!live()) return;
+  const [rcm, rcd] = (rcs?.release_md || "12-26").split("-").map(Number);
+  setPaint(box, `${!users || !reg ? setFail("Household") : `<div class="panel"><h3>Household</h3>
+      <div class="userlist">${users.map(u => `
+        <div class="userrow">
+          ${avatarHTML({ display_name: u.display_name || u.username, username: u.username, avatar: u.avatar }, "md")}
+          <div class="ur-mid"><b>${esc(u.display_name || u.username)}</b>
+            <span class="ur-sub">${["@" + esc(u.username), u.is_admin && "Admin", u.plex_username && "Plex: " + esc(u.plex_username)].filter(Boolean).join(GAP)}</span></div>
+        </div>`).join("")}</div>
+      <label>Add an account</label>
+      <div class="rowset">
+        <input id="nu" placeholder="Username" aria-label="Username" autocapitalize="none" autocomplete="off">
+        <input id="np" placeholder="Password" aria-label="Password" autocomplete="off">
+        <button class="btn" id="mkuser">${I.plus} Create account</button>
+      </div>
+      <label class="toggle-row"><span>Public sign-ups
+        <span class="hint">${reg.closed ? "Only accounts you create can sign in." : "Anyone with the link can create an account."}</span></span>
+        <button class="switch-btn ${reg.closed ? "" : "on"}" id="regtoggle" role="switch" aria-checked="${!reg.closed}"><span></span></button>
+      </label>
+    </div>`}
+    ${!smc || !gadm ? setFail("Services") : `<div class="panel"><h3>Services</h3>
+      <div class="toggle-row sm-admin"><span>Book downloader
+        <span class="hint">Shelfmark’s address on your network, for book requests.</span></span>
+        <span class="sm-admin-pick"><input id="smurl" placeholder="http://…:8084" value="${esc(smc.url || "")}" autocapitalize="none" spellcheck="false">
+          <button class="btn" id="smsave">Save</button></span>
+      </div>
+      <div class="toggle-row sm-admin"><span>Calibre library
+        <span class="hint">Calibre-Web’s address and a view-only login, so books you already have aren’t offered as requests.</span></span>
+        <span class="sm-admin-pick cal-admin">
+          <input id="calurl" placeholder="http://…:8083" value="${esc(smc.calibre_url || "")}" autocapitalize="none" spellcheck="false">
+          <input id="caluser" placeholder="user" value="${esc(smc.calibre_user || "")}" autocapitalize="none" spellcheck="false">
+          <input id="calpw" type="password" placeholder="${smc.calibre_password_set ? "unchanged" : "password"}" autocomplete="new-password">
+          <button class="btn" id="calsave">Save</button></span>
+      </div>
+      ${gmAdminHTML(gadm)}
+    </div>`}
+    ${!rcs ? setFail("Year in Review") : `<div class="panel">
+      <div class="toggle-row ry-admin"><span>Year in Review goes live
+        <span class="hint"><a class="tlink" href="#/recap/${new Date().getFullYear()}?preview">Preview ${new Date().getFullYear()}</a></span></span>
+        <span class="ry-admin-pick">
+          <select id="rcmonth" aria-label="Month">${[[10, "Oct"], [11, "Nov"], [12, "Dec"]].map(([v, l]) =>
+            `<option value="${v}" ${v === rcm ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <select id="rcday" aria-label="Day">${Array.from({ length: 31 }, (_, i) => i + 1).map(v =>
+            `<option value="${v}" ${v === rcd ? "selected" : ""}>${v}</option>`).join("")}</select>
+        </span>
+      </div>
+    </div>`}
+    ${!imdb ? setFail("Ratings") : `<div class="panel"><h3><span class="h3-ic imdb-ic">${SRC_LOGO.IMDb}</span> Ratings</h3>
+      <div class="imdb-row"><p class="hint">${(imdb.episodes_rated || 0).toLocaleString()} of ${(imdb.episodes || 0).toLocaleString()} episodes have an IMDb rating.
+          TMDB covers the rest.${imdb.last ? ` Updated ${fmtDate(imdb.last.slice(0, 10))}.` : ""}</p>
+        <button class="btn" id="imdbsync" ${imdb.running ? "disabled" : ""}>${imdb.running ? "Updating…" : "Update now"}</button>
+      </div></div>`}`, again);
   if ($("#imdbsync")) $("#imdbsync").onclick = async e => {
     const b = e.currentTarget;
     b.disabled = true; b.textContent = "Updating…";
@@ -7841,48 +8066,6 @@ routes.settings = async () => {
     toast(st.last === imdb.last ? "The ratings update didn’t finish. Try again later."
       : "Ratings updated");
     imdb.last = st.last;
-  };
-  if ($("#plexunlink")) $("#plexunlink").onclick = async () => {
-    if (await ask("Unlink Plex? What you watch there stops syncing.", "Unlink Plex", null) !== "primary") return;
-    if (await api("/plex/unlink", { body: {} }).catch(() => null)) again();
-  };
-  $("#tvt").onchange = async () => {
-    const f = $("#tvt").files[0]; if (!f) return;
-    const fd = new FormData(); fd.append("file", f);
-    $("#tvt").value = "";
-    if (!await api("/import/tvtime", { method: "POST", body: fd }).catch(() => null)) return;
-    if ($("#imps")) $("#imps").textContent = "Importing…";
-    pollImport("imps", "skipped", st => { Object.keys(CACHE).forEach(k => delete CACHE[k]); toast(st === "done" ? "TV Time import finished" : "The TV Time import didn’t finish"); });
-  };
-  $$(".switch-btn[data-feat]", view).forEach(btn => btn.onclick = async () => {
-    const on = !btn.classList.contains("on");
-    btn.classList.toggle("on", on); btn.setAttribute("aria-checked", on);
-    const r = await api("/profile/features", { body: { [btn.dataset.feat]: on ? 1 : 0 } }).catch(() => null);
-    if (!r) { btn.classList.toggle("on", !on); btn.setAttribute("aria-checked", !on); return; }
-    ME.features = r.features;
-    if ($("#grblock")) $("#grblock").hidden = !ME.features.books;
-    if ($("#goalrow")) $("#goalrow").hidden = !ME.features.books;
-    delete CACHE["/reading"]; delete CACHE["/reading/stats"]; delete CACHE["/games"]; delete CACHE["/dashboard"];
-    if (btn.dataset.feat === "games") {
-      if (on) toast("Games are in your Library");
-      again(); return;
-    }
-    if (on) toast(`${btn.dataset.feat === "books" ? "Books are" : "Manga is"} in your Library`);
-  });
-  if ($("#goalbtn")) $("#goalbtn").onclick = async () => {
-    rgoal = rgoal || await api("/reading/goal").catch(() => null);
-    goalSheet(rgoal, r => {
-      rgoal = r; delete CACHE["/reading/stats"];
-      if ($("#goalbtn")) $("#goalbtn").textContent = r.target ? `${r.target} books` : "Set goal";
-    });
-  };
-  if ($("#grcsv")) $("#grcsv").onchange = async () => {
-    const f = $("#grcsv").files[0]; if (!f) return;
-    const fd = new FormData(); fd.append("file", f);
-    $("#grcsv").value = "";
-    if (!await api("/import/goodreads", { method: "POST", body: fd }).catch(() => null)) return;
-    if ($("#grs")) $("#grs").textContent = "Matching your library…";
-    pollImport("grs", "unmatched", st => { delete CACHE["/reading"]; delete CACHE["/reading/stats"]; toast(st === "done" ? "Goodreads import finished" : "The Goodreads import didn’t finish"); });
   };
   if ($("#mkuser")) $("#mkuser").onclick = e => {
     const u = $("#nu").value.trim(), p = $("#np").value;
@@ -7919,37 +8102,12 @@ routes.settings = async () => {
     } catch {}
     b.disabled = false;
   };
-  // a redraw would wipe a form being filled in, so a background refresh waits its turn
-  wireGmAccounts(bg => { if (!bg || !document.activeElement?.matches("input, select")) again(); });
   wireGmAdmin();
   if ($("#regtoggle")) $("#regtoggle").onclick = async () => {
     const b = $("#regtoggle"), nowOn = b.classList.contains("on");   // on = sign-ups open
     if (!await api("/admin/registration", { body: { closed: nowOn } }).catch(() => null)) return;   // if currently open, close it
     SIGNUP_OPEN = !nowOn; again();
   };
-  const saveNotif = (type) => {
-    const row = view.querySelector(`.np-row[data-type="${type}"]`);
-    const on = row.querySelector(".switch-btn[data-np]").classList.contains("on");
-    let value;
-    if (row.querySelector(".lead-chips"))
-      value = [...row.querySelectorAll(".lead-chip.on")].map(c => c.dataset.lead).join(",");
-    return api("/notifications/prefs", { body: { type, enabled: on, value } }).catch(again);   // redrawn as the server has it
-  };
-  $$(".switch-btn[data-np]", view).forEach(btn => btn.onclick = () => {
-    const row = btn.closest(".np-row"), type = row.dataset.type, on = !btn.classList.contains("on");
-    btn.classList.toggle("on", on); btn.setAttribute("aria-checked", on);
-    row.classList.toggle("on", on);
-    const opts = row.querySelector(".np-opts");
-    if (opts) opts.classList.toggle("hidden", !on);
-    saveNotif(type);
-  });
-  $$(".lead-chip", view).forEach(chip => chip.onclick = () => {
-    const row = chip.closest(".np-row");
-    chip.classList.toggle("on");
-    if (!row.querySelector(".lead-chip.on")) chip.classList.add("on");   // keep at least one
-    saveNotif(row.dataset.type);
-  });
-  wirePush();
 };
 
 /* ---------- Folio: the household's own e-reader, reporting in ----------
@@ -8355,7 +8513,8 @@ async function checkBuild() {
    person the last one's list marks, favourites or reading filters */
 function resetUserState() {
   Object.keys(CACHE).forEach(k => delete CACHE[k]);
-  LISTSET = _listSetReq = FAVSET = _favReq = _membersCache = BRQ_ON = SEER = null;
+  LISTSET = _listSetReq = FAVSET = _favReq = _membersCache = BRQ_ON = SEER = SEER_ME = null;
+  SET_ALERTS = {}; Object.keys(IMPORTS).forEach(k => delete IMPORTS[k]);
   RD_VIEW = { sort: "recent", author: "", series: "", genre: "", origin: "" }; RD_SEARCH = {};
   LIBQ = "";
 }

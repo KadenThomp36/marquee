@@ -265,13 +265,10 @@ h1 .cnt{color:var(--mut);font-weight:500;font-size:14px;letter-spacing:0}
 .seerbtn:hover{border-color:var(--seer);background:rgba(139,124,216,.16)}
 .seerbtn .ov{color:var(--seer)}
 .btn.requested{border-color:color-mix(in srgb,var(--seer) 45%,var(--line-2));color:var(--seer);background:rgba(139,124,216,.1)}
-/* overseerr sub-row in settings */
-.ov-sub{display:flex;align-items:center;gap:11px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
-.ov-mark{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;flex:none;
-  background:rgba(139,124,216,.14);color:var(--seer)}
-.ov-mark svg{width:19px;height:19px}
-.ov-txt{flex:1;min-width:0}.ov-txt b{font-size:13.5px;display:block}
-.ov-ok{color:var(--amber);flex:none}.ov-ok svg{width:18px;height:18px}
+/* what to do before you can request */
+.rq-need{margin:4px 0 12px}
+.rq-need .btn{display:flex;justify-content:center;padding:13px}
+.rq-need p{margin:0 0 12px;color:var(--ink-2);font-size:14px;line-height:1.5}
 /* ── request sheet (per-season + overall state) ── */
 .rq-overall{display:flex;flex-direction:column;gap:8px;padding:13px 15px;border-radius:12px;
   background:var(--panel-2);border:1px solid var(--line);margin:2px 0 14px}
@@ -996,6 +993,40 @@ a.up-row:hover{border-color:var(--line-2)}
 .viztip .vt-v{color:var(--ink);font-size:12px;font-weight:750;font-variant-numeric:tabular-nums;margin-left:auto}
 
 /* ── settings ── */
+.set-nav{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-s);overflow:hidden}
+.set-nav a{display:flex;align-items:center;gap:12px;padding:13px 16px;min-height:62px}
+.set-nav a+a{border-top:1px solid var(--line)}
+.set-nav a>span{flex:1;min-width:0}
+.set-nav b{display:block;font-size:15px;font-weight:650}
+.set-nav small{display:block;margin-top:2px;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-nav small.warn{color:var(--warn)}
+.set-nav svg{width:15px;height:15px;color:var(--mut);flex:none}
+.set-nav a:hover{background:var(--panel-2)}
+.set-sec h2{margin:2px 0 18px;font-size:26px;font-weight:800;letter-spacing:-.02em}
+@media(max-width:859.98px){
+  .set-page:not(.at-list) .set-nav,.at-list .set-sec,.set-h:not(.at-list),.set-wide{display:none}
+}
+@media(min-width:860px){
+  .set-page{display:grid;grid-template-columns:270px minmax(0,1fr);gap:28px;align-items:start}
+  .set-narrow{display:none}
+  .set-nav{position:sticky;top:78px;background:none;border:0;border-radius:0}
+  .set-nav a{padding:9px 12px;min-height:42px;border-radius:9px}
+  .set-nav a+a{border-top:0}
+  .set-nav b{font-size:14px;color:var(--ink-2)}
+  .set-nav a.on{background:var(--panel)}
+  .set-nav a.on b{color:var(--ink)}
+  .set-nav svg,.set-nav small:not(.warn){display:none}
+  .set-sec h2{font-size:19px;margin:7px 0 14px}
+}
+/* a skeleton only if the section is actually slow */
+.set-wait{animation:setwait .01s .18s both}
+@keyframes setwait{from{opacity:0}to{opacity:1}}
+.set-me{display:flex;align-items:center;gap:13px}
+.set-me .ur-mid{flex:1}
+.set-row,.set-fail{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.set-fail .hint{flex:1 1 200px}
+.set-row b{font-size:14px}
+.panel>:first-child,.notif-panel .push-block{margin-top:0}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-s);padding:17px;margin-bottom:14px}
 .panel h3{margin:0 0 10px;font-size:15px}
 .panel label{display:block;color:var(--ink-2);font-size:13px;margin:12px 0 5px}
@@ -1244,7 +1275,6 @@ a.h-row:hover{border-color:var(--line-2)}
 .panel h3 .h3-ic{display:inline-flex;vertical-align:-4px;margin-right:5px}
 .panel h3 .h3-ic svg{width:17px;height:17px}
 /* ── notification settings ── */
-.notif-panel > .hint{margin-bottom:2px}
 .push-block{margin:16px 0 4px;padding:14px 15px;border:1px solid var(--line);border-radius:13px;background:var(--panel-2)}
 .push-head{display:flex;align-items:center;justify-content:space-between;gap:14px}
 .push-head .pd-txt{display:flex;flex-direction:column;gap:3px;min-width:0}
@@ -1268,7 +1298,6 @@ a.h-row:hover{border-color:var(--line-2)}
   color:var(--ink-2);font-size:12.5px;font-weight:650;cursor:pointer;transition:all .12s}
 .lead-chip:hover{border-color:var(--amber-dim);color:var(--ink)}
 .lead-chip.on{background:var(--amber-soft);border-color:var(--amber-dim);color:var(--amber)}
-.build-tag{text-align:center;color:var(--mut);font-size:11px;letter-spacing:.03em;margin:20px 0 8px;opacity:.7}
 .reveditor textarea{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--line-2);
   background:var(--panel);color:var(--ink);font:inherit;resize:vertical;margin-bottom:8px}
 
@@ -1348,7 +1377,7 @@ a.h-row:hover{border-color:var(--line-2)}
   .hero h1{font-size:20px;margin:2px 0 7px}
   .hero .facts{font-size:12.5px;line-height:1.75}
   .hextra .showprog{margin-top:4px;max-width:none}
-  h1{font-size:22px}
+  h1,.set-sec h2{font-size:22px}
   .actions .btn{padding:7px 13px;font-size:12.5px}
   .season>header{padding:12px 12px}
   .season>header .s-top{gap:9px}
