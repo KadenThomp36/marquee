@@ -1,5 +1,14 @@
 # iOS changelog
 
+## 1.0 (9) — closing fixes (2026-12-26)
+
+- A very slow book says its finish is more than a year away even when its pace rounds to 0, and a
+  pace under 0.1 pages a day is no longer shown as 0.
+- Pairing help names the web app's section as it is now: Settings, Account and devices.
+- If a Plex sign-in expires while you're in the browser, the message waits until you're back in the app
+  instead of vanishing first.
+- "Canceled", "Select all not on Plex", and "Try again in a minute", the same words as the web app.
+
 ## 1.0 (8) — requests through Plex, and a simpler book page (2026-12-26)
 
 Asks people to link Plex before a movie or TV request on servers that need it
