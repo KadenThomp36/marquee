@@ -9443,13 +9443,13 @@ def _sm_find(rid):
     except Exception as e:  # noqa: BLE001
         if isinstance(e, httpx.HTTPError):
             log.warning("book request %s: finding failed: %s", rid, e)
-            why = "Couldn't reach the book downloader. Try again in a bit."
+            why = "Couldn't reach the book downloader. Try again in a minute."
         elif isinstance(e, RuntimeError):      # _sm_queue: Shelfmark said no, and why
             log.warning("book request %s: not queued: %s", rid, e)
             why = f"The downloader didn't take it: {e}"
         else:
             log.exception("book request %s: finding failed", rid)
-            why = "Something went wrong looking for a copy. Try again in a bit."
+            why = "Something went wrong looking for a copy. Try again in a minute."
         with db(write=True) as con:
             cur = con.execute("SELECT state FROM book_requests WHERE id=?", (rid,)).fetchone()
             if cur and cur["state"] == "finding":      # not one cancelled meanwhile
@@ -9548,7 +9548,7 @@ def shelfmark_tick():
                     finished_at=now.isoformat(), lost_since=None)
         elif bucket in ("error", "cancelled"):
             why = "Calibre can't import that format" if "format not supported" in msg.lower() else \
-                  ("That copy was cancelled" if bucket == "cancelled" else (msg or "That copy failed"))
+                  ("That copy was canceled" if bucket == "cancelled" else (msg or "That copy failed"))
             _sm_fail_copy(req, why, base)
         elif _sm_bot_stalled(req, bucket, it, now) and _sm_next_copy(req) is not None:
             # Shelfmark would wait 2 minutes for a bot that's offline or has its own queue;
@@ -9705,7 +9705,7 @@ def book_request_cancel(rid: int, user=Depends(current_user)):
         r = _sm_owned(con, rid, user)
         if r["task_id"] and r["state"] in ("downloading", "importing"):
             _sm_cancel_task(r["task_id"])
-        _sm_set(con, rid, state="cancelled", message="Cancelled", task_id=None)
+        _sm_set(con, rid, state="cancelled", message="Canceled", task_id=None)
         return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"])
 
 
