@@ -110,7 +110,7 @@ private struct EpisodeSlide: View {
                     .buttonStyle(.plain)
                 }
 
-                HStack(spacing: 9) {
+                ButtonPair {
                     Button {
                         busy = true
                         Task { await onTick(); busy = false }
@@ -148,6 +148,6 @@ private struct EpisodeSlide: View {
 
     private var badge: String {
         if episode.watched { return "Watched" }
-        return isNext ? "Next episode" : "Later"
+        return isNext ? "Continue watching" : "Up next"
     }
 }

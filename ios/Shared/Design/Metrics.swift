@@ -58,7 +58,46 @@ public struct MQSecondaryLine: ViewModifier {
     }
 }
 
+/// The size of a card in Home's rails, given room at accessibility text sizes: at the usual
+/// width a title breaks mid-word and everything under it is an ellipsis.
+public struct MQShowCard: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    public init() {}
+    public func body(content: Content) -> some View {
+        let width = MQ.showCardWidth * (size.isAccessibilitySize ? 1.5 : 1)
+        content.frame(width: width, height: width / MQ.posterAspect)
+    }
+}
+
+/// Buttons side by side, or stacked when the words won't fit beside each other.
+public struct ButtonPair<Content: View>: View {
+    private let alignment: HorizontalAlignment
+    private let content: Content
+
+    public init(alignment: HorizontalAlignment = .leading, @ViewBuilder content: () -> Content) {
+        self.alignment = alignment
+        self.content = content()
+    }
+
+    public var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 9) { content }
+            VStack(alignment: alignment, spacing: 9) { content }
+        }
+    }
+}
+
 public extension View {
+    /// The slab a passing message sits on, over the foot of a screen. Opaque: on glass, the
+    /// titles underneath ran straight through the words.
+    func mqBanner() -> some View {
+        self.background(Color.mqPanelRaised, in: .rect(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.mqHairlineBold, lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+    }
+
+    func mqShowCard() -> some View { modifier(MQShowCard()) }
+
     func mqSecondaryLine() -> some View { modifier(MQSecondaryLine()) }
 
     /// A panel: opaque ground, hairline edge, rounded. Deliberately *not* glass —

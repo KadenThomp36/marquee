@@ -25,6 +25,9 @@ struct ReadingProgressSheet: View {
     @State private var position = 0
     @State private var prepared = false
     @State private var typing = false
+    /// What's been typed so far. Starts empty: digits added to the number already there turn
+    /// "433" into 410433, which the end of the book then cuts to finished.
+    @State private var typed: Int?
     @FocusState private var fieldFocused: Bool
     @State private var busy = false
     @State private var failure: String?
@@ -123,15 +126,20 @@ struct ReadingProgressSheet: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if typing {
-                    TextField("0", value: $position, format: .number)
+                    TextField("\(position)", value: $typed, format: .number.grouping(.never))
                         .keyboardType(.numberPad)
                         .focused($fieldFocused)
                         .font(MarqueeFont.body(44, .bold, relativeTo: .largeTitle))
                         .foregroundStyle(Color.mqInk)
                         .frame(maxWidth: 170)
                         .onSubmit { typing = false }
+                        .onChange(of: typed) { _, new in
+                            if let new { position = clamp(new) }
+                        }
+                        .accessibilityLabel("Position")
                 } else {
                     Button {
+                        typed = nil
                         typing = true
                         fieldFocused = true
                     } label: {

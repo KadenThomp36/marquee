@@ -170,7 +170,7 @@ public struct NextEpisode: Codable, Sendable, Hashable {
     public var title: String?
     public var airDate: String?
 
-    public var code: String { "S\(season) E\(number)" }
+    public var code: String { "S\(season) · E\(number)" }
 
     enum CodingKeys: String, CodingKey {
         case season, number, title
@@ -294,7 +294,7 @@ public struct EpisodeRow: Codable, Sendable, Hashable, Identifiable {
     public var watchedAt: String?
 
     public var id: String { "\(season):\(number)" }
-    public var code: String { "S\(season) E\(number)" }
+    public var code: String { "S\(season) · E\(number)" }
     public var displayTitle: String { title?.isEmpty == false ? title! : "Episode \(number)" }
     /// The date goes with the mark: marked again later, it was watched then, not the first time.
     public mutating func mark(_ watched: Bool) {
@@ -426,7 +426,7 @@ public struct EpisodeDetail: Codable, Sendable, Equatable {
     public var earlierUnwatched: Int?
     public var extra: EpisodeExtra?
 
-    public var code: String { "S\(season) E\(number)" }
+    public var code: String { "S\(season) · E\(number)" }
     public var displayTitle: String { title?.isEmpty == false ? title! : "Episode \(number)" }
     /// Reviews on an episode key off a packed id — the same one the server uses.
     public var reviewKey: Int { showID * 1_000_000 + season * 1_000 + number }

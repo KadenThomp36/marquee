@@ -386,7 +386,7 @@ extension WidgetSnapshot {
     static let preview = WidgetSnapshot(
         updatedAt: .now,
         upNext: [WidgetShow(id: 1, title: "The Long Weekend", poster: nil,
-                            episodeCode: "S4 E7", episodeTitle: "Small Hours",
+                            episodeCode: "S4 · E7", episodeTitle: "Small Hours",
                             season: 4, number: 7, watched: 31, aired: 36)],
         reading: [WidgetRead(id: 1, kind: "book", title: "The Glasshouse Year",
                              cover: nil, progress: 184, total: 452)],

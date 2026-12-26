@@ -16,6 +16,8 @@ struct MovieScreen: View {
     @State private var showingRequestSheet = false
     @State private var rating: Int?
     @State private var gate = SpoilerGate()
+    /// Taking a watched film off your shelf loses when you saw it and what you gave it.
+    @State private var confirmingRemove = false
     /// Why the last change didn't go through.
     @State private var failure: String?
     /// Counts changes made here, so a load that was out when one was made doesn't undo it.
@@ -53,6 +55,12 @@ struct MovieScreen: View {
         }
         .task(id: requestStatus?.isBusy) { await pollRequest() }
         .failureBanner($failure)
+        .confirmationDialog("Remove \(movie?.displayTitle ?? "this film")?", isPresented: $confirmingRemove,
+                            titleVisibility: .visible) {
+            Button("Remove film", role: .destructive) { Task { await setState("none") } }
+        } message: {
+            Text("Its watch date and your rating are deleted.")
+        }
         .fullScreenCover(isPresented: $showingGallery) {
             ArtworkGallery(itemType: "movie", itemID: movieID, title: movie?.displayTitle ?? "")
         }
@@ -120,7 +128,7 @@ struct MovieScreen: View {
 
             HStack(spacing: 8) {
                 Button {
-                    Task { await toggleWatched(movie) }
+                    if movie.isWatched { confirmingRemove = true } else { Task { await setState("watched") } }
                 } label: {
                     Label(movie.isWatched ? "Watched" : "Mark watched", systemImage: "checkmark")
                         .font(.mqSub)
@@ -165,7 +173,7 @@ struct MovieScreen: View {
                 }
                 if movie.state != nil {
                     ChipButton(title: "Remove", symbol: "trash", isDestructive: true) {
-                        Task { await setState("none") }
+                        if movie.isWatched { confirmingRemove = true } else { Task { await setState("none") } }
                     }
                 }
             }
@@ -249,10 +257,6 @@ struct MovieScreen: View {
         } else if status.state == .available {
             LiveDownloads.shared.finish(itemType: "movie", itemID: movieID)
         }
-    }
-
-    private func toggleWatched(_ movie: MovieDetail) async {
-        await setState(movie.isWatched ? "none" : "watched")
     }
 
     private func setState(_ state: String) async {

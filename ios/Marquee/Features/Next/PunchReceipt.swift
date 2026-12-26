@@ -30,8 +30,7 @@ struct PunchReceipt: Identifiable, Equatable {
 ///
 /// The web client raises a toast offering the episode you just marked; on a phone
 /// the same idea wants to be something you can actually hit with a thumb, sitting
-/// where your thumb already is. So it rises over the tab bar as a piece of glass,
-/// carrying the art and a hole punched in its corner — the same hole the card got —
+/// where your thumb already is. So it rises over the tab bar, carrying the art and a hole punched in its corner — the same hole the card got —
 /// and it opens the episode.
 struct PunchReceiptBanner: View {
     let receipt: PunchReceipt
@@ -66,7 +65,7 @@ struct PunchReceiptBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // The whole slab is the target, not just the glyphs on it.
             .contentShape(.rect(cornerRadius: 18))
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .mqBanner()
         }
         .buttonStyle(.plain)
         .padding(.horizontal, MQ.gutter)

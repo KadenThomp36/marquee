@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Something destructive done in a single gesture, and the way back from it.
 ///
-/// The web client raises a toast with one action on it; here it's a slab of glass over
+/// The web client raises a toast with one action on it; here it's a slab over
 /// the tab bar, where the thumb that just swiped already is — the same place the punch
 /// receipt rises.
 struct UndoToast: Identifiable, Equatable {
@@ -46,7 +46,7 @@ struct UndoBanner: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .mqBanner()
         .padding(.horizontal, MQ.gutter)
         .offset(y: max(0, drag))
         .simultaneousGesture(
@@ -110,15 +110,18 @@ struct FailureHost: ViewModifier {
             .overlay(alignment: .bottom) {
                 if let current = message {
                     Button { message = nil } label: {
-                        Label(current, systemImage: "exclamationmark.triangle")
+                        Label {
+                            Text(current).foregroundStyle(Color.mqInk)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.mqVelvet)
+                        }
                             .font(MarqueeFont.body(14, .semibold, relativeTo: .subheadline))
-                            .foregroundStyle(Color.mqVelvet)
                             .multilineTextAlignment(.leading)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 13)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(.rect(cornerRadius: 18))
-                            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                            .mqBanner()
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, MQ.gutter)

@@ -122,8 +122,7 @@ struct WatchNextScreen: View {
                             live: liveSession(for: item),
                             onIncrement: { await incrementReading(item) },
                             onLog: { openProgress(for: item) })
-                            .frame(width: MQ.showCardWidth,
-                                   height: MQ.showCardWidth / MQ.posterAspect)
+                            .mqShowCard()
                     }
                 }
             }

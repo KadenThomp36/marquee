@@ -524,6 +524,7 @@ struct ShowShelfRow: View {
     let onOpen: () -> Void
     let onStart: () async -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var busy = false
 
     var body: some View {
@@ -539,7 +540,7 @@ struct ShowShelfRow: View {
                 // show; the Start button stays its own element beside it.
                 HStack(alignment: .center, spacing: 12) {
                     PosterArt(url: card.poster, radius: 8)
-                        .frame(width: 62)
+                        .frame(width: typeSize.isAccessibilitySize ? 48 : 62)
                         .opacity(shelf == .stopped ? 0.7 : 1)
                     info
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -618,13 +619,16 @@ struct ShowShelfRow: View {
                 VStack(spacing: 3) {
                     Image(systemName: card.watched == 0 ? "play.fill" : "checkmark")
                         .font(.system(size: 17, weight: .bold))
-                    Text(card.watched == 0 ? "Start" : "S\(episode.season) E\(episode.number)")
-                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                    // The line beside it names the episode too, for when this won't fit.
+                    if !typeSize.isAccessibilitySize {
+                        Text(card.watched == 0 ? "Start" : "S\(episode.season) E\(episode.number)")
+                            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                 }
                 .foregroundStyle(Color.mqBrassOnFill)
-                .frame(width: 64, height: 60)
+                .frame(width: typeSize.isAccessibilitySize ? 48 : 64, height: 60)
                 .background(Color.mqBrassFill, in: .rect(cornerRadius: 14))
                 .contentShape(.rect(cornerRadius: 14))
                 .opacity(busy ? 0.5 : 1)

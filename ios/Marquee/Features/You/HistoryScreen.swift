@@ -16,7 +16,7 @@ struct HistoryScreen: View {
 
     enum Kind: String, CaseIterable, Identifiable {
         case tv = "Shows"
-        case movie = "Films"
+        case movie = "Movies"
         var id: String { rawValue }
         var query: String { self == .tv ? "tv" : "movie" }
     }

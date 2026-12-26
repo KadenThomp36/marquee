@@ -44,8 +44,8 @@ struct EpisodeScreen: View {
                 }
             }
         }
-        .navigationTitle(episode?.showTitle ?? "Episode")
-        .navigationBarTitleDisplayMode(.inline)
+        // The page names the show itself, and a title up here sits on the art.
+        .mqUntitledNavigationBar()
         .environment(gate)
         .onChange(of: episode?.watched) { _, watched in gate.earned = watched ?? false }
         .loads { await load() }

@@ -76,12 +76,10 @@ struct ContinueReadingCard: View {
     }
 
     private var kindBadge: some View {
-        HStack(spacing: 4) {
-            if live != nil {
-                Circle().fill(Color.mqBrassOnArt).frame(width: 6, height: 6)
-            }
+        Group {
             Text(live != nil ? "Reading now" : (kind == .book ? "Book" : (item.origin?.capitalizedFirst ?? "Manga")))
         }
+        .lineLimit(1)
         .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
         .foregroundStyle(.white.opacity(0.9))
         .padding(.horizontal, 7)

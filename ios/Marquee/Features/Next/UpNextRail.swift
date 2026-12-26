@@ -45,8 +45,7 @@ struct UpNextRail: View {
                         DayDivider(label: label)
                     case .next(let show):
                         PunchCard(show: show, onPunch: onPunch, onLift: onLift)
-                            .frame(width: MQ.showCardWidth,
-                                   height: MQ.showCardWidth / MQ.posterAspect)
+                            .mqShowCard()
                     }
                 }
             }
@@ -200,8 +199,7 @@ struct ShowCardRail: View {
         HorizontalRail {
             ForEach(shows) { show in
                 PunchCard(show: show, onPunch: onPunch, onLift: onLift)
-                    .frame(width: MQ.showCardWidth,
-                           height: MQ.showCardWidth / MQ.posterAspect)
+                    .mqShowCard()
             }
         }
     }
@@ -454,6 +452,7 @@ struct ProgressBar: View {
                     .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(onArtwork ? Color.mqBrassOnArt : Color.mqBrassBright)
                     .monospacedDigit()
+                    .fixedSize()
                     .frame(minWidth: 30, alignment: .trailing)
             }
         }

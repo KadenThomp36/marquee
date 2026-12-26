@@ -139,7 +139,7 @@ struct AddToListSheet: View {
                                 Task { await createList() }
                             } label: {
                                 Image(systemName: "plus")
-                                    .frame(width: 42, height: 42)
+                                    .frame(width: 18, height: 24)
                             }
                             .buttonStyle(.mqChip)
                             .disabled(creating || newListName.trimmingCharacters(in: .whitespaces).isEmpty)

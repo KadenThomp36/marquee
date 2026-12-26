@@ -156,7 +156,7 @@ struct GameDetailScreen: View {
     }
 
     private func actions(_ game: GameDetails) -> some View {
-        HStack(spacing: 8) {
+        ButtonPair {
             Menu {
                 ForEach(GameShelfState.allCases) { state in
                     Button {

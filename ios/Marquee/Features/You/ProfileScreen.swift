@@ -200,7 +200,7 @@ struct ProfileScreen: View {
                 if let headline = profile.headline { headlineRow(headline) }
 
                 if isMe {
-                    HStack(spacing: 9) {
+                    ButtonPair(alignment: .center) {
                         bannerButton("Edit profile", "square.and.pencil") { editing = true }
                         bannerButton("Change banner", "photo") { pickingBanner = true }
                     }
@@ -245,7 +245,7 @@ struct ProfileScreen: View {
                    lineSpacing: 8, alignment: .center) {
             headlinePill(headline.shows, "shows")
             headlinePill(headline.episodes, "episodes")
-            headlinePill(headline.movies, "films")
+            headlinePill(headline.movies, "movies")
             headlinePill(headline.hours, "hours")
         }
         .frame(maxWidth: .infinity)
