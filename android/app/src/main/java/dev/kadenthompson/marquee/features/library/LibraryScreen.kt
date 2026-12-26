@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,7 +32,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Check
@@ -41,15 +45,14 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,7 +62,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +71,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.Avatar
@@ -107,6 +114,7 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import dev.kadenthompson.marquee.session.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -116,14 +124,14 @@ import kotlinx.serialization.json.JsonObject
 fun LibraryScreen(r: LibraryHome) {
     val session = LocalSession.current
     val sections = if (session.tracksReading) listOf("Shows", "Films", "Reading") else listOf("Shows", "Films")
-    var section by rememberSaveable { mutableStateOf(when (r.section) { "films" -> 1; "reading" -> 2; else -> 0 }) }
-    if (section >= sections.size) section = 0
+    var chosen by rememberSaveable { mutableStateOf(when (r.section) { "films" -> 1; "reading" -> 2; else -> 0 }) }
+    val section = if (chosen < sections.size) chosen else 0
     var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Text("Library", style = T.title, color = C.ink, modifier = Modifier.padding(horizontal = MQ.gutter).padding(top = 12.dp, bottom = 10.dp))
         FilterField(query, { query = it }, "Filter your library", Modifier.padding(horizontal = MQ.gutter))
         Spacer(Modifier.height(10.dp))
-        if (sections.size > 1) Segmented(sections, section, Modifier.padding(horizontal = MQ.gutter)) { section = it }
+        if (sections.size > 1) Segmented(sections, section, Modifier.padding(horizontal = MQ.gutter)) { chosen = it }
         Spacer(Modifier.height(10.dp))
         when (section) {
             1 -> FilmsShelf(query.trim())
@@ -135,21 +143,28 @@ fun LibraryScreen(r: LibraryHome) {
 
 @Composable
 fun FilterField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.FilterList) {
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.panel).border(1.dp, C.hairline, RoundedCornerShape(11.dp)).padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(icon, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(placeholder, style = T.body, color = C.inkMuted)
-            BasicTextField(value, onChange, singleLine = true, textStyle = T.body.copy(color = C.ink), cursorBrush = SolidColor(C.brass), modifier = Modifier.fillMaxWidth())
-        }
-        if (value.isNotEmpty()) Icon(Icons.Filled.Cancel, "Clear", tint = C.inkMuted, modifier = Modifier.size(18.dp).clickable { onChange("") })
-    }
+    val keyboard = LocalSoftwareKeyboardController.current
+    BasicTextField(value, onChange, modifier.fillMaxWidth().semantics { contentDescription = placeholder }, singleLine = true,
+        textStyle = T.body.copy(color = C.ink), cursorBrush = SolidColor(C.brass),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+        decorationBox = { field ->
+            Row(Modifier.clip(RoundedCornerShape(11.dp)).background(C.panel).border(1.dp, C.hairline, RoundedCornerShape(11.dp)).padding(horizontal = 12.dp).heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(icon, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) Text(placeholder, style = T.body, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
+                }
+                if (value.isNotEmpty()) Icon(Icons.Filled.Cancel, "Clear", tint = C.inkMuted, modifier = Modifier.size(20.dp).clickable(role = Role.Button) { onChange("") })
+            }
+        })
 }
 
 // ================= Shows
 
 enum class ShowShelf(val key: String, val title: String, val empty: String) {
-    WATCHLIST("watchlist", "Watchlist", "Your watchlist is empty — add shows from Search and they wait here until you start one."),
+    WATCHLIST("watchlist", "Watchlist", "Shows you add from Search wait here until you start one."),
     WATCHING("watching", "Watching", "Nothing in progress. Start something from your watchlist."),
     CAUGHT_UP("caught_up", "Caught up", "No show is waiting on new episodes."),
     FINISHED("finished", "Finished", "No finished series yet."),
@@ -178,7 +193,7 @@ private fun home(c: ShowCard) = when {
 fun ShowsShelf(query: String, initial: String? = null) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     val snackbar = LocalSnackbar.current
     val haptic = LocalHapticFeedback.current
     val data = rememberRemote<ShowShelves>("shows-library", true, session.watchRevision) { it.get("shows") }
@@ -188,16 +203,19 @@ fun ShowsShelf(query: String, initial: String? = null) {
 
     fun choose(s: ShowShelf) { shelf = s; session.prefs.putString("library.showShelf", s.key); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
 
+    val starting = remember { mutableSetOf<Int>() }
     fun start(c: ShowCard) = scope.launch {
         val ep = c.nextEp ?: return@launch
         val cl = session.client ?: return@launch
+        if (!starting.add(c.id)) return@launch
         try {
             val r: MarkResponse = cl.post("show/${c.id}/watch", body("season" to ep.season, "number" to ep.number))
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             r.show?.let { s -> data.mutate { v -> val t = v.take(c.id); if (t == null) v else t.first.put(c.merged(s), home(c.merged(s)), 0) } }
             session.enqueue(r.celebrate); session.noteWatched()
-            snackbar.showSnackbar("Punched ${ep.code} · ${c.displayTitle}", duration = SnackbarDuration.Short)
-        } catch (e: Exception) { snackbar.showSnackbar(e.friendly) }
+            snackbar.say("Marked ${ep.code} of ${c.displayTitle} watched")
+        } catch (e: Exception) { session.handle(e); snackbar.say("Couldn't mark it: ${e.friendly}") }
+        finally { starting -= c.id }
     }
 
     /** Moves the card at once (null takes it off the shelves) and tells the server; if that fails, the card goes back where it was. */
@@ -215,14 +233,15 @@ fun ShowsShelf(query: String, initial: String? = null) {
             throw e
         } catch (e: Exception) {
             place(from)
-            snackbar.showSnackbar(e.friendly)
+            session.handle(e)
+            snackbar.say("Couldn't save: ${e.friendly}")
             return false
         }
     }
 
     fun setArchived(c: ShowCard, archived: Boolean) = scope.launch {
         val moved = move(c, (if (archived) ShowShelf.STOPPED else home(c)) to 0, body("archived" to archived))
-        if (moved && archived && snackbar.showSnackbar("Stopped watching ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed)
+        if (moved && archived && snackbar.say("Stopped watching ${c.displayTitle}", "Undo") == SnackbarResult.ActionPerformed)
             move(c, home(c) to 0, body("archived" to false))
     }
 
@@ -231,7 +250,7 @@ fun ShowsShelf(query: String, initial: String? = null) {
         if (!move(c, null, body("unfollow" to true))) return@launch
         session.noteWatched()
         // Removing a show you never started happens at once, with Undo.
-        if (c.watched == 0 && snackbar.showSnackbar("Removed ${c.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed)
+        if (c.watched == 0 && snackbar.say("Removed ${c.displayTitle}", "Undo") == SnackbarResult.ActionPerformed)
             move(c, spot, body("added_at" to c.addedAt))
     }
 
@@ -253,9 +272,9 @@ fun ShowsShelf(query: String, initial: String? = null) {
                     if (shelf == ShowShelf.WATCHLIST) {
                         val pool = v.watchlist.filter { it.watchlistGroup == ShowCard.WatchlistGroup.BINGE }
                         if (query.isEmpty() && pool.isNotEmpty()) item("deal") {
-                            Row(Modifier.fillMaxWidth().mqPanel().clickable { dealing = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(Modifier.fillMaxWidth().mqPanel().clickable(role = Role.Button) { dealing = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Icon(Icons.Filled.Casino, null, tint = C.brass, modifier = Modifier.size(24.dp))
-                                Column(Modifier.weight(1f)) { Text("Can’t decide?", style = T.body(15f, 700), color = C.ink); Text("Deal three from what you could start tonight", style = T.caption, color = C.inkSoft) }
+                                Text("Pick three for me", style = T.body(15f, 700), color = C.ink, modifier = Modifier.weight(1f))
                                 Icon(Icons.Filled.ChevronRight, null, tint = C.inkMuted)
                             }
                         }
@@ -263,7 +282,7 @@ fun ShowsShelf(query: String, initial: String? = null) {
                             val members = cards.filter { it.watchlistGroup == g }
                             if (members.isNotEmpty()) {
                                 item("h-${g.name}") {
-                                    SectionHeader(g.title, count = listOfNotNull("${members.size}", LibraryFormat.hours(members.sumOf { it.totalMin ?: 0.0 })).joinToString(" · "))
+                                    SectionHeader(g.title, count = listOfNotNull("${members.size}", LibraryFormat.hours(members.sumOf { it.totalMin ?: 0.0 })).joinToString(", "))
                                 }
                                 items(members, key = { "s-${it.id}" }) { ShelfRow(it) }
                             }
@@ -290,26 +309,26 @@ fun ShowsShelf(query: String, initial: String? = null) {
 private fun ShowShelfRow(c: ShowCard, shelf: ShowShelf, onOpen: () -> Unit, onStart: () -> Unit, onArchive: (Boolean) -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val meta = when {
-        shelf == ShowShelf.WATCHING -> c.nextEp?.let { listOfNotNull("${it.code} next", "${c.remaining} left", LibraryFormat.hours(c.leftMin)).joinToString(" · ") } ?: "${c.watched} / ${c.aired} watched"
+        shelf == ShowShelf.WATCHING -> c.nextEp?.let { listOfNotNull("${it.code} next", "${c.remaining} left", LibraryFormat.hours(c.leftMin)).joinToString(", ") } ?: "${c.watched} of ${c.aired} watched"
         c.aired == 0 -> c.nEpisodes?.takeIf { it > 0 }?.let { "$it episodes announced" } ?: c.network ?: "Not out yet"
-        else -> listOfNotNull(c.seasons?.takeIf { it > 0 }?.let { "$it season${if (it == 1) "" else "s"}" }, "${c.aired} ep${if (c.aired == 1) "" else "s"}",
-            if (shelf != ShowShelf.WATCHLIST && c.watched in 1 until c.aired) "${c.watched} watched" else null, LibraryFormat.hours(c.totalMin)).joinToString(" · ")
+        else -> listOfNotNull(c.seasons?.takeIf { it > 0 }?.let { "$it season${if (it == 1) "" else "s"}" }, "${c.aired} episode${if (c.aired == 1) "" else "s"}",
+            if (shelf != ShowShelf.WATCHLIST && c.watched in 1 until c.aired) "${c.watched} watched" else null, LibraryFormat.hours(c.totalMin)).joinToString(", ")
     }
     val whenLine = c.nextAir?.takeIf { it.isNotEmpty() }?.let { n ->
         if (c.aired == 0) "Premieres ${MQTime.upcomingLabel(n)}" else if (shelf == ShowShelf.STOPPED || shelf == ShowShelf.FINISHED) null else "New episode ${MQTime.upcomingLabel(n)}"
     }
     Box {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).combinedClickable(onClick = onOpen, onLongClick = { menu = true }), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).combinedClickable(onClick = onOpen, onLongClick = { menu = true }, onLongClickLabel = "More"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Poster(c.poster, Modifier.width(62.dp).alpha(if (shelf == ShowShelf.STOPPED) 0.7f else 1f), radius = 8.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(c.displayTitle, style = T.body(15.5f, 700), color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (c.stale == true && shelf == ShowShelf.WATCHING) Text("PAUSED", style = T.body(9f, 700), color = C.inkMuted, modifier = Modifier.border(1.dp, C.hairlineBold, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp))
+                    if (c.stale == true && shelf == ShowShelf.WATCHING) Text("Paused", style = T.body(10.5f, 700), color = C.inkMuted, modifier = Modifier.border(1.dp, C.hairlineBold, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp))
                 }
                 Text(meta, style = T.caption, color = C.inkSoft, maxLines = 2)
                 if (shelf == ShowShelf.WATCHING && c.aired > 0) ProgressBar(c.progress, Modifier.widthIn(max = 200.dp), height = 4.dp)
                 whenLine?.let { Text(it, style = T.caption, color = C.brass) }
-                val prov = listOfNotNull(c.prov?.name ?: c.network, (c.imdb ?: c.vote)?.takeIf { it > 0 }?.let { "${if (c.imdb != null) "IMDb" else "★"} ${LibraryFormat.one(it)}" }).joinToString(" · ")
+                val prov = listOfNotNull(c.prov?.name ?: c.network, (c.imdb ?: c.vote)?.takeIf { it > 0 }?.let { "${if (c.imdb != null) "IMDb" else "TMDB"} ${LibraryFormat.one(it)}" }).joinToString(", ")
                 if (prov.isNotEmpty()) Text(prov, style = T.caption, color = C.inkMuted, maxLines = 1)
                 HouseholdSummary.show(c)?.let { (text, people) ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -320,7 +339,7 @@ private fun ShowShelfRow(c: ShowCard, shelf: ShowShelf, onOpen: () -> Unit, onSt
             }
             val ep = c.nextEp
             if (ep != null && (shelf == ShowShelf.WATCHLIST || shelf == ShowShelf.WATCHING)) {
-                Column(Modifier.size(64.dp, 60.dp).clip(RoundedCornerShape(14.dp)).background(C.brassFill).clickable(onClick = onStart), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Column(Modifier.size(64.dp, 60.dp).clip(RoundedCornerShape(14.dp)).background(C.brassFill).clickable(role = Role.Button, onClick = onStart), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(if (c.watched == 0) Icons.Filled.PlayArrow else Icons.Filled.Check, if (c.watched == 0) "Start ${c.displayTitle}" else "Mark ${ep.code} watched", tint = C.brassOnFill)
                     Text(if (c.watched == 0) "Start" else "S${ep.season} E${ep.number}", style = T.body(11.5f, 700), color = C.brassOnFill, maxLines = 1)
                 }
@@ -331,7 +350,7 @@ private fun ShowShelfRow(c: ShowCard, shelf: ShowShelf, onOpen: () -> Unit, onSt
             }
         }
         DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {
-            c.nextEp?.takeIf { shelf != ShowShelf.STOPPED }?.let { ep -> DropdownMenuItem({ Text(if (c.watched == 0) "Start — mark ${ep.code} watched" else "Mark ${ep.code} watched") }, { menu = false; onStart() }, leadingIcon = { Icon(Icons.Filled.Check, null) }) }
+            c.nextEp?.takeIf { shelf != ShowShelf.STOPPED }?.let { ep -> DropdownMenuItem({ Text(if (c.watched == 0) "Start: mark ${ep.code} watched" else "Mark ${ep.code} watched") }, { menu = false; onStart() }, leadingIcon = { Icon(Icons.Filled.Check, null) }) }
             if (shelf == ShowShelf.WATCHING || shelf == ShowShelf.CAUGHT_UP) DropdownMenuItem({ Text("Stop watching") }, { menu = false; onArchive(true) }, leadingIcon = { Icon(Icons.Filled.StopCircle, null) })
             if (shelf == ShowShelf.STOPPED) DropdownMenuItem({ Text("Resume watching") }, { menu = false; onArchive(false) }, leadingIcon = { Icon(Icons.Filled.PlayCircle, null) })
             DropdownMenuItem({ Text(if (c.watched == 0) "Remove from watchlist" else "Remove and delete watch history", color = C.velvet) }, { menu = false; onRemove() }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = C.velvet) })
@@ -352,7 +371,7 @@ private fun DealSheet(pool: List<ShowCard>, onDismiss: () -> Unit, onPick: (Int)
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onPick(c.id) }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Poster(c.poster, Modifier.fillMaxWidth())
                         Text(c.displayTitle, style = T.tile, color = C.ink, maxLines = 2)
-                        Text(LibraryFormat.hours(c.totalMin) ?: "${c.aired} eps", style = T.caption, color = C.inkMuted)
+                        Text(LibraryFormat.hours(c.totalMin) ?: "${c.aired} episodes", style = T.caption, color = C.inkMuted)
                         c.prov?.name?.let { Text(it, style = T.caption, color = C.brass) }
                     }
                 }
@@ -374,7 +393,7 @@ fun ShowsWatchlistScreen() {
 @Composable
 fun FilmsShelf(query: String) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     val snackbar = LocalSnackbar.current
     val data = rememberRemote<MovieShelves>("movies", true) { it.get("movies") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -401,10 +420,10 @@ fun FilmsShelf(query: String) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            putBack(); snackbar.showSnackbar(e.friendly)
+            putBack(); session.handle(e); snackbar.say("Couldn't save: ${e.friendly}")
             return@launch
         }
-        if (action == "none" && snackbar.showSnackbar("Removed ${f.displayTitle}", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+        if (action == "none" && snackbar.say("Removed ${f.displayTitle}", "Undo") == SnackbarResult.ActionPerformed) {
             putBack()
             try {
                 session.client?.send("movie/${f.id}/state", body("state" to (f.state ?: if (wasWatched) "watched" else "watchlist"), "rating" to f.rating, "watched_at" to f.watchedAt, "added_at" to f.addedAt))
@@ -412,7 +431,7 @@ fun FilmsShelf(query: String) {
                 throw e
             } catch (e: Exception) {
                 data.mutate { s -> s.copy(watched = s.watched.filterNot { it.id == f.id }, watchlist = s.watchlist.filterNot { it.id == f.id }) }
-                snackbar.showSnackbar(e.friendly)
+                snackbar.say("Couldn't put it back: ${e.friendly}")
             }
         }
     }
@@ -423,16 +442,17 @@ fun FilmsShelf(query: String) {
         LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Segmented(listOf("Watchlist · ${v?.watchlist?.size ?: 0}", "Watched · ${v?.watched?.size ?: 0}"), tab) { tab = it }
+                Segmented(listOf("Watchlist${v?.let { " ${it.watchlist.size}" } ?: ""}", "Watched${v?.let { " ${it.watched.size}" } ?: ""}"), tab) { tab = it }
             }
-            if (v == null) items(12) { Skeleton(height = 160.dp) }
-            else if (shelf.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (query.isEmpty()) "Nothing here yet — find something in Search." else "No film on this shelf matches “$query”.") }
+            if (v == null) { if (data.error != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(data.error!!) { data.refresh() } } else items(12) { Skeleton(height = 160.dp) } }
+            else if (shelf.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (query.isEmpty()) if (tab == 0) "Films you add from Search wait here." else "Films you mark watched are kept here." else "No film on this shelf matches “$query”.") }
             else if (tab == 0) {
                 val out = shelf.filter { !it.isUpcoming(today) }
                 val soon = shelf.filter { it.isUpcoming(today) }.sortedBy { it.releaseDate ?: "" }
                 filmGroup("Out now", out, ::update)
                 filmGroup("Coming soon", soon, ::update)
             } else items(shelf, key = { it.id }) { FilmTile(it, tab) { a -> update(it, a) } }
+            item(span = { GridItemSpan(maxLineSpan) }) { StaleFooter(data.stale && v != null && !data.loading) }
         }
     }
 }
@@ -448,18 +468,18 @@ private fun FilmTile(f: MovieCard, tab: Int, perform: (String) -> Unit) {
     val nav = LocalNav.current
     var menu by remember { mutableStateOf(false) }
     Box {
-        Column(Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { nav.push(MovieRoute(f.id)) }, onLongClick = { menu = true }), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { nav.push(MovieRoute(f.id)) }, onLongClick = { menu = true }, onLongClickLabel = "More"), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box {
                 Poster(f.poster, Modifier.fillMaxWidth())
-                f.rating?.takeIf { tab == 1 }?.let { OnArtBadge("★ $it", Modifier.align(Alignment.TopEnd).padding(6.dp)) }
+                f.rating?.takeIf { tab == 1 }?.let { OnArtBadge("$it", Modifier.align(Alignment.TopEnd).padding(6.dp), icon = Icons.Filled.Star) }
                 HouseholdSummary.film(f)?.let { (_, people) ->
                     Row(Modifier.align(Alignment.BottomStart).padding(5.dp), horizontalArrangement = Arrangement.spacedBy((-6).dp)) { people.take(3).forEach { Avatar(it, 20.dp, Modifier.border(1.5.dp, C.ground, CircleShape)) } }
                 }
             }
             Text(f.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val sub = if (tab == 1) listOfNotNull(f.year?.toString(), f.watchedAt?.let { MQTime.short(it) }).joinToString(" · ")
+            val sub = if (tab == 1) listOfNotNull(f.year?.toString(), f.watchedAt?.let { MQTime.short(it) }).joinToString(", ")
             else if (f.isUpcoming(MQTime.today())) "Out ${MQTime.medium(f.releaseDate)}"
-            else listOfNotNull(LibraryFormat.runtime(f.runtime), f.cert, f.prov?.name).joinToString(" · ")
+            else listOfNotNull(LibraryFormat.runtime(f.runtime), f.cert, f.prov?.name).joinToString(", ")
             Text(sub, style = T.caption, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {

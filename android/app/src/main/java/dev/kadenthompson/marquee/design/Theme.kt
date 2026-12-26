@@ -48,9 +48,6 @@ data class MqColors(
     val chartNeutral: Color,
     val isDark: Boolean,
 ) {
-    /** Fixed hue order for identity charts — a genre keeps its colour across screens. */
-    val categorical get() = listOf(chartBlue, chartAqua, chartYellow, chartGreen, chartViolet, chartRed, chartPink, chartOrange)
-
     companion object {
         // On artwork: pinned dark-mode values, because a poster is dark whatever the
         // phone's appearance is.

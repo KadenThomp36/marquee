@@ -60,7 +60,7 @@ object MQTime {
         val n = daysAgo(d)
         return when {
             n < 1 -> "Today"; n == 1 -> "Yesterday"; n < 7 -> "This week"; n < 14 -> "Last week"
-            n < 31 -> "Last month"; else -> "Earlier"
+            n < 31 -> "This past month"; else -> "Earlier"
         }
     }
 
@@ -94,7 +94,7 @@ object MQTime {
     }
 
     fun duration(minutes: Int): String =
-        if (minutes >= 6000) String.format(Locale.getDefault(), "%.1f days", minutes / 1440.0) else "${(minutes / 60.0).roundToInt()} hrs"
+        if (minutes >= 6000) String.format(Locale.getDefault(), "%.1f days", minutes / 1440.0) else (minutes / 60.0).roundToInt().let { if (it == 1) "1 hr" else "$it hrs" }
 
     /** "1h 52m" */
     fun clock(minutes: Int): String =
@@ -117,7 +117,7 @@ object LibraryFormat {
         val h = minutes / 60
         if (minutes < 180) {
             val tenths = (h * 10).roundToInt() / 10.0
-            return if (tenths == Math.rint(tenths)) "~${tenths.toInt()} hrs" else "~${String.format(Locale.getDefault(), "%.1f", tenths)} hrs"
+            return if (tenths == 1.0) "~1 hr" else if (tenths == Math.rint(tenths)) "~${tenths.toInt()} hrs" else "~${String.format(Locale.getDefault(), "%.1f", tenths)} hrs"
         }
         return "~${h.roundToInt()} hrs"
     }

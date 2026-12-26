@@ -101,7 +101,7 @@ data class NextEpisode(
     val title: String? = null,
     val airDate: String? = null,
 ) {
-    val code get() = "S$season · E$number"
+    val code get() = "S$season E$number"
 }
 
 object ShowStatus {
@@ -188,7 +188,7 @@ data class EpisodeRow(
     val watchedAt: String? = null,
 ) {
     val key get() = "$season:$number"
-    val code get() = "S$season · E$number"
+    val code get() = "S$season E$number"
     val displayTitle get() = title?.takeIf { it.isNotEmpty() } ?: "Episode $number"
     fun hasAired(today: String) = !airDate.isNullOrEmpty() && airDate <= today
 }
@@ -225,7 +225,7 @@ data class EpisodeDetail(
     val earlierUnwatched: FlexInt = null,
     val extra: EpisodeExtra? = null,
 ) {
-    val code get() = "S$season · E$number"
+    val code get() = "S$season E$number"
     val displayTitle get() = title?.takeIf { it.isNotEmpty() } ?: "Episode $number"
     /** Reviews on an episode key off a packed id — the same one the server uses. Too big for an Int. */
     val reviewKey get() = showId * 1_000_000L + season * 1_000 + number

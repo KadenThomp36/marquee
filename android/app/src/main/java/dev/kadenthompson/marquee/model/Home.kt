@@ -36,7 +36,7 @@ data class WatchEntry(
 ) {
     val key get() = "$showId:$watchedAt:${season ?: -1}:${number ?: -1}"
     val displayTitle get() = title ?: "Untitled"
-    val code: String? get() = if (season != null && number != null) "S$season · E$number" else null
+    val code: String? get() = if (season != null && number != null) "S$season E$number" else null
 }
 
 @Serializable
@@ -82,7 +82,7 @@ data class UpcomingEpisode(
     val airDate: String = "",
 ) {
     val key get() = "$showId:$season:$number"
-    val code get() = "S$season · E$number"
+    val code get() = "S$season E$number"
 }
 
 @Serializable

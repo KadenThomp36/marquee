@@ -39,7 +39,8 @@ object T {
     val body = archivo(15f, 400, line = 1.4f)
     val sub = archivo(13f, 500)
     val caption = archivo(12f, 500)
-    val eyebrow = archivo(11f, 700, tracking = 0.15.em)
+    /** A small heading over a field or a sub-group. */
+    val label = archivo(13f, 600)
     val numeric = archivo(13f, 700).copy(fontFeatureSettings = "tnum")
     val rail = archivo(17f, 700)
 
@@ -52,5 +53,5 @@ val MarqueeTypography = Typography(
     headlineLarge = T.title, headlineMedium = archivo(22f, 700), headlineSmall = archivo(19f, 700),
     titleLarge = archivo(20f, 700), titleMedium = T.headline, titleSmall = archivo(14f, 600),
     bodyLarge = archivo(16f, 400, line = 1.4f), bodyMedium = T.body, bodySmall = T.caption,
-    labelLarge = archivo(14f, 600), labelMedium = T.sub, labelSmall = T.eyebrow,
+    labelLarge = archivo(14f, 600), labelMedium = T.sub, labelSmall = T.label,
 )

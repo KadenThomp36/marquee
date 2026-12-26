@@ -3,6 +3,8 @@ package dev.kadenthompson.marquee.model
 import dev.kadenthompson.marquee.net.FlexBool
 import dev.kadenthompson.marquee.net.FlexDouble
 import dev.kadenthompson.marquee.net.FlexInt
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -14,8 +16,6 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import java.util.Locale
-import kotlin.math.roundToInt
 
 // Book requests (Shelfmark): the server finds an ebook, downloads it and files it into
 // the household's Calibre library.
@@ -76,7 +76,7 @@ private fun copySummary(format: String?, size: String?, seeders: Int?): String {
     if (!format.isNullOrEmpty()) parts += format.uppercase()
     if (size != null) parts += size
     if (seeders != null) parts += "$seeders seeder${if (seeders == 1) "" else "s"}"
-    return parts.joinToString(" · ")
+    return parts.joinToString(", ")
 }
 
 @Serializable
@@ -156,7 +156,7 @@ data class CalibreCopy(
             val parts = mutableListOf<String>()
             if (!formats.isNullOrEmpty()) parts += formats.joinToString(", ") { it.uppercase() }
             if (size != null) parts += size
-            return parts.joinToString(" · ")
+            return parts.joinToString(", ")
         }
 }
 

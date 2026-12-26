@@ -1,5 +1,6 @@
 package dev.kadenthompson.marquee.design
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -7,6 +8,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,15 +24,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,7 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +67,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -70,8 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import dev.kadenthompson.marquee.model.CastMember
 import dev.kadenthompson.marquee.model.IMDbRating
 import dev.kadenthompson.marquee.model.Person
@@ -103,16 +118,10 @@ fun RemoteImage(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val resolved = artUrl(url)
+    var failed by remember(resolved) { mutableStateOf(false) }
     Box(modifier.background(C.panelRaised), contentAlignment = Alignment.Center) {
-        if (resolved == null) {
-            Icon(placeholder, null, tint = C.hairlineBold, modifier = Modifier.size(26.dp))
-        } else {
-            SubcomposeAsyncImage(
-                model = resolved, contentDescription = contentDescription, contentScale = contentScale,
-                modifier = Modifier.fillMaxSize(),
-                error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(placeholder, null, tint = C.hairlineBold, modifier = Modifier.size(26.dp)) } },
-            )
-        }
+        if (resolved == null || failed) Icon(placeholder, contentDescription, tint = C.hairlineBold, modifier = Modifier.size(26.dp))
+        else AsyncImage(resolved, contentDescription, Modifier.fillMaxSize(), contentScale = contentScale, onError = { failed = true })
     }
 }
 
@@ -145,36 +154,35 @@ fun Avatar(person: Person?, size: Dp = 32.dp, modifier: Modifier = Modifier) {
     ) {
         Text(person?.monogram ?: "?", style = T.body((size.value * 0.42f), 700), color = Color.White)
         if (url != null) {
-            SubcomposeAsyncImage(model = url, contentDescription = name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            AsyncImage(url, name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
     }
 }
 
 // ---------- headers
 
+/** A small heading over a field, a control or a sub-group. */
 @Composable
-fun Eyebrow(text: String, modifier: Modifier = Modifier, color: Color = C.inkMuted) {
-    Text(text.uppercase(), style = T.eyebrow, color = color, modifier = modifier.semantics { heading() })
+fun Label(text: String, modifier: Modifier = Modifier, color: Color = C.inkSoft) {
+    Text(text, style = T.label, color = color, modifier = modifier.semantics { heading() })
 }
 
-/** `SECTION ─────────── 12` — the rule that separates one rail from the next. */
+/** A section's title, with how many are in it when that helps. */
 @Composable
-fun SectionHeader(title: String, modifier: Modifier = Modifier, count: String? = null, trailing: @Composable RowScope.() -> Unit = {}) {
-    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title.uppercase(), style = T.eyebrow, color = C.inkMuted)
-        Box(Modifier.weight(1f).height(1.dp).background(C.hairline))
-        if (count != null) Text(count, style = T.caption.copy(fontFeatureSettings = "tnum"), color = C.inkMuted)
-        trailing()
+fun SectionHeader(title: String, modifier: Modifier = Modifier, count: String? = null) {
+    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = T.rail, color = C.ink, modifier = Modifier.weight(1f, fill = false))
+        if (count != null) Text(count, style = T.sub.copy(fontFeatureSettings = "tnum"), color = C.inkMuted)
     }
 }
 
 /** A rail title with a "See all" affordance. */
 @Composable
-fun RailHeader(title: String, modifier: Modifier = Modifier, more: String? = "All", onMore: (() -> Unit)? = null) {
+fun RailHeader(title: String, modifier: Modifier = Modifier, count: String? = null, more: String? = "All", onMore: (() -> Unit)? = null) {
     Row(modifier.fillMaxWidth().padding(horizontal = MQ.gutter), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = T.rail, color = C.ink, modifier = Modifier.weight(1f).semantics { heading() })
+        SectionHeader(title, Modifier.weight(1f), count)
         if (onMore != null && more != null) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onMore).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "All of $title", role = Role.Button, onClick = onMore).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(more, style = T.caption, color = C.brass)
                 Icon(Icons.Filled.ChevronRight, null, tint = C.brass, modifier = Modifier.size(14.dp))
             }
@@ -202,14 +210,14 @@ fun PrimaryButton(
         modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier)
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape).background(C.brassFill)
-            .clickable(enabled = enabled && !busy) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); onClick() }
+            .clickable(enabled = enabled && !busy, role = Role.Button) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); onClick() }
             .padding(vertical = 14.dp, horizontal = 20.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
         if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = C.brassOnFill, strokeWidth = 2.dp)
         else {
             if (icon != null) { Icon(icon, null, tint = C.brassOnFill, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
-            Text(text, style = T.headline, color = C.brassOnFill)
+            Text(text, style = T.headline, color = C.brassOnFill, textAlign = TextAlign.Center)
         }
     }
 }
@@ -218,7 +226,7 @@ fun PrimaryButton(
 fun QuietButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = C.inkSoft) {
     Text(
         text, style = T.sub, color = color, textAlign = TextAlign.Center,
-        modifier = modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 12.dp, horizontal = 16.dp),
+        modifier = modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp, horizontal = 16.dp),
     )
 }
 
@@ -233,7 +241,7 @@ fun ChipButton(
     Row(
         modifier.alpha(if (enabled) 1f else 0.45f).clip(shape).background(if (on) C.brassSoft else C.panel)
             .border(1.dp, if (on) C.brassDim else C.hairline, shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 9.dp, horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -254,7 +262,7 @@ fun FilterPill(text: String, selected: Boolean, count: Int? = null, modifier: Mo
     Row(
         modifier.clip(shape).background(if (selected) C.brassFill else C.panel)
             .border(1.dp, if (selected) C.brassFill else C.hairline, shape)
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+            .selectable(selected, role = Role.Tab, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(text, style = T.sub.copy(fontWeight = FontWeight.SemiBold), color = if (selected) C.brassOnFill else C.inkSoft)
@@ -268,27 +276,33 @@ fun Segmented(options: List<String>, selected: Int, modifier: Modifier = Modifie
     Row(modifier.clip(RoundedCornerShape(10.dp)).background(C.panel).border(1.dp, C.hairline, RoundedCornerShape(10.dp)).padding(3.dp)) {
         options.forEachIndexed { i, label ->
             Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                // Four or more share the width by how much each has to say, so a long one isn't cut short.
+                Modifier.weight(if (options.size > 3) label.length + 5f else 1f).clip(RoundedCornerShape(8.dp))
                     .background(if (i == selected) C.panelRaised else Color.Transparent)
                     .then(if (i == selected) Modifier.border(1.dp, C.brassDim, RoundedCornerShape(8.dp)) else Modifier)
-                    .clickable { onSelect(i) }.padding(vertical = 8.dp),
+                    .selectable(i == selected, role = Role.Tab) { onSelect(i) }.padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(label, style = T.sub.copy(fontWeight = FontWeight.SemiBold), color = if (i == selected) C.brass else C.inkSoft, maxLines = 1) }
+            ) { Text(label, style = T.sub.copy(fontWeight = FontWeight.SemiBold), color = if (i == selected) C.brass else C.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
 
 // ---------- facts
 
+/** The plain facts under a title, a line for each kind. Empty ones take no room. */
 @Composable
-fun MetaChip(text: String, icon: ImageVector? = null, tinted: Boolean = false) {
-    val shape = RoundedCornerShape(6.dp)
-    Row(
-        Modifier.border(1.dp, if (tinted) C.brassDim else C.hairlineBold, shape).padding(horizontal = 8.dp, vertical = 3.5.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (icon != null) Icon(icon, null, tint = if (tinted) C.brass else C.inkSoft, modifier = Modifier.size(11.dp))
-        Text(text, style = T.body(11f, 700).copy(letterSpacing = 0.3.sp), color = if (tinted) C.brass else C.inkSoft, maxLines = 2)
+fun Facts(vararg lines: String?) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        lines.forEach { if (!it.isNullOrBlank()) Text(it, style = T.sub, color = C.inkSoft) }
+    }
+}
+
+/** A community score out of ten, or out of five for books. */
+@Composable
+fun Score(value: Double) {
+    Row(Modifier.clearAndSetSemantics { contentDescription = "Rated ${LibraryFormat.one(value)}" }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(Icons.Filled.Star, null, tint = C.brass, modifier = Modifier.size(14.dp))
+        Text(LibraryFormat.one(value), style = T.body(12.5f, 700), color = C.ink)
     }
 }
 
@@ -298,8 +312,7 @@ fun RatingChip(imdb: IMDbRating?, tmdbVote: Double?) {
     val r = imdb?.rating
     if (r != null) {
         Row(
-            Modifier.border(1.dp, C.brassDim.copy(alpha = 0.6f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
-                .semantics(mergeDescendants = true) { contentDescription = "IMDb ${LibraryFormat.one(r)}" },
+            Modifier.clearAndSetSemantics { contentDescription = "IMDb ${LibraryFormat.one(r)}" },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text("IMDb", style = T.body(9.5f, 800), color = Color.Black,
@@ -308,7 +321,7 @@ fun RatingChip(imdb: IMDbRating?, tmdbVote: Double?) {
             imdb.votes?.takeIf { it > 0 }?.let { Text(LibraryFormat.compact(it), style = T.body(10f, 500), color = C.inkMuted) }
         }
     } else if (tmdbVote != null && tmdbVote > 0) {
-        MetaChip(LibraryFormat.one(tmdbVote), Icons.Filled.Star, tinted = true)
+        Score(tmdbVote)
     }
 }
 
@@ -326,7 +339,7 @@ fun StarRating(rating: Int?, onChange: (Int?) -> Unit) {
             val lit = (rating ?: 0) >= value
             val half = !lit && (rating ?: 0) == value - 1
             Box(
-                Modifier.size(30.dp).clip(CircleShape).clickable {
+                Modifier.size(32.dp).clip(CircleShape).selectable(rating == value, role = Role.RadioButton) {
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     onChange(if (rating == value) null else value)
                 }.semantics { contentDescription = "Rate $value out of 10" },
@@ -374,9 +387,10 @@ fun CastStrip(people: List<CastMember>, onPerson: (Int) -> Unit) {
 
 @Composable
 fun Skeleton(modifier: Modifier = Modifier, height: Dp = 64.dp, radius: Dp = 11.dp) {
-    val t = rememberInfiniteTransition(label = "sk")
-    val a by t.animateFloat(0.45f, 0.9f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    Box(modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(radius)).background(C.panel.copy(alpha = a)))
+    val alpha = rememberInfiniteTransition(label = "sk").animateFloat(0.45f, 0.9f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val panel = C.panel
+    // Read while drawing, so the pulse repaints without recomposing.
+    Box(modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(radius)).drawBehind { drawRect(panel, alpha = alpha.value) })
 }
 
 @Composable
@@ -419,19 +433,20 @@ fun StaleFooter(show: Boolean) {
 /** A row of marquee bulbs — the pairing header and the celebration frame. */
 @Composable
 fun BulbRow(count: Int = 9, modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "bulbs")
-    val phase by t.animateFloat(0f, count.toFloat(), infiniteRepeatable(tween(count * 260, easing = LinearEasing)), label = "p")
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        repeat(count) { i ->
-            val lit = ((phase.toInt() - i) % 3 + 3) % 3 == 0
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (lit) C.brassBright else C.brassDim.copy(alpha = 0.6f)))
-        }
+    val phase = rememberInfiniteTransition(label = "bulbs").animateFloat(0f, count.toFloat(), infiniteRepeatable(tween(count * 260, easing = LinearEasing)), label = "p")
+    val bright = C.brassBright; val dim = C.brassDim.copy(alpha = 0.6f)
+    Canvas(modifier.size((count * 16 - 9).dp, 7.dp)) {
+        val r = 3.5.dp.toPx()
+        repeat(count) { i -> drawCircle(if (((phase.value.toInt() - i) % 3 + 3) % 3 == 0) bright else dim, r, Offset(r + i * 16.dp.toPx(), r)) }
     }
 }
 
 // ---------- screen chrome
 
-/** A pushed screen: back arrow, title, the Marquee ground, optional pull to refresh. */
+/**
+ * A pushed screen: back arrow, title, the Marquee ground, optional pull to refresh. A page that
+ * opens on its own large title passes [titleShown], so the bar only repeats it once that has scrolled away.
+ */
 @Composable
 fun ScreenScaffold(
     title: String,
@@ -439,30 +454,46 @@ fun ScreenScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
-    transparentBar: Boolean = false,
+    titleShown: () -> Boolean = { true },
     content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     Scaffold(
         containerColor = C.ground,
         topBar = {
             TopAppBar(
-                title = { Text(title, style = T.headline, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    AnimatedVisibility(titleShown(), enter = fadeIn(), exit = fadeOut()) {
+                        Text(title, style = T.headline, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 navigationIcon = {
                     if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.ink) }
                 },
                 actions = actions,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (transparentBar) Color.Transparent else C.ground,
-                    scrolledContainerColor = C.panel,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = C.ground, scrolledContainerColor = C.panel),
             )
         },
     ) { pad ->
         if (onRefresh != null) {
-            PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) { content(pad) }
+            val pull = rememberPullToRefreshState()
+            PullToRefreshBox(refreshing, onRefresh, Modifier.fillMaxSize(), pull, indicator = {
+                // Below the bar, which would otherwise cover it.
+                PullToRefreshDefaults.Indicator(pull, refreshing, Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding()))
+            }) { content(pad) }
         } else Box(Modifier.fillMaxSize()) { content(pad) }
     }
 }
 
-/** Constrains reading-width content on wide screens. */
-fun Modifier.readable(max: Dp = 720.dp) = this.widthIn(max = max)
+/** True once a page has scrolled past the title at its top. */
+@Composable
+fun rememberPastTitle(scroll: ScrollState): () -> Boolean {
+    val edge = with(LocalDensity.current) { 56.dp.toPx() }
+    val past = remember(scroll, edge) { derivedStateOf { scroll.value > edge } }
+    return { past.value }
+}
+
+/** Keeps the clock and battery readable over a tab that scrolls under them. */
+@Composable
+fun StatusBarScrim() {
+    Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(C.ground.copy(alpha = 0.92f)))
+}

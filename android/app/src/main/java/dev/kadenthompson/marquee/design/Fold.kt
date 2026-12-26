@@ -1,5 +1,6 @@
 package dev.kadenthompson.marquee.design
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,10 +45,6 @@ fun verticalCrease(): Crease? {
     return Crease(h.bounds.left, h.bounds.right, h.isSeparating)
 }
 
-/** The hinge runs left-right and the device is half open — on a table like a laptop. */
-@Composable
-fun isTabletop(): Boolean = currentWindowAdaptiveInfo().windowPosture.isTabletop
-
 @Composable
 fun isMediumWindow(): Boolean =
     currentWindowAdaptiveInfo().windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
@@ -59,7 +56,7 @@ private const val MIN_PAGE = 320f
  * room for one page. The gutter sits on the crease; with no hinge, [ratio] is the leading share.
  */
 @Composable
-private fun SplitBox(modifier: Modifier, ratio: Float, content: @Composable (Pair<Dp, Dp>?) -> Unit) {
+fun SplitBox(modifier: Modifier, ratio: Float, content: @Composable (Pair<Dp, Dp>?) -> Unit) {
     val crease = verticalCrease()
     val density = LocalDensity.current
     var originX by remember { mutableFloatStateOf(0f) }
@@ -94,6 +91,8 @@ fun FoldSpread(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     spacing: Dp = 24.dp,
+    /** The leading page's scroll, or the only page's. */
+    scroll: ScrollState = rememberScrollState(),
     leading: @Composable ColumnScope.() -> Unit,
     trailing: @Composable ColumnScope.() -> Unit,
 ) {
@@ -101,7 +100,7 @@ fun FoldSpread(
         if (split != null) {
             Row(Modifier.fillMaxSize()) {
                 Column(
-                    Modifier.width(split.first).fillMaxHeight().verticalScroll(rememberScrollState()).padding(contentPadding),
+                    Modifier.width(split.first).fillMaxHeight().verticalScroll(scroll).padding(contentPadding),
                     verticalArrangement = Arrangement.spacedBy(spacing),
                 ) { leading(); Spacer(Modifier.height(32.dp)) }
                 FoldGutter(Modifier.width(split.second).fillMaxHeight())
@@ -112,7 +111,7 @@ fun FoldSpread(
             }
         } else {
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding),
+                Modifier.fillMaxSize().verticalScroll(scroll).padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(spacing),
             ) { leading(); trailing(); Spacer(Modifier.height(40.dp)) }
         }
@@ -123,7 +122,7 @@ fun FoldSpread(
 @Composable
 fun FoldGutter(modifier: Modifier = Modifier) {
     Box(modifier.background(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.18f), Color.Transparent)))) {
-        Box(Modifier.fillMaxHeight().width(1.dp).align(androidx.compose.ui.Alignment.Center).background(C.hairline))
+        Box(Modifier.fillMaxHeight().width(1.dp).align(Alignment.Center).background(C.hairline))
     }
 }
 

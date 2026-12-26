@@ -26,7 +26,6 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -36,7 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +46,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.RailHeader
 import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StaleFooter
+import dev.kadenthompson.marquee.design.StatusBarScrim
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.features.common.CalendarCard
 import dev.kadenthompson.marquee.features.common.ContinueReadingCard
@@ -93,9 +95,12 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import dev.kadenthompson.marquee.session.say
+import dev.kadenthompson.marquee.widget.WidgetData
 import java.time.LocalTime
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 private sealed interface RailEntry {
     data class Past(val w: WatchEntry) : RailEntry
@@ -109,7 +114,8 @@ fun NextScreen() {
     val session = LocalSession.current
     val nav = LocalNav.current
     val snackbar = LocalSnackbar.current
-    val scope = rememberCoroutineScope()
+    // The app's scope: a mark still finishes, and Home still hears about it, if you leave the tab.
+    val scope = session.scope
     val data = rememberRemote<Dashboard>("dashboard", true, session.watchRevision, session.readingRevision) { it.get("dashboard") }
     val discover = rememberRemote<DiscoverResponse>("discover", true) { it.get("discover") }
     var unread by remember { mutableIntStateOf(0) }
@@ -121,13 +127,13 @@ fun NextScreen() {
         runCatching { c.get<NotificationsResponse>("notifications") }.onSuccess { unread = it.unread }
         active = if (session.tracksReading) runCatching { c.get<ActiveSessionsResponse>("reading/active").sessions }.getOrDefault(active) else emptyList()
     }
-    LaunchedEffect(session.watchRevision, session.readingRevision) { loadSide() }
+    LaunchedEffect(session.watchRevision, session.readingRevision, session.tracksReading) { loadSide() }
     // Keep the home-screen widgets and launcher shortcuts in step with what Home shows.
-    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val appContext = LocalContext.current.applicationContext
     LaunchedEffect(data.value, data.stale) {
         val d = data.value ?: return@LaunchedEffect
         val c = session.client ?: return@LaunchedEffect
-        if (!data.stale) runCatching { dev.kadenthompson.marquee.widget.WidgetData.publish(appContext, d, c) }
+        if (!data.stale) runCatching { WidgetData.publish(appContext, d, c) }
     }
 
     fun live(item: ReadingItem) = active.firstOrNull { it.kind == item.readingKind.path && it.itemId == item.id }
@@ -137,9 +143,9 @@ fun NextScreen() {
         return d.copy(upNext = fix(d.upNext), stale = fix(d.stale))
     }
 
-    suspend fun punch(show: ShowCard) {
-        val ep = show.nextEp ?: return
-        val c = session.client ?: return
+    fun punch(show: ShowCard) = scope.launch {
+        val ep = show.nextEp ?: return@launch
+        val c = session.client ?: return@launch
         val entry = WatchEntry(show.id, show.title, show.poster, ep.season, ep.number, ep.title, MQTime.stamp(), 1)
         data.mutate { it.copy(recent = listOf(entry) + it.recent) }
         try {
@@ -147,38 +153,37 @@ fun NextScreen() {
             r.show?.let { u -> data.mutate { apply(u, it) } }
             session.enqueue(r.celebrate)
             scope.launch {
-                val res = snackbar.showSnackbar("Punched ${ep.code} · ${show.displayTitle}", actionLabel = "Open", duration = SnackbarDuration.Short)
+                val res = snackbar.say("Marked ${ep.code} of ${show.displayTitle} watched", "Open")
                 if (res == SnackbarResult.ActionPerformed) nav.push(EpisodeRoute(show.id, ep.season, ep.number))
             }
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
             session.handle(e)
             data.mutate { it.copy(recent = it.recent - entry) }
-            scope.launch { snackbar.showSnackbar("Couldn't mark it: ${e.friendly}") }
+            snackbar.say("Couldn't mark it: ${e.friendly}")
         }
     }
 
-    suspend fun increment(item: ReadingItem) {
+    fun increment(item: ReadingItem) = scope.launch {
         val kind = item.readingKind
         val next = item.incrementedProgress(kind)
         val total = item.total(kind)
-        if (total != null && next >= total) { progressTarget = ProgressTarget(item, kind, live(item)); return }
-        data.mutate { d -> d.copy(reading = d.reading?.map { if (it.railId == item.railId) it.copy(progress = next) else it }) }
-        runCatching { session.client?.send("${kind.path}/${item.id}/state", body("progress" to next)) }
-            .onFailure { scope.launch { snackbar.showSnackbar("Couldn't save — ${it.friendly}") } }
+        if (total != null && next >= total) { progressTarget = ProgressTarget(item, kind, live(item)); return@launch }
+        fun set(progress: Int?) = data.mutate { d -> d.copy(reading = d.reading?.map { if (it.railId == item.railId) it.copy(progress = progress) else it }) }
+        set(next)
+        try { session.progressWrites.withLock { session.client?.send("${kind.path}/${item.id}/state", body("progress" to next)) } }
+        catch (e: Exception) { session.handle(e); set(item.progress); snackbar.say("Couldn't save: ${e.friendly}") }
     }
 
+    Box(Modifier.fillMaxSize()) {
     PullToRefreshBox(data.refreshing, { data.refresh(); scope.launch { loadSide() } }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
             item {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = MQ.gutter).padding(top = 12.dp), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        val h = LocalTime.now().hour
-                        Text(when { h < 5 -> "Late show"; h < 12 -> "Good morning"; h < 18 -> "Good afternoon"; else -> "Tonight's feature" }, style = T.title, color = C.ink)
+                        Text(when (LocalTime.now().hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" }, style = T.title, color = C.ink)
                         session.me?.shortName?.let { Text(it.uppercase(), style = T.wordmark(21f), color = C.brass) }
                     }
-                    Box(Modifier.size(42.dp).clip(CircleShape).background(C.panel).clickable { nav.push(NotificationsRoute) }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(C.panel).clickable(role = Role.Button) { nav.push(NotificationsRoute) }, contentAlignment = Alignment.Center) {
                         BadgedBox(badge = { if (unread > 0) Badge(containerColor = C.velvet) { Text("$unread") } }) {
                             Icon(if (unread > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
                                 if (unread > 0) "Notifications, $unread unread" else "Notifications", tint = C.ink)
@@ -188,7 +193,7 @@ fun NextScreen() {
             }
             val d = data.value
             when {
-                d != null -> dashboard(d, discover.value, ::live, { punch(it) }, { increment(it) },
+                d != null -> dashboard(d, discover.value, ::live, ::punch, ::increment,
                     { progressTarget = ProgressTarget(it, it.readingKind, live(it)) }, { nav.push(it) })
                 data.error != null -> item { ErrorState(data.error!!) { data.refresh() } }
                 else -> item {
@@ -200,6 +205,8 @@ fun NextScreen() {
             }
             item { StaleFooter(data.stale && data.value != null && !data.loading) }
         }
+    }
+    StatusBarScrim()
     }
 
     progressTarget?.let { t ->
@@ -222,8 +229,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dashboard(
     d: Dashboard,
     discover: DiscoverResponse?,
     live: (ReadingItem) -> ActiveSession?,
-    punch: suspend (ShowCard) -> Unit,
-    increment: suspend (ReadingItem) -> Unit,
+    punch: (ShowCard) -> Job,
+    increment: (ReadingItem) -> Job,
     log: (ReadingItem) -> Unit,
     push: (Any) -> Unit,
 ) {
@@ -236,7 +243,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dashboard(
     if (d.upNext.isEmpty()) item {
         val wl = d.watchlist
         if (!wl.isNullOrEmpty()) EmptyQueuePrompt(maxOf(wl.size, d.counts?.notStarted ?: 0)) { push(ShowsWatchlistRoute) }
-        else EmptyLine("Nothing in the queue — everything is crossed off.")
+        else EmptyLine("You're all caught up.")
     }
     d.reading?.takeIf { it.isNotEmpty() }?.let { reading ->
         item("reading") {
@@ -270,18 +277,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dashboard(
     if (section != null && section.items.isNotEmpty()) item("rec") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PlainRailTitle(section.title)
-            Rail { items(section.items.take(14), key = { "${it.type}:${it.id}" }) { PosterTile(it) } }
+            Rail { items(section.items.distinctBy { it.type to it.id }.take(14), key = { "${it.type}:${it.id}" }) { PosterTile(it) } }
         }
     }
     if (d.social.isNotEmpty()) item("social") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PlainRailTitle("Around the house")
-            Rail { items(d.social, key = { it.key + (it.by?.username ?: "") }) { WatchedMiniCard(it, showsWho = true) } }
+            Rail { items(d.social.distinctBy { it.key to it.by?.username }, key = { it.key + (it.by?.username ?: "") }) { WatchedMiniCard(it, showsWho = true) } }
         }
     }
     if (d.reviews.isNotEmpty()) item("reviews") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlainRailTitle("Fresh reviews")
+            PlainRailTitle("Recent reviews")
             Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 d.reviews.take(4).forEach { ReviewTeaserRow(it) }
             }
@@ -295,11 +302,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dashboard(
  * starts off-screen, and snaps card by card.
  */
 @Composable
-private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: suspend (ShowCard) -> Unit) {
+private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: (ShowCard) -> Job) {
     val entries = remember(upNext, recent) {
         val out = mutableListOf<RailEntry>()
         val buckets = mutableListOf<Pair<String, MutableList<WatchEntry>>>()
-        for (w in recent) {
+        for (w in recent.distinctBy { it.key }) {
             val label = MQTime.bucketLabel(w.watchedAt)
             if (buckets.lastOrNull()?.first == label) buckets.last().second.add(w) else buckets.add(label to mutableListOf(w))
         }
@@ -312,7 +319,12 @@ private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: 
     }
     val firstNext = entries.indexOfFirst { it is RailEntry.Next }.let { if (it < 0) maxOf(0, entries.lastIndex) else it }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = firstNext)
-    LaunchedEffect(upNext.firstOrNull()?.id) { state.scrollToItem(firstNext) }
+    // Back to the front of the queue when it changes, but not merely because you've come back to Home.
+    var parkedOn by rememberSaveable { mutableStateOf(upNext.firstOrNull()?.id) }
+    LaunchedEffect(upNext.firstOrNull()?.id) {
+        val first = upNext.firstOrNull()?.id
+        if (first != parkedOn) { parkedOn = first; state.scrollToItem(firstNext) }
+    }
     val fling = rememberSnapFlingBehavior(state, SnapPosition.Start)
     LazyRow(
         Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {

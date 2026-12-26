@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,11 +26,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
@@ -51,17 +50,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.LibraryFormat
@@ -88,9 +87,9 @@ import dev.kadenthompson.marquee.nav.MovieRoute
 import dev.kadenthompson.marquee.nav.ShowRoute
 import dev.kadenthompson.marquee.nav.push
 import dev.kadenthompson.marquee.session.LocalSession
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /** A horizontal rail with the shared gutter. */
 @Composable
@@ -115,19 +114,15 @@ fun EmptyLine(message: String) {
 
 /** The amber fill every progress reading in the app uses. */
 @Composable
-fun ProgressBar(fraction: Float, modifier: Modifier = Modifier, percentLabel: Boolean = false, onArt: Boolean = false, tint: String = "brass", height: Dp = 6.dp) {
+fun ProgressBar(fraction: Float, modifier: Modifier = Modifier, tint: String = "brass", height: Dp = 6.dp) {
     val f by animateFloatAsState(fraction.coerceIn(0f, 1f), spring(), label = "pb")
     val grad = when (tint) {
         "complete" -> listOf(C.chartViolet.copy(alpha = 0.7f), C.chartViolet)
         "stopped" -> listOf(C.velvet.copy(alpha = 0.7f), C.velvet)
         else -> listOf(C.brassDim, C.brassFill, C.brassBright)
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f).height(height).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))) {
-            Box(Modifier.fillMaxWidth(f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(grad)))
-        }
-        if (percentLabel) Text("${Math.round(f * 100)}%", style = T.body(10.5f, 700).copy(fontFeatureSettings = "tnum"),
-            color = if (onArt) MqColors.brassOnArt else C.brassBright, modifier = Modifier.widthIn(min = 30.dp))
+    Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(Color.Black.copy(alpha = if (C.isDark) 0.45f else 0.12f))) {
+        Box(Modifier.fillMaxWidth(f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(grad)))
     }
 }
 
@@ -139,7 +134,7 @@ fun OnArtBadge(text: String, modifier: Modifier = Modifier, dot: Boolean = false
     ) {
         if (dot) Box(Modifier.size(6.dp).clip(CircleShape).background(MqColors.brassOnArt))
         if (icon != null) Icon(icon, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(9.dp))
-        Text(text.uppercase(), style = T.body(9.5f, 700).copy(letterSpacing = 0.6.sp), color = Color.White.copy(alpha = 0.88f))
+        Text(text, style = T.body(10.5f, 700), color = Color.White.copy(alpha = 0.88f))
     }
 }
 
@@ -153,7 +148,7 @@ fun CornerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
     val s by animateFloatAsState(if (busy) 0.86f else 1f, spring(0.55f), label = "s")
     Box(
         modifier.size(44.dp).scale(s).alpha(if (busy) 0.5f else 1f).shadow(6.dp, CircleShape).clip(CircleShape)
-            .background(MqColors.brassOnArt.copy(alpha = 0.92f)).clickable(enabled = !busy, onClick = onClick)
+            .background(MqColors.brassOnArt.copy(alpha = 0.92f)).clickable(enabled = !busy, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, tint = C.brassOnFill, modifier = Modifier.size(20.dp)) }
@@ -161,7 +156,7 @@ fun CornerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
 
 /** An Up Next card: poster, the episode, progress, and the punch. */
 @Composable
-fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (ShowCard) -> Unit) {
+fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: (ShowCard) -> Job) {
     val nav = LocalNav.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -170,12 +165,12 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (S
     val stampAlpha by animateFloatAsState(if (stamped) 1f else 0f, spring(0.5f, 400f), label = "stamp")
     val stampScale by animateFloatAsState(if (stamped) 1f else 1.8f, spring(0.45f, 500f), label = "stampS")
     val episodeLine = show.nextEp?.let { e -> e.code + (e.title?.let { " $it" } ?: "") }
-        ?: show.nextAir?.takeIf { it.isNotEmpty() }?.let { "returns ${MQTime.medium(it)}" }
-        ?: if (show.isEnded) "series complete" else "waiting for new episodes"
+        ?: show.nextAir?.takeIf { it.isNotEmpty() }?.let { "Returns ${MQTime.medium(it)}" }
+        ?: if (show.isEnded) "Series complete" else "Waiting for new episodes"
     val subline = if (show.remaining > 0) buildString {
         append("${show.remaining} left")
         show.hoursRemaining?.takeIf { it >= 1 }?.let { h ->
-            append(if (h < 10) " · ${String.format(Locale.getDefault(), "%.1f", h)} hrs to go" else " · ${Math.round(h)} hrs to go")
+            append(", ${if (h < 10) LibraryFormat.one(h) else "${Math.round(h)}"} hrs")
         }
     } else null
 
@@ -188,7 +183,7 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (S
             Text(show.displayTitle, style = T.body(14.5f, 700), color = MqColors.inkOnArt, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(episodeLine, style = T.body(11.5f, 600), color = MqColors.brassOnArt, maxLines = 2, overflow = TextOverflow.Ellipsis)
             subline?.let { Text(it, style = T.caption, color = MqColors.inkSoftOnArt, maxLines = 1) }
-            ProgressBar(show.progress, Modifier.padding(top = 5.dp), percentLabel = true, onArt = true)
+            ProgressBar(show.progress, Modifier.padding(top = 5.dp))
         }
         if (show.isEnded) OnArtBadge("Ended", Modifier.align(Alignment.TopStart).padding(9.dp), icon = Icons.Filled.Flag)
         if (show.nextEp != null) CornerAction(Icons.Filled.Check, "Mark ${show.nextEp.code} of ${show.displayTitle} watched", punching, Modifier.align(Alignment.TopEnd).padding(7.dp)) {
@@ -196,9 +191,10 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: suspend (S
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             stamped = true
             scope.launch {
-                // The mark goes to the server straight away; the stamp is decoration.
-                launch { onPunch(show) }
-                delay(900); stamped = false; delay(250); punching = false
+                // The mark goes to the server straight away; the stamp is decoration. The button
+                // stays off until the server answers, since until then this card is the old episode.
+                val mark = onPunch(show)
+                delay(900); stamped = false; delay(250); mark.join(); punching = false
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }
         }
@@ -233,22 +229,20 @@ fun WatchedMiniCard(entry: WatchEntry, showsWho: Boolean = false, isPast: Boolea
         Box(Modifier.alpha(if (isPast) 0.78f else 1f)) {
             Poster(entry.poster, Modifier.fillMaxWidth())
             if (isPast) PosterDate(entry.watchedAt)
-            if (entry.count > 1) Text("${entry.count}", style = T.body(10.5f, 700), color = C.brassOnFill,
-                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).clip(CircleShape).background(C.brassFill).padding(horizontal = 5.dp, vertical = 2.dp))
             if (showsWho && entry.by != null) Avatar(entry.by, 20.dp, Modifier.align(Alignment.BottomStart).padding(5.dp).border(2.dp, C.ground, CircleShape))
         }
         Text(entry.displayTitle, style = T.tile, color = if (isPast) C.inkSoft else C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         entry.code?.let { Text(it + if (entry.count > 1) " +${entry.count - 1}" else "", style = T.caption, color = C.brassBright, maxLines = 1) }
-        if (showsWho && entry.by != null) Text("${entry.by.name} · ${MQTime.short(entry.watchedAt)}", style = T.body(10.5f, 500), color = C.inkMuted, maxLines = 1)
+        if (showsWho && entry.by != null) Text("${entry.by.name}, ${MQTime.short(entry.watchedAt)}", style = T.body(10.5f, 500), color = C.inkMuted, maxLines = 1)
     }
 }
 
-/** The vertical "YESTERDAY" rule between days of history. */
+/** The vertical "Yesterday" rule between days of history. */
 @Composable
 fun DayDivider(label: String) {
     Column(Modifier.width(22.dp).height(MQ.upNextWidth / MQ.posterAspect).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).width(1.dp).background(C.hairline))
-        Text(label.uppercase(), style = T.body(10f, 700).copy(letterSpacing = 1.4.sp), color = C.inkMuted, maxLines = 1, softWrap = false,
+        Text(label, style = T.body(11f, 600), color = C.inkMuted, maxLines = 1, softWrap = false,
             modifier = Modifier.padding(vertical = 8.dp).layout { m, _ ->
                 // Rotation doesn't change layout bounds, so reserve the rotated footprint.
                 val p = m.measure(androidx.compose.ui.unit.Constraints())
@@ -324,13 +318,13 @@ fun PosterTile(result: SearchResult, width: Dp? = MQ.tileWidth, modifier: Modifi
             trailing()
         }
         Text(result.displayTitle, style = T.tile, color = C.ink, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(listOfNotNull(result.year?.toString(), result.stateLabel).filter { it.isNotEmpty() }.joinToString(" · "), style = T.caption, color = C.inkMuted, maxLines = 1)
+        Text(listOfNotNull(result.year?.toString(), result.stateLabel).filter { it.isNotEmpty() }.joinToString(", "), style = T.caption, color = C.inkMuted, maxLines = 1)
     }
 }
 
 /** A Continue reading card: cover, progress, and +1 / log / stop. */
 @Composable
-fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: suspend () -> Unit, onLog: () -> Unit) {
+fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: () -> Job, onLog: () -> Unit) {
     val nav = LocalNav.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -340,8 +334,7 @@ fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: su
     val subline = when {
         live != null -> "Reading now"
         item.paceLine != null -> item.paceLine
-        kind == ReadingKind.BOOK -> item.author
-        else -> item.origin
+        else -> item.author   // a manga's origin is on its badge
     }
     Box(Modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
         .clickable { nav.push(if (kind == ReadingKind.BOOK) BookRoute(item.id) else MangaRoute(item.id)) }) {
@@ -351,9 +344,9 @@ fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: su
             Text(item.displayTitle, style = T.body(14.5f, 700), color = MqColors.inkOnArt, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(item.progressLabel(kind), style = T.body(11.5f, 600), color = MqColors.brassOnArt, maxLines = 1)
             subline?.let { Text(it, style = T.caption, color = MqColors.inkSoftOnArt, maxLines = 2) }
-            if (item.total(kind) != null) ProgressBar(item.fraction(kind), Modifier.padding(top = 5.dp), percentLabel = true, onArt = true)
+            if (item.total(kind) != null) ProgressBar(item.fraction(kind), Modifier.padding(top = 5.dp))
         }
-        OnArtBadge(if (live != null) "Live" else if (kind == ReadingKind.BOOK) "Book" else item.origin ?: "Manga", Modifier.align(Alignment.TopStart).padding(9.dp), dot = live != null)
+        OnArtBadge(if (live != null) "Live" else if (kind == ReadingKind.BOOK) "Book" else item.origin?.replaceFirstChar { it.uppercase() } ?: "Manga", Modifier.align(Alignment.TopStart).padding(9.dp), dot = live != null)
         CornerAction(
             if (live != null) Icons.Filled.Stop else if (plusable) Icons.Filled.Add else Icons.Filled.Tune,
             if (live != null) "End the session on ${item.displayTitle}" else if (plusable) "Read one more chapter" else "Log progress",
@@ -361,7 +354,7 @@ fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: su
         ) {
             if (plusable) {
                 busy = true; haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                scope.launch { onIncrement(); busy = false }
+                scope.launch { onIncrement().join(); busy = false }
             } else onLog()
         }
     }
@@ -373,7 +366,7 @@ fun WatchlistRailCard(show: ShowCard) {
     val nav = LocalNav.current
     val sub = if (show.aired == 0 && !show.nextAir.isNullOrEmpty()) "Premieres ${MQTime.upcomingLabel(show.nextAir)}"
     else listOfNotNull(show.prov?.name ?: show.network, LibraryFormat.hours(show.totalMin)).filter { it.isNotEmpty() }
-        .joinToString(" · ").ifEmpty { show.year?.toString() ?: "" }
+        .joinToString(", ").ifEmpty { show.year?.toString() ?: "" }
     Column(Modifier.width(MQ.tileWidth).clip(RoundedCornerShape(8.dp)).clickable { nav.push(ShowRoute(show.id)) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             Poster(show.poster, Modifier.fillMaxWidth())
@@ -401,11 +394,11 @@ fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String,
 
 @Composable
 fun EmptyQueuePrompt(waiting: Int, onClick: () -> Unit) {
-    NavRow(Icons.Filled.LiveTv, "Nothing in the queue", "$waiting show${if (waiting == 1) "" else "s"} on your watchlist — start one tonight.",
+    NavRow(Icons.Filled.LiveTv, "Nothing in the queue", "$waiting show${if (waiting == 1) "" else "s"} on your watchlist",
         Modifier.padding(horizontal = MQ.gutter), onClick)
 }
 
-/** "Mia finished it · ★9", "On Jo's watchlist too" — the household in as few words as it takes. */
+/** "Mia finished it, rated 9", "On Jo's watchlist too" — the household in as few words as it takes. */
 object HouseholdSummary {
     fun show(card: ShowCard): Pair<String, List<Person>>? {
         val hh = card.household ?: return null
@@ -438,5 +431,5 @@ object HouseholdSummary {
         return if (possessive) "$s's" else s
     }
 
-    private fun star(r: Int?) = r?.let { " · ★$it" } ?: ""
+    private fun star(r: Int?) = r?.let { ", rated $it" } ?: ""
 }

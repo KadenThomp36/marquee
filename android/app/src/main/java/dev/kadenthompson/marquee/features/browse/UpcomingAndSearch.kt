@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,10 +21,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
@@ -38,13 +35,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,6 +55,7 @@ import dev.kadenthompson.marquee.design.SectionHeader
 import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StaleFooter
+import dev.kadenthompson.marquee.design.StatusBarScrim
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.PosterTile
@@ -84,15 +82,17 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import dev.kadenthompson.marquee.session.rememberRetained
+import dev.kadenthompson.marquee.session.say
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import java.time.LocalDate
-import java.time.format.TextStyle
-import java.util.Locale
 
 /** The calendar of what's airing for shows you follow, films coming out, and new chapters. */
 @Composable
@@ -100,6 +100,13 @@ fun UpcomingScreen() {
     val nav = LocalNav.current
     val data = rememberRemote<UpcomingResponse>("upcoming", true) { it.get("upcoming") }
     val v = data.value
+    // Grouped once per answer, rather than filtered again for every day on every pass.
+    val days = remember(v) {
+        v?.let { (it.episodes.map { e -> e.airDate.take(10) } + it.movies.map { m -> m.releaseDate.take(10) }).distinct().sorted() }.orEmpty()
+    }
+    val episodes = remember(v) { v?.episodes.orEmpty().distinctBy { it.key }.groupBy { it.airDate.take(10) } }
+    val films = remember(v) { v?.movies.orEmpty().distinctBy { it.id }.groupBy { it.releaseDate.take(10) } }
+    Box(Modifier.fillMaxSize()) {
     PullToRefreshBox(data.refreshing, { data.refresh() }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item { Text("Upcoming", style = T.title, color = C.ink, modifier = Modifier.statusBarsPadding().padding(top = 12.dp)) }
@@ -107,14 +114,13 @@ fun UpcomingScreen() {
                 v.chapters?.takeIf { it.isNotEmpty() }?.let { ch ->
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.Bottom) { Text("New chapters out", style = T.rail, color = C.ink); Spacer(Modifier.width(8.dp)); Text("the last two weeks", style = T.caption, color = C.inkMuted) }
+                            SectionHeader("New chapters")
                             ch.forEach { s ->
-                                UpRow(s.cover, s.displayTitle, "${s.behind} new · up to ch ${s.latestCh ?: "?"}", "+${s.behind}") { nav.push(MangaRoute(s.id)) }
+                                UpRow(s.cover, s.displayTitle, "${s.behind} new chapter${if (s.behind == 1) "" else "s"}${s.latestCh?.let { ", up to $it" } ?: ""}") { nav.push(MangaRoute(s.id)) }
                             }
                         }
                     }
                 }
-                val days = (v.episodes.map { it.airDate.take(10) } + v.movies.map { it.releaseDate.take(10) }).distinct().sorted()
                 if (days.isEmpty() && v.chapters.isNullOrEmpty()) item { EmptyState(Icons.Filled.CalendarMonth, "Nothing on the calendar", "Follow a show that's still airing and its next episodes appear here.") }
                 days.forEach { day ->
                     item(key = "d$day") {
@@ -125,11 +131,11 @@ fun UpcomingScreen() {
                             Text(MQTime.medium(day), style = T.caption, color = C.inkMuted)
                         }
                     }
-                    items(v.episodes.filter { it.airDate.take(10) == day }, key = { "e" + it.key }) { e ->
-                        UpRow(e.poster, e.showTitle ?: "", "${e.code}${e.title?.let { " · $it" } ?: ""}", "TV") { nav.push(EpisodeRoute(e.showId, e.season, e.number)) }
+                    items(episodes[day].orEmpty(), key = { "e" + it.key }) { e ->
+                        UpRow(e.poster, e.showTitle ?: "", "${e.code}${e.title?.let { " $it" } ?: ""}") { nav.push(EpisodeRoute(e.showId, e.season, e.number)) }
                     }
-                    items(v.movies.filter { it.releaseDate.take(10) == day }, key = { "m${it.id}" }) { m ->
-                        UpRow(m.poster, m.title ?: "", "In release", "FILM") { nav.push(MovieRoute(m.id)) }
+                    items(films[day].orEmpty(), key = { "m${it.id}" }) { m ->
+                        UpRow(m.poster, m.title ?: "", "Film release") { nav.push(MovieRoute(m.id)) }
                     }
                 }
             } else if (data.error != null) item { ErrorState(data.error!!) { data.refresh() } }
@@ -137,17 +143,18 @@ fun UpcomingScreen() {
             item { StaleFooter(data.stale && v != null && !data.loading) }
         }
     }
+    StatusBarScrim()
+    }
 }
 
 @Composable
-private fun UpRow(poster: String?, title: String, sub: String, tag: String, onClick: () -> Unit) {
+private fun UpRow(poster: String?, title: String, sub: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().mqPanel().clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Poster(poster, Modifier.width(40.dp), radius = 6.dp)
         Column(Modifier.weight(1f)) {
             Text(title, style = T.body(14.5f, 700), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, style = T.caption, color = C.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(tag, style = T.eyebrow, color = C.brass, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(C.brassSoft).padding(horizontal = 7.dp, vertical = 3.dp))
     }
 }
 
@@ -157,35 +164,36 @@ private fun UpRow(poster: String?, title: String, sub: String, tag: String, onCl
 fun SearchScreen(initial: String?) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     var query by rememberSaveable { mutableStateOf(initial ?: "") }
     val scopes = buildList { add("All"); add("Shows & films"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
     var scopeIdx by rememberSaveable { mutableIntStateOf(0) }
-    var screen by remember { mutableStateOf<List<SearchResult>?>(null) }
-    var books by remember { mutableStateOf<List<BookSearchResult>>(emptyList()) }
-    var manga by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
+    // Kept while a result is open on top, so Back returns to the results and not to Discover.
+    val kept = rememberRetained("search") { SearchKept() }
+    var screen by kept.screen
+    var books by kept.books
+    var manga by kept.manga
     // Which kind leads under "All": the one whose best rows the server ranked highest.
-    var order by remember { mutableStateOf(listOf("screen", "books", "manga")) }
+    var order by kept.order
+    val memoS = kept.memoS; val memoB = kept.memoB; val memoM = kept.memoM
     // Still waiting on at least one source / showing the previous query's results.
     var loading by remember { mutableStateOf(false) }
     var stale by remember { mutableStateOf(false) }
-    // Answers per query, so backspacing is instant.
-    val memoS = remember { HashMap<String, List<SearchResult>>() }
-    val memoB = remember { HashMap<String, List<BookSearchResult>>() }
-    val memoM = remember { HashMap<String, List<MangaSearchResult>>() }
     // Sources that failed this query, and why: an outage must not read as "nothing found".
     var failed by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var attempt by remember { mutableIntStateOf(0) }
     val discover = rememberRemote<DiscoverResponse>("discover", true) { it.get("discover") }
-    LaunchedEffect(initial) { if (initial != null) query = initial }
+    // A link's query fills the field once. Coming back to this page mustn't undo what you typed since.
+    var linked by rememberSaveable { mutableStateOf(initial) }
+    LaunchedEffect(initial) { if (initial != null && initial != linked) { linked = initial; query = initial } }
     // Each source answers at its own pace (TMDB fast, Hardcover and AniList slower). The
     // results paint as soon as the first lands plus a short grace for the rest to join in
     // order; anything slower fills in its section after. A new keystroke cancels this
     // effect, and with it the previous query's requests.
     LaunchedEffect(query, attempt) {
         val q = query.trim()
-        if (q.length < 2) { screen = null; books = emptyList(); manga = emptyList(); loading = false; stale = false; return@LaunchedEffect }
+        if (q.length < 2) { screen = null; books = emptyList(); manga = emptyList(); loading = false; stale = false; kept.answered = null; return@LaunchedEffect }
+        if (kept.answered == q && attempt == 0) return@LaunchedEffect
         delay(200)
         val c = session.client ?: return@LaunchedEffect
         if (memoS.size > 60) { memoS.clear(); memoB.clear(); memoM.clear() }
@@ -211,6 +219,7 @@ fun SearchScreen(initial: String?) {
             painted = true
             val arrived = listOf("screen" to gs, "books" to gb, "manga" to gm).filter { it.second != null }.map { it.first }
             order = arrived.sortedByDescending { top(it) } + listOf("screen", "books", "manga").filter { it !in arrived }
+            if (gs != null && gb != null && gm != null && failed.isEmpty()) kept.answered = q
             screen = gs ?: emptyList(); books = gb ?: emptyList(); manga = gm ?: emptyList()
             stale = false
         }
@@ -246,15 +255,17 @@ fun SearchScreen(initial: String?) {
             landed()      // some came from the memo: start the grace clock now
         }
         paint()
+        if (failed.isEmpty()) kept.answered = q
         loading = false
     }
-    fun quickAdd(path: String, what: JsonObject, undo: () -> Unit) = scope.launch {
+    fun quickAdd(path: String, what: JsonObject, undo: () -> Unit) = session.scope.launch {
         val r = runCatching { session.client?.send(path, what) }
         session.noteReading()
-        r.onFailure { undo(); snackbar.showSnackbar(it.friendly) }
+        r.onFailure { undo(); session.handle(it); snackbar.say("Couldn't add it: ${it.friendly}") }
     }
     val sel = scopes.getOrElse(scopeIdx) { "All" }
     val dim = Modifier.alpha(if (stale) 0.5f else 1f)
+    Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, bottom = 32.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -271,11 +282,14 @@ fun SearchScreen(initial: String?) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "sec-${sec.title}") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(sec.title, style = T.rail, color = C.ink)
-                        Rail { items(sec.items, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
+                        Rail { items(sec.items.distinctBy { it.type to it.id }, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
                     }
                 }
             }
-            if (discover.value == null) items(6) { Skeleton(height = 180.dp) }
+            if (discover.value == null) {
+                if (discover.error != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(discover.error!!) { discover.refresh() } }
+                else items(6) { Skeleton(height = 180.dp) }
+            }
         } else {
             val shownEmpty = when (sel) {
                 "Shows & films" -> s.isEmpty()
@@ -298,12 +312,12 @@ fun SearchScreen(initial: String?) {
                     }
                     "books" -> if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Books", count = "${books.size}") }
-                        items(books, key = { "b${it.hcId}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st, undo ->
+                        items(books, key = { "b${it.hcId}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(", "), r.communityRating, { nav.push(BookRoute(r.hcId, true)) }) { st, undo ->
                             quickAdd("books/add", bookAddBody(r, st), undo) } } }
                     }
                     else -> if ((sel == "All" || sel == "Manga") && manga.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Manga", count = "${manga.size}") }
-                        items(manga, key = { "m${it.id}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st, undo ->
+                        items(manga, key = { "m${it.id}" }) { r -> Box(dim) { AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(", "), r.score, { nav.push(MangaRoute(r.id)) }) { st, undo ->
                             quickAdd("manga/add", body("id" to r.id, "state" to st.key), undo) } } }
                     }
                 }
@@ -313,26 +327,41 @@ fun SearchScreen(initial: String?) {
             else if (shownEmpty) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Search, "Nothing found", "Try fewer words, or the original title.") }
         }
     }
+    StatusBarScrim()
+    }
+}
+
+private class SearchKept {
+    val screen = mutableStateOf<List<SearchResult>?>(null)
+    val books = mutableStateOf<List<BookSearchResult>>(emptyList())
+    val manga = mutableStateOf<List<MangaSearchResult>>(emptyList())
+    val order = mutableStateOf(listOf("screen", "books", "manga"))
+    /** The query everything above fully answers. */
+    var answered: String? = null
+    // Answers per query, so backspacing is instant.
+    val memoS = HashMap<String, List<SearchResult>>()
+    val memoB = HashMap<String, List<BookSearchResult>>()
+    val memoM = HashMap<String, List<MangaSearchResult>>()
 }
 
 /** A result tile with a quick-add: "Add to watchlist" for shows, Watchlist for films. */
 @Composable
 private fun AddingPosterTile(r: SearchResult, width: Dp? = MQ.tileWidth) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
-    var added by remember(r.type, r.id) { mutableStateOf(r.alreadyHave) }
+    // Saved, so it's still ticked after scrolling away and back.
+    var added by rememberSaveable(r.type, r.id) { mutableStateOf(r.alreadyHave) }
     PosterTile(r.copy(followed = if (added && r.isShow) true else r.followed, state = if (added && !r.isShow) r.state ?: "watchlist" else r.state), width) {
         Box(Modifier.align(Alignment.BottomStart).padding(6.dp).size(30.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill)
-            .clickable(enabled = !added) {
+            .clickable(enabled = !added, role = Role.Button) {
                 added = true
-                scope.launch {
+                session.scope.launch {
                     val sent = runCatching { session.client?.send("add", body("type" to r.type, "id" to r.id, "state" to if (r.isShow) null else "watchlist")) }
                     session.noteWatched()
-                    sent.onSuccess { session.refreshListMembership() }.onFailure { added = false; snackbar.showSnackbar(it.friendly) }
+                    sent.onSuccess { session.refreshListMembership() }.onFailure { added = false; session.handle(it); snackbar.say("Couldn't add it: ${it.friendly}") }
                 }
             }, contentAlignment = Alignment.Center) {
-            Icon(if (added) Icons.Filled.Check else Icons.Filled.Add, if (r.isShow) "Add to watchlist" else "Add to film watchlist", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(17.dp))
+            Icon(if (added) Icons.Filled.Check else Icons.Filled.Add, if (added) "On your watchlist" else "Add ${r.displayTitle} to your watchlist", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(17.dp))
         }
     }
 }

@@ -3,6 +3,7 @@ package dev.kadenthompson.marquee.model
 import dev.kadenthompson.marquee.net.FlexBool
 import dev.kadenthompson.marquee.net.FlexDouble
 import dev.kadenthompson.marquee.net.FlexInt
+import kotlin.math.roundToInt
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -15,10 +16,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
-import kotlin.math.roundToInt
 
-enum class ReadingKind(val path: String, val unit: String, val unitShort: String) {
-    BOOK("book", "pages", "p"), MANGA("manga", "chapters", "ch");
+enum class ReadingKind(val path: String, val unit: String) {
+    BOOK("book", "pages"), MANGA("manga", "chapters");
 
     fun railId(id: Int) = "$path:$id"
 
@@ -169,8 +169,8 @@ data class ReadingItem(
     fun progressLabel(kind: ReadingKind): String {
         val t = total(kind)
         if (mode == ProgressMode.PCT && t != null && t > 0) return "${((progress ?: 0).toDouble() / t * 100).roundToInt()}%"
-        if (kind == ReadingKind.BOOK && mode == ProgressMode.CHAPTERS && (chapters ?: 0) > 0) return "ch $chapterPosition/$chapters"
-        return "${progress ?: 0}${t?.let { "/$it" } ?: ""} ${kind.unitShort}"
+        if (kind == ReadingKind.BOOK && mode == ProgressMode.CHAPTERS && (chapters ?: 0) > 0) return "$chapterPosition of $chapters chapters"
+        return "${progress ?: 0}${t?.let { " of $it" } ?: ""} ${kind.unit}"
     }
 
     fun supportsIncrement(kind: ReadingKind) =
