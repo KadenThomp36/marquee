@@ -33,7 +33,7 @@ object Navigator {
             "search" in n || "discover" in n -> SearchHome()
             "list" in n -> ListsRoute
             "notification" in n || "inbox" in n -> NotificationsRoute
-            "setting" in n -> SettingsRoute
+            "setting" in n -> SettingsRoute()
             else -> YouHome
         }
     }
@@ -78,7 +78,7 @@ object Navigator {
             "u" -> parts.getOrNull(1)?.let { ProfileRoute(it) }
             "history" -> HistoryRoute
             "inbox" -> NotificationsRoute
-            "settings" -> SettingsRoute
+            "settings" -> SettingsRoute(parts.getOrNull(1))
             "recap" -> int(1)?.let { RecapRoute(it) }
             "search" -> SearchHome(parts.drop(1).joinToString("/").let(Uri::decode).ifEmpty { null })
             "next" -> NextHome

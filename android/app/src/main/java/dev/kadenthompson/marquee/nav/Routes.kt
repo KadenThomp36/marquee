@@ -35,7 +35,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class WatchedRoute(val username: String? = null, val kind: String)
 @Serializable object HistoryRoute
 @Serializable object NotificationsRoute
-@Serializable object SettingsRoute
+/** [section] is a SettingsSection key; without one it opens on the list. */
+@Serializable data class SettingsRoute(val section: String? = null)
 @Serializable object FolioRoute
 @Serializable object ShowsWatchlistRoute
 @Serializable object RequestStatesRoute

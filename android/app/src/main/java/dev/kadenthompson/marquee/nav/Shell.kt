@@ -133,6 +133,8 @@ fun MainShell() {
             // The tab's own first page, not whatever was left open on top of it.
             NextHome, UpcomingHome, YouHome, is LibraryHome -> nav.popBackStack(tabs.first { it.tab == tab }.root, inclusive = false)
             is SearchHome -> nav.navigate(route) { launchSingleTop = true }
+            // Started afresh, or a link to one section would leave the section that's already open.
+            is SettingsRoute -> { if (nav.currentDestination?.hasRoute<SettingsRoute>() == true) nav.popBackStack(); nav.push(route) }
             else -> nav.push(route)
         }
     }
@@ -219,7 +221,7 @@ private fun MarqueeNavHost(nav: NavHostController) {
         composable<WatchedRoute> { val r = it.toRoute<WatchedRoute>(); Screens.Watched(r.username, r.kind) }
         composable<HistoryRoute> { Screens.History() }
         composable<NotificationsRoute> { Screens.Notifications() }
-        composable<SettingsRoute> { Screens.Settings() }
+        composable<SettingsRoute> { Screens.Settings(it.toRoute<SettingsRoute>().section) }
         composable<FolioRoute> { Screens.Folio() }
         composable<ShowsWatchlistRoute> { Screens.ShowsWatchlist() }
         composable<RequestStatesRoute> { Screens.RequestStates() }

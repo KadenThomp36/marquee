@@ -195,7 +195,7 @@ fun ProfileScreen(username: String?) {
         profile.mutate { p -> p.copy(favorites = p.favorites - f) }
         try { session.client?.sendDelete("favorites/${f.type}/${f.id}") }
         catch (e: Exception) { putBack(); session.handle(e); snackbar.say("Couldn't remove it: ${e.friendly}"); return@launch }
-        if (snackbar.say("Removed ${f.displayTitle} from favourites", "Undo") == SnackbarResult.ActionPerformed) {
+        if (snackbar.say("Removed ${f.displayTitle} from favorites", "Undo") == SnackbarResult.ActionPerformed) {
             putBack()
             try { session.client?.send("favorites", body("item_type" to f.type, "item_id" to f.id)) }
             catch (e: Exception) { profile.mutate { p -> p.copy(favorites = p.favorites - f) }; session.handle(e); snackbar.say("Couldn't put it back: ${e.friendly}") }
@@ -209,12 +209,12 @@ fun ProfileScreen(username: String?) {
             if (p == null && profile.error != null) Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad), contentAlignment = Alignment.Center) { ErrorState(profile.error ?: "") { refresh() } }
             else if (p == null) Column(Modifier.padding(pad), verticalArrangement = Arrangement.spacedBy(14.dp)) { Skeleton(height = 190.dp, radius = 0.dp); Skeleton(Modifier.padding(horizontal = MQ.gutter), 90.dp) }
             else FoldSpread(contentPadding = PaddingValues(top = pad.calculateTopPadding()), spacing = 24.dp, leading = {
-                Identity(p, isMe, onSettings = { nav.push(SettingsRoute) }, onAvatar = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onBanner = { banners = true })
+                Identity(p, isMe, onSettings = { nav.push(SettingsRoute()) }, onAvatar = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onBanner = { banners = true })
                 if (p.favorites.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeader("Favourites", Modifier.padding(horizontal = MQ.gutter))
+                    SectionHeader("Favorites", Modifier.padding(horizontal = MQ.gutter))
                     Rail { items(p.favorites, key = { it.uniqueId }) { f ->
                         Column(Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { nav.push(if (f.type == "show") ShowRoute(f.id) else MovieRoute(f.id)) },
-                            onLongClick = if (isMe) ({ unfavourite(f) }) else null, onLongClickLabel = "Remove from favourites"),
+                            onLongClick = if (isMe) ({ unfavourite(f) }) else null, onLongClickLabel = "Remove from favorites"),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Poster(f.poster, Modifier.fillMaxWidth()); Text(f.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
@@ -222,7 +222,7 @@ fun ProfileScreen(username: String?) {
                 }
                 RecapTeaser(p, isMe) { y -> nav.push(RecapRoute(y, if (isMe) null else p.username)) }
                 shows.value?.takeIf { it.items.isNotEmpty() }?.let { WatchedRail(it, "Shows watched") { nav.push(WatchedRoute(if (isMe) null else p.username, "shows")) } }
-                films.value?.takeIf { it.items.isNotEmpty() }?.let { WatchedRail(it, "Films watched") { nav.push(WatchedRoute(if (isMe) null else p.username, "movies")) } }
+                films.value?.takeIf { it.items.isNotEmpty() }?.let { WatchedRail(it, "Movies watched") { nav.push(WatchedRoute(if (isMe) null else p.username, "movies")) } }
                 val theirs = lists.value?.lists.orEmpty()
                 if (theirs.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     RailHeader(if (isMe) "Lists" else "${p.person.shortName}'s lists", onMore = if (isMe) ({ nav.push(ListsRoute) }) else null)
@@ -293,7 +293,7 @@ private fun Identity(p: ProfilePayload, isMe: Boolean, onSettings: () -> Unit, o
             }
             p.headline?.let { h ->
                 Row {
-                    listOf(h.episodes.grouped to "episodes", h.shows.grouped to "shows", h.movies.grouped to "films", h.hours.grouped to "hours").forEach { (v, l) ->
+                    listOf(h.episodes.grouped to "episodes", h.shows.grouped to "shows", h.movies.grouped to "movies", h.hours.grouped to "hours").forEach { (v, l) ->
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                             Text(v, style = T.body(19f, 800).copy(fontFeatureSettings = "tnum"), color = C.ink, maxLines = 1); Text(l, style = T.caption, color = C.inkMuted, maxLines = 1)
                         }
@@ -407,18 +407,18 @@ fun StatsSection(s: Stats, adv: AdvancedStats?) {
     Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SectionHeader("Stats")
         listOfNotNull(
-            s.thisYear?.let { it.episodes.grouped to "episodes this year" }, s.thisYear?.let { it.movies.grouped to "films this year" },
+            s.thisYear?.let { it.episodes.grouped to "episodes this year" }, s.thisYear?.let { it.movies.grouped to "movies this year" },
             "${s.streak.current}" to "day streak, best ${s.streak.longest}", s.perDay?.let { LibraryFormat.one(it) to "episodes a day" },
         ).chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { (v, l) -> StatTile(v, l, Modifier.weight(1f)) }; if (row.size == 1) Spacer(Modifier.weight(1f)) }
         }
         Facts(
-            s.movieMinutes.takeIf { it > 0 }?.let { "${MQTime.duration(it)} of films in all" },
+            s.movieMinutes.takeIf { it > 0 }?.let { "${MQTime.duration(it)} of movies in all" },
             s.bigDay?.let { "Biggest day: ${it.count} episodes${it.top?.let { t -> " of $t" } ?: ""}, ${MQTime.medium(it.date)}" },
             s.firstWatch?.let { f -> "First logged: ${f.title ?: ""}${f.watchedAt?.let { ", ${MQTime.medium(it)}" } ?: ""}" },
         )
         if (s.monthly.isNotEmpty()) ChartBlock("Month by month", s.monthly.map { it.count.toFloat() }, ends = MQTime.monthKeyLabel(s.monthly.first().ym) to MQTime.monthKeyLabel(s.monthly.last().ym), unit = "episodes")
-        s.heatmap?.takeIf { it.size == 7 }?.let { hm -> Group("When you watch") { WatchClock(hm) } }
+        s.heatmap?.takeIf { it.size == 7 }?.let { hm -> Group("The watch clock") { WatchClock(hm) } }
         if (s.topShows.isNotEmpty()) Group("Most watched") {
             val nav = LocalNav.current
             val max = s.topShows.maxOf { it.eps }.coerceAtLeast(1)
@@ -446,11 +446,12 @@ fun StatsSection(s: Stats, adv: AdvancedStats?) {
                 }
             }
         }
-        HBars("Films by decade", s.movieDecades.orEmpty().sortedBy { it.dec ?: 0 }.map { it.label to it.c })
+        HBars("Movies by decade", s.movieDecades.orEmpty().sortedBy { it.dec ?: 0 }.map { it.label to it.c })
         s.ratingHist?.takeIf { it.isNotEmpty() }?.let { h ->
             ChartBlock("Your ratings", (1..10).map { (h[it.toString()] ?: 0).toFloat() }, ticks = (1..10).map { "$it" }, centred = true, colorFor = { MqColors.rating(it + 1) })
         }
-        if (adv != null) {
+        if (adv != null && !adv.isEmpty) {
+            SectionHeader("Deeper cuts")
             HBars("Networks", adv.networks.take(6).map { it.name to it.count })
             HBars("Studios", adv.studios.take(6).map { it.name to it.count })
             HBars("Countries", adv.countries.take(6).map { it.name to it.count })
@@ -524,7 +525,7 @@ fun WatchedGridScreen(username: String?, kind: String) {
             failure = e.friendly
         }
     }
-    ScreenScaffold(if (kind == "shows") "Shows watched" else "Films watched", { nav.popBackStack() }) { pad ->
+    ScreenScaffold(if (kind == "shows") "Shows watched" else "Movies watched", { nav.popBackStack() }) { pad ->
         LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             total?.let { n -> item(span = { GridItemSpan(maxLineSpan) }) { Text("${n.grouped} in all", style = T.sub, color = C.inkMuted) } }
