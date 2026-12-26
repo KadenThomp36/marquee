@@ -1,5 +1,19 @@
 # Android changelog
 
+## 0.6.1 — Request fits, and the watch clock works (2026-12-26)
+
+Works with any server the last release did.
+
+- **Request has room again.** On a movie that was on your watchlist, the button was squeezed to
+  a sliver with nothing on it. Buttons on movie and episode pages now wrap, at any text size.
+- **The watch clock shows.** It read the server's numbers wrongly and never appeared. It also
+  says when you're busiest.
+- A Plex code that expired says so at once, and Settings notices straight away when the Plex
+  account you link isn't in Overseerr.
+- A book on its last page no longer says it's more than a year away, and a very slow pace reads
+  0.05 pages a day, not 0.0.
+- A dozen labels now read the same as on the web and iPhone.
+
 ## 0.6.0 — Settings in sections (2026-12-26)
 
 Works with any server the last release did. Asking for Plex before a request needs a server
