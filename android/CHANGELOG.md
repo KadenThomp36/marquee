@@ -1,5 +1,17 @@
 # Android changelog
 
+## 0.5.1 — screen readers, and Folio (2026-12-25)
+
+Works with any server the last release did.
+
+- **Better with TalkBack.** Buttons say what they act on ("Sign out Pixel 9", "Mark all of
+  Season 2"), your page and your rating are read out, search and sign-in fields have names, and
+  Up Next cards aren't read twice.
+- **Folio asks before it ignores a book**, since that deletes the sittings it sent. It also
+  says why a book is still waiting, and when a search finds nothing.
+- Matching a Folio book no longer puts that book's title at the top of the page.
+- A book's hidden comments say "until you've finished it", and a mistyped date says how to write one.
+
 ## 0.5.0 — simpler screens, and nothing gets lost (2026-12-25)
 
 Works with any server the last release did.
