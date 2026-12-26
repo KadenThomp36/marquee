@@ -251,7 +251,8 @@ fun ShowsShelf(query: String, initial: String? = null) {
 
     fun remove(c: ShowCard) = scope.launch {
         val spot = data.value?.take(c.id)?.third ?: (ShowShelf.WATCHLIST to 0)
-        if (!move(c, null, body("unfollow" to true))) return@launch
+        // Unasked, so the server may refuse: something could have been marked elsewhere since this shelf loaded.
+        if (!move(c, null, body("unfollow" to true, "if_unwatched" to if (c.untouched) true else null))) return@launch
         session.noteWatched()
         // Removing a show you never started happens at once, with Undo.
         if (c.untouched && snackbar.say("Removed ${c.displayTitle}", "Undo") == SnackbarResult.ActionPerformed)

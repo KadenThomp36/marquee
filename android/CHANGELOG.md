@@ -10,6 +10,8 @@ Works with any server the last release did.
 - **Folio asks before it ignores a book**, since that deletes the sittings it sent. It also
   says why a book is still waiting, and when a search finds nothing.
 - Matching a Folio book no longer puts that book's title at the top of the page.
+- Taking a show off your watchlist in one tap is refused if something was marked on another
+  device meanwhile (server build `20261225d` or newer).
 - A book's hidden comments say "until you've finished it", and a mistyped date says how to write one.
 
 ## 0.5.0 — simpler screens, and nothing gets lost (2026-12-25)

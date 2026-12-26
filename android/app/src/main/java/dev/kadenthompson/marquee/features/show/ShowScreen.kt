@@ -258,7 +258,7 @@ fun ShowScreen(showId: Int) {
                             WatchlistControl(d, anyWatched,
                                 onFollow = { follow(after = { data.refresh() }) { it.copy(followed = true) } },
                                 onResume = { follow("archived" to false) { it.copy(archived = false) } },
-                                onUnlist = { follow("unfollow" to true) { it.copy(followed = false, archived = false) } },
+                                onUnlist = { follow("unfollow" to true, "if_unwatched" to true) { it.copy(followed = false, archived = false) } },
                                 onStop = { follow("archived" to true) { it.copy(archived = true) } })
                             if (session.requestConfig?.enabled == true) request?.let { RequestButton(it) { requestSheet = true } }
                         }
