@@ -357,7 +357,10 @@ function paintListBtn(btn) {
 }
 
 async function addToListMenu(itemType, itemId, title) {
-  const { lists } = await api(`/item/${itemType}/${itemId}/lists`);
+  const live = routeGuard();
+  const got = await api(`/item/${itemType}/${itemId}/lists`).catch(() => null);
+  if (!got || !live()) return;
+  const { lists } = got;
   const render = ls => ls.map(l => `
     <button class="list-opt ${l.has ? "on" : ""}" data-id="${l.id}">
       <span class="lo-ic">${l.collab ? I.users : l.has ? I.bookmarkfill : I.bookmark}</span>
@@ -375,16 +378,16 @@ async function addToListMenu(itemType, itemId, title) {
   s.el.addEventListener("click", async e => {
     if (e.target.closest('[data-v="done"]')) return s.close();
     const opt = e.target.closest(".list-opt");
-    if (opt) {
+    if (opt) once(opt, async () => {
       const has = opt.classList.contains("on");
       await api(`/list/${opt.dataset.id}/item`, { body: { item_type: itemType, item_id: itemId, remove: has } });
       if (!has) sparks(opt);
       delete CACHE["/lists"];
       await refresh();
       await refreshListSet();
-    }
+    });
   });
-  $("#nladd", s.el).onclick = async () => {
+  $("#nladd", s.el).onclick = e => once(e.currentTarget, async () => {
     const name = $("#nl", s.el).value.trim();
     if (!name) return;
     const l = await api("/lists", { body: { name } });
@@ -394,7 +397,7 @@ async function addToListMenu(itemType, itemId, title) {
     await refresh();
     await refreshListSet();
     toast(`Added to ${name}`);
-  };
+  });
 }
 
 let SEER = null;   // promise of {enabled, url}, so callers racing on one page share the request
@@ -606,7 +609,14 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "reviews";
   const load = async () => {
-    const { reviews } = await api(`/reviews/${itemType}/${itemId}`);
+    const got = await api(`/reviews/${itemType}/${itemId}`, { quiet: true }).catch(() => null);
+    if (!got) {
+      if (!wrap.firstChild) { wrap.innerHTML = `<div class="section"><h2>Reviews</h2><div class="rule"></div></div>
+        <div class="empty">Couldn’t load reviews. <button class="tlink">Try again</button></div>`;
+        $(".tlink", wrap).onclick = () => { wrap.innerHTML = ""; load(); }; }
+      return;
+    }
+    const { reviews } = got;
     const mine = reviews.find(r => r.mine);
     wrap.innerHTML = `
       <div class="section"><h2>Reviews</h2><div class="rule"></div>
@@ -621,11 +631,11 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
     if ($("#writerev", wrap)) $("#writerev", wrap).onclick = () => openEditor();
     $$(".rev-edit", wrap).forEach(b => b.onclick = () => openEditor(mine));
     $$(".rev-del", wrap).forEach(b => b.onclick = async () => {
-      if (await ask("Delete your review? Replies to it go too.", "Delete", null) === "primary") { await api(`/review/${b.dataset.id}`, { method: "DELETE" }); load(); }
+      if (await ask("Delete your review? Replies to it go too.", "Delete", null) === "primary") { once(b, async () => { await api(`/review/${b.dataset.id}`, { method: "DELETE" }); load(); }); }
     });
     $$(".reply-btn", wrap).forEach(b => b.onclick = () => openReplyEditor(+b.dataset.rid));
     $$(".reply-del", wrap).forEach(b => b.onclick = async () => {
-      if (await ask("Delete this reply?", "Delete", null) === "primary") { await api(`/reply/${b.dataset.id}`, { method: "DELETE" }); load(); }
+      if (await ask("Delete this reply?", "Delete", null) === "primary") { once(b, async () => { await api(`/reply/${b.dataset.id}`, { method: "DELETE" }); load(); }); }
     });
     loadExternal();
   };
@@ -697,8 +707,10 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
       if (e.target.closest('[data-v="save"]')) {
         const body = $("#replybody", s.el).value.trim();
         if (!body) { toast("Write something first"); return; }
-        await api(`/review/${reviewId}/reply`, { body: { body } });
-        s.close(); load();
+        once(e.target.closest('[data-v="save"]'), async () => {
+          await api(`/review/${reviewId}/reply`, { body: { body } });
+          s.close(); load();
+        });
       }
     });
   }
@@ -721,8 +733,10 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
       if (e.target.closest('[data-v="save"]')) {
         const body = $("#revbody", s.el).value.trim();
         if (!body && !rating) { toast("Add a rating or some words"); return; }
-        await api(`/reviews/${itemType}/${itemId}`, { body: { rating: rating || null, body } });
-        s.close(); load();
+        once(e.target.closest('[data-v="save"]'), async () => {
+          await api(`/reviews/${itemType}/${itemId}`, { body: { rating: rating || null, body } });
+          s.close(); load();
+        });
       }
     });
   }
@@ -977,20 +991,21 @@ routes.login = async (mode = "login") => {
     </form>
     <div class="err" id="err"></div>
     ${SIGNUP_OPEN ? `<div class="switch">${isReg
-      ? `Already have an account? <a id="tolog">Sign in</a>`
-      : `New here? <a id="toreg">Create an account</a>`}</div>` : ""}
+      ? `Already have an account? <button type="button" id="tolog">Sign in</button>`
+      : `New here? <button type="button" id="toreg">Create an account</button>`}</div>` : ""}
   </div>`;
   const go = async () => {
+    if ($("#go").disabled) return;
     $("#err").textContent = "";
     const u = $("#u").value.trim(), p = $("#p").value;
     if (!u || !p) { $("#err").textContent = "Enter a username and password"; return; }
+    $("#go").disabled = true;
     try {
       ME = await api(isReg ? "/register" : "/login", { body: { username: u, password: p }, quiet: true });
-      topbar.hidden = false; tabbar.hidden = false;
       resetUserState();
-      if (!seg()[0]) location.hash = "#/";   // keep a shared deep link through login
-      boot();
+      boot();                                // the address is untouched, so a shared link survives login
     } catch (e) {
+      $("#go").disabled = false;
       $("#err").textContent = e.status === 401 ? "Wrong username or password"
         : e.status ? e.message : "Couldn’t reach Marquee — try again";
     }
@@ -1386,7 +1401,7 @@ routes.upcoming = () => {
 /* ---------- show page ---------- */
 function seasonHTML(se, today, showId) {
   return `<div class="eps">${se.episodes.map(e => `
-    <div class="ep-row ${e.watched ? "w" : ""} ${e.air_date && e.air_date > today ? "future" : ""}"
+    <div class="ep-row ${e.watched ? "w" : ""} ${!e.air_date || e.air_date > today ? "future" : ""}"
          data-s="${e.season}" data-n="${e.number}">
       <span class="n">${e.number}</span>
       <a class="et" href="#/show/${showId}/e/${e.season}/${e.number}"><span class="nm">${esc(e.title || "Episode " + e.number)}</span>
@@ -1420,11 +1435,11 @@ function episodeEditor(showId, defaultSeason) {
         titles: $("#ce-titles", el).value,
         air_date: $("#ce-date", el).value,
       };
-      try {
+      once(b, async () => {            // numbering continues, so a double tap would add them twice
         const r = await api(`/show/${showId}/episodes/custom`, { body: payload });
         toast(`Added ${r.added} episode${r.added === 1 ? "" : "s"} to season ${r.season}`);
         resolve(r); close();
-      } catch { /* toast already shown */ }
+      });
     };
   });
 }
@@ -1597,10 +1612,14 @@ routes.show = async id => {
       <div class="sk line-sk" style="max-width:180px;margin-top:12px"></div></div></div></div>${skRows(4)}`);
   const s = await screenData(`/show/${id}`, stop);
   if (!s) return;
+  const live = routeGuard(), reload = () => { if (live()) routes.show(id); };
+  const libDirty = () => ["/dashboard", "/shows", "/upcoming", "/profile", "/stats"].forEach(k => delete CACHE[k]);
   s.seasons = s.seasons.filter(se => se.episodes.length);   // hide empty (unproduced) seasons
   const today = nowStamp().slice(0, 10);
   const watchable = s.seasons.flatMap(se => se.episodes)
     .filter(e => e.season > 0 && e.air_date && e.air_date <= today);
+  const allAired = eps => { const out = eps.filter(e => e.air_date && e.air_date <= today);
+    return out.length > 0 && out.every(e => e.watched); };
   let watched = watchable.filter(e => e.watched).length;
   const nextEp = watchable.find(e => !e.watched);
   const openSeason = nextEp ? nextEp.season : (s.seasons.at(-1)?.season ?? 1);
@@ -1649,10 +1668,7 @@ routes.show = async id => {
           </div>
           <div class="actions">
             <div class="act-main">
-              ${!s.followed ? `<button class="btn pri" id="follow">${I.plus} Add to watchlist</button>`
-                : s.archived ? `<button class="btn pri" id="arch">Resume watching</button>`
-                : !watched ? `<button class="btn on-wl" id="unwl" aria-label="On your watchlist — tap to remove">${I.check} On your watchlist</button>`
-                : `<button class="btn on-wl" id="watchmenu" aria-haspopup="true">Watching <svg class="ico" viewBox="0 0 24 24" fill="none"><path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>`}
+              <span id="mainact"></span>
               <span id="reqslot" data-req="show:${id}"></span>
             </div>
             <div class="act-row">
@@ -1661,7 +1677,7 @@ routes.show = async id => {
               <button class="chip-btn" id="shareshow">${I.share}<span>Share</span></button>
               ${ME.is_admin ? `<button class="chip-btn" id="epedit">${I.edit}<span>Episodes</span></button>` : ""}
               ${info.imdb_id ? `<a class="chip-btn imdb" href="https://www.imdb.com/title/${info.imdb_id}/" target="_blank" rel="noopener"><b>IMDb</b></a>` : ""}
-              ${s.followed ? `<button class="chip-btn danger" id="unfollow">${I.trash}<span>Remove</span></button>` : ""}
+              <button class="chip-btn danger" id="unfollow" ${s.followed ? "" : "hidden"}>${I.trash}<span>Remove</span></button>
             </div>
           </div>
         </div>
@@ -1686,7 +1702,7 @@ routes.show = async id => {
         <div class="s-top">${I.chev}
           <h3>${esc(sname)}</h3>
           <span class="prog"><b class="wc">${w}</b>/${eps.length}</span>
-          <button class="all${w === eps.length ? " un" : ""}" data-un="${w === eps.length ? 1 : ""}">${w === eps.length ? "unmark all" : "mark all"}</button>
+          <button class="all${allAired(eps) ? " un" : ""}" data-un="${allAired(eps) ? 1 : ""}">${allAired(eps) ? "Unmark all" : "Mark all"}</button>
         </div>
         <div class="s-bot"><span class="mini"><i style="--p:${eps.length ? Math.round(100 * w / eps.length) : 0}%"></i></span>
           <span class="seas-state" data-reqs="${se.season}"></span></div>
@@ -1760,18 +1776,18 @@ routes.show = async id => {
   }
   function toggleEpisode(season, number, on) {
     const row = view.querySelector(`.ep-row[data-s="${season}"][data-n="${number}"]`);
-    if (row) { const d = setRow(row, on); patchTotals(d); patchSeasonHeader(row.closest(".season")); }
+    if (row) { setRow(row, on); patchSeasonHeader(row.closest(".season")); }
     else {
-      const e = epIndex.get(`${season}:${number}`);
-      if (e && e.watched !== on) { e.watched = on; if (on && !e.watched_at) e.watched_at = nowStamp(); patchTotals(on ? 1 : -1); }
+      setEp(epIndex.get(`${season}:${number}`), on);
       const box = view.querySelector(`.season[data-season="${season}"]`); if (box) patchSeasonHeader(box);
     }
+    patchTotals();
     saveWatch(`/show/${id}/watch`, { season, number, unwatch: !on });
   }
   // the page has already changed by now, so a write that failed reloads it from the server
   function saveWatch(path, body) {
-    delete CACHE["/dashboard"];
-    api(path, { body }).catch(() => { if (seg()[0] === "show" && seg()[1] === String(id) && !seg()[2]) routes.show(id); });
+    libDirty();
+    api(path, { body }).catch(reload);
   }
   ratingsPanel(id);
   watchNow("show", +id, "watch-now");
@@ -1796,17 +1812,21 @@ routes.show = async id => {
     const rows = $$(".ep-row", box);
     if (!rows.length) return;
     const w = rows.filter(r => r.classList.contains("w")).length;
-    const total = +box.dataset.total;
+    const total = +box.dataset.total, un = allAired(seasonsByNum[+box.dataset.season].episodes);
     $(".wc", box).textContent = w;
     $(".mini i", box).style.setProperty("--p", (total ? Math.round(100 * w / total) : 0) + "%");
     box.classList.toggle("done", w === total && total > 0);
     const all = $(".all", box);
-    all.dataset.un = w === total ? 1 : "";
-    all.textContent = w === total ? "unmark all" : "mark all";
-    all.classList.toggle("un", w === total);
+    all.dataset.un = un ? 1 : "";
+    all.textContent = un ? "Unmark all" : "Mark all";
+    all.classList.toggle("un", un);
   }
-  function patchTotals(delta) {
-    watched = Math.max(0, watched + delta);
+  // counted from the episodes that have aired, never kept as a running tally: specials and
+  // unannounced episodes don't belong in it
+  function patchTotals() {
+    watched = watchable.filter(e => e.watched).length;
+    if (!s.followed && [...epIndex.values()].some(e => e.watched)) s.followed = true;   // watching it follows it
+    paintMain();
     const pl = $("#progline");
     if (pl) {
       pl.textContent = watched;
@@ -1820,14 +1840,13 @@ routes.show = async id => {
       if (fill) fill.style.setProperty("--p", (watchable.length ? Math.round(100 * watched / watchable.length) : 0) + "%");
     }
   }
+  const setEp = (e, on) => { if (e) { e.watched = on; e.watched_at = on ? e.watched_at || nowStamp() : null; } };
   const setRow = (row, on) => {
     const e = epIndex.get(`${+row.dataset.s}:${+row.dataset.n}`);
-    if (e) { e.watched = on; if (on && !e.watched_at) e.watched_at = nowStamp(); }
+    setEp(e, on);
     const ews = $(".ews", row);
     if (ews) ews.textContent = on && e?.watched_at ? "Watched " + fmtDate(e.watched_at.slice(0, 10)) : "";
-    if (row.classList.contains("w") === on) return 0;
     row.classList.toggle("w", on);
-    return on ? 1 : -1;
   };
   function openEpSheet(row) {
     const season = +row.dataset.s, number = +row.dataset.n;
@@ -1846,7 +1865,7 @@ routes.show = async id => {
       if (act === "cancel" || act === "open") return s.close();
       if (act === "toggle") {
         const on = !watched;
-        setRow(row, on); if (season > 0) patchTotals(on ? 1 : -1);
+        setRow(row, on); patchTotals();
         patchSeasonHeader(row.closest(".season"));
         if (on) sparks(row.querySelector(".tick"));
         saveWatch(`/show/${id}/watch`, { season, number, unwatch: !on });
@@ -1856,79 +1875,99 @@ routes.show = async id => {
       if (act === "savedate") {
         const d = $("#wd", s.el).value; if (!d) return;
         const iso = d + "T12:00:00";
-        if (e) e.watched_at = iso;
-        const ews = $(".ews", row); if (ews) ews.textContent = "Watched " + fmtDate(d);
-        await api(`/show/${id}/watch`, { body: { season, number, set_date: iso } });
-        delete CACHE["/dashboard"];
-        toast("Watched date updated"); s.close();
+        once(a, async () => {
+          await api(`/show/${id}/watch`, { body: { season, number, set_date: iso } });
+          if (e) e.watched_at = iso;
+          const ews = $(".ews", row); if (ews) ews.textContent = "Watched " + fmtDate(d);
+          libDirty();
+          toast("Watched date updated"); s.close();
+        });
       }
     });
   }
   // long-press (touch) / right-click (desktop) an episode row -> action sheet
   let lpT = null, lpFired = false;
   view.onpointerdown = ev => {
+    lpFired = false;               // a new press: the last long-press has nothing left to swallow
     const row = ev.target.closest(".ep-row");
     if (!row || ev.target.closest(".tick")) return;
-    lpFired = false;
     lpT = setTimeout(() => { lpFired = true; if (navigator.vibrate) navigator.vibrate(8); openEpSheet(row); }, 480);
   };
   const cancelLp = () => clearTimeout(lpT);
   view.onpointerup = cancelLp; view.onpointermove = cancelLp; view.onpointercancel = cancelLp;
   view.oncontextmenu = ev => {
     const row = ev.target.closest(".ep-row");
-    if (row) { ev.preventDefault(); openEpSheet(row); }
+    if (!row) return;
+    ev.preventDefault();
+    if (lpFired) return;           // Android sends this too, after the long-press opened the sheet
+    cancelLp();
+    openEpSheet(row);
   };
   const markEarlier = (season, number) => {
-    let delta = 0;
     // update data for every earlier ep (rendered or not), then patch rendered rows
-    epIndex.forEach(e => {
-      if (isEarlierUnwatched(e, season, number)) { e.watched = true; delta++; }
-    });
+    epIndex.forEach(e => { if (isEarlierUnwatched(e, season, number)) setEp(e, true); });
     $$(".season", view).forEach(sb => {
-      $$(".ep-row", sb).forEach(r => {
-        const e = epIndex.get(`${+r.dataset.s}:${+r.dataset.n}`);
-        if (e) r.classList.toggle("w", !!e.watched);
-      });
+      $$(".ep-row", sb).forEach(r => setRow(r, !!epIndex.get(`${+r.dataset.s}:${+r.dataset.n}`)?.watched));
       patchSeasonHeader(sb);
     });
-    return delta;
   };
 
   if ($("#ov")) $("#ov").onclick = () => $("#ov").classList.toggle("clamp");
   if ($("#epedit")) $("#epedit").onclick = async () => {
     const maxSeason = Math.max(...s.seasons.map(se => se.season), 1);
     const r = await episodeEditor(id, maxSeason);
-    if (r) { delete CACHE["/dashboard"]; routes.show(id); }
+    if (r) { libDirty(); reload(); }
   };
   $("#artbtn").onclick = () => openGallery("show", id, s.title);
-  const libDirty = () => { delete CACHE["/dashboard"]; delete CACHE["/shows"]; delete CACHE["/upcoming"]; };
-  if ($("#follow")) $("#follow").onclick = async () => {
-    await api(`/show/${id}/follow`, { body: {} }); libDirty(); routes.show(id);
-    undoToast(`${s.title} is on your watchlist`, () => { location.hash = "#/shows/watchlist"; }, "See it");
+  // the big button says where the show stands, and has to keep up as episodes are ticked:
+  // "On your watchlist" removes the show, history and all, so it can't outlive the first watch
+  const setFollow = async (body, btn) => once(btn, async () => {
+    await api(`/show/${id}/follow`, { body }); libDirty(); reload(); return true;
+  });
+  const undoFollow = body => async () => {
+    await api(`/show/${id}/follow`, { body }).catch(() => {}); libDirty(); reload();
   };
-  if ($("#unwl")) $("#unwl").onclick = async () => {
-    const at = s.added_at;
-    await api(`/show/${id}/follow`, { body: { unfollow: true } }); libDirty(); routes.show(id);
-    undoToast(`Off your watchlist`, async () => {
-      await api(`/show/${id}/follow`, { body: { added_at: at || undefined } }); libDirty(); routes.show(id); });
-  };
-  if ($("#watchmenu")) $("#watchmenu").onclick = () => {
-    const sh = sheet(`<div class="sh-t">${esc(s.title)}</div>
-      <div class="sortopts"><button class="sortopt" data-x="stop"><span>Stop watching<br><small class="hint">Moves it out of Up Next, onto your Stopped shelf</small></span></button></div>`,
-      { cls: "editor" });
-    sh.el.addEventListener("click", async e => {
-      if (!e.target.closest("[data-x=stop]")) return;
-      sh.close();
-      await api(`/show/${id}/follow`, { body: { archived: true } }); libDirty(); routes.show(id);
-      undoToast(`Stopped watching ${s.title}`, async () => {
-        await api(`/show/${id}/follow`, { body: { archived: false } }); libDirty(); routes.show(id); });
-    });
-  };
-  if ($("#arch")) $("#arch").onclick = async () => {
-    await api(`/show/${id}/follow`, { body: { archived: false } }); libDirty(); routes.show(id); };
-  if ($("#unfollow")) $("#unfollow").onclick = async () => {
+  function paintMain() {
+    const box = $("#mainact"); if (!box) return;
+    const started = [...epIndex.values()].some(e => e.watched);
+    const state = !s.followed ? "add" : s.archived ? "stopped" : started ? "watching" : "watchlist";
+    $("#unfollow").hidden = !s.followed || state === "watchlist";
+    if (box.dataset.state === state) return;
+    box.dataset.state = state;
+    box.innerHTML = {
+      add: `<button class="btn pri">${I.plus} Add to watchlist</button>`,
+      stopped: `<button class="btn pri">Resume watching</button>`,
+      watchlist: `<button class="btn on-wl" title="Remove from your watchlist">${I.check} On your watchlist</button>`,
+      watching: `<button class="btn on-wl" aria-haspopup="true">Watching <svg class="ico" viewBox="0 0 24 24" fill="none"><path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>`,
+    }[state];
+    const btn = box.firstElementChild;
+    btn.onclick = {
+      add: async () => {
+        if (await setFollow({}, btn)) undoToast(`${s.title} is on your watchlist`, () => { location.hash = "#/shows/watchlist"; }, "See it");
+      },
+      stopped: () => setFollow({ archived: false }, btn),
+      watchlist: async () => {
+        const at = s.added_at;
+        if (await setFollow({ unfollow: true }, btn)) undoToast("Removed from your watchlist", undoFollow({ added_at: at || undefined }));
+      },
+      watching: () => {
+        const sh = sheet(`<div class="sh-t">${esc(s.title)}</div>
+          <div class="sortopts"><button class="sortopt" data-x="stop"><span>Stop watching<br><small class="hint">Takes it out of Up Next and keeps your history</small></span></button></div>`,
+          { cls: "editor" });
+        $("[data-x=stop]", sh.el).onclick = async () => {
+          sh.close();
+          if (await setFollow({ archived: true }, btn)) undoToast(`Stopped watching ${s.title}`, undoFollow({ archived: false }));
+        };
+      },
+    }[state];
+  }
+  paintMain();
+  $("#unfollow").onclick = async e => {
+    const b = e.currentTarget;
     if (await ask(`Remove ${esc(s.title)} and all its watch history?`, "Remove", null) !== "primary") return;
-    await api(`/show/${id}/follow`, { body: { unfollow: true } }); libDirty();
+    if (!await once(b, () => api(`/show/${id}/follow`, { body: { unfollow: true } }))) return;
+    libDirty();
+    if (!live()) return;
     if (NAV_DEPTH > 0) history.back(); else location.hash = "#/shows";
   };
   $("#stars").onclick = e => {
@@ -1955,9 +1994,8 @@ routes.show = async id => {
       if (un && await ask(`Unmark all of ${season ? `Season ${season}` : "Specials"}? The dates you watched them are lost.`,
                           "Unmark all", null) !== "primary") return;
       if (!$(".eps", box)) box.insertAdjacentHTML("beforeend", seasonHTML(seasonsByNum[season], today, id));
-      let delta = 0;
-      $$(".ep-row", box).forEach(r => { if (!r.classList.contains("future") || un) delta += setRow(r, !un); });
-      patchSeasonHeader(box); if (season > 0) patchTotals(delta);
+      $$(".ep-row", box).forEach(r => { if (un || !r.classList.contains("future")) setRow(r, !un); });
+      patchSeasonHeader(box); patchTotals();
       if (!un) sparks($(".all", box));
       saveWatch(`/show/${id}/season/${season}/watch`, { unwatch: un });
       syncUpNext();
@@ -1975,16 +2013,15 @@ routes.show = async id => {
             `Mark all ${behind + 1} up to here`, "Just this episode");
           if (v === "cancel") return;
           if (v === "primary") {
-            let delta = markEarlier(season, number) + setRow(row, true);
-            patchSeasonHeader(box); patchTotals(delta); sparks(tick);
+            markEarlier(season, number); setRow(row, true);
+            patchSeasonHeader(box); patchTotals(); sparks(tick);
             saveWatch(`/show/${id}/watch`, { season, number, previous: true });
             syncUpNext();
             return;
           }
         }
       }
-      const delta = setRow(row, on);
-      if (season > 0) patchTotals(delta);
+      setRow(row, on); patchTotals();
       patchSeasonHeader(box);
       if (on) {
         sparks(tick);
@@ -2338,13 +2375,13 @@ function libGestures(grid, onHold, onAct) {
   const reset = (r, keepOpen) => { if (!r) return; r.style.transition = ""; r.style.transform = keepOpen ? "translateX(-96px)" : ""; r.closest(".lrow-wrap").classList.toggle("open", !!keepOpen); };
   grid.onpointerdown = e => {
     const card = e.target.closest("[data-id]");
-    if (!card || e.target.closest("button")) return;
-    held = false;
+    held = swiping = false;        // a new touch: Remove must not lose its tap to the swipe that showed it
     clearTimeout(lp);
+    if (!card || e.target.closest("button")) return;
     if (e.pointerType !== "mouse") lp = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(8); onHold(+card.dataset.id); }, 480);
     $$(".lrow-wrap.open", grid).forEach(w => { if (!w.contains(e.target)) reset($(".lrow", w)); });
     row = e.pointerType === "touch" ? e.target.closest(".lrow") : null;
-    sx = e.clientX; sy = e.clientY; dx = 0; swiping = false;
+    sx = e.clientX; sy = e.clientY; dx = 0;
   };
   grid.onpointermove = e => {
     if (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8) clearTimeout(lp);
@@ -2485,11 +2522,11 @@ const READ_LABEL = () => { const f = (ME && ME.features) || {};
 const DICE_ICO = `<svg class="ico" viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="17" height="17" rx="4" stroke="currentColor" stroke-width="1.8"/><circle cx="8.5" cy="8.5" r="1.4" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.4" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.4" fill="currentColor"/></svg>`;
 /* re-shelve locally, then draw — the server agrees a moment later */
 function libRedraw(kind, d, shelf) {
-  if (seg()[0] === kind) renderLibrary(kind, d, shelf, false);
+  if (seg()[0] === kind) renderLibrary(kind, d, seg()[1] || shelf, false);
 }
 /* a write failed: reload from the server, unless another screen is up by now */
 function libResync(kind, shelf) {
-  if (seg()[0] === kind) routes[kind](shelf);
+  if (seg()[0] === kind) routes[kind](seg()[1] || shelf);
 }
 function libMovieAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
@@ -4782,7 +4819,7 @@ function listCard(l) {
 function renderLists(d, animate = true) {
   navHere("Lists");
   const rv = animate ? "reveal" : "";
-  const shared = d.shared || [];
+  const shared = d.shared || [], live = routeGuard();
   view.innerHTML = `<div class="page-head">${crumb("#/profile", "Profile")}</div>
     <div class="page-head"><h1>Lists</h1>
     <button class="btn pri" id="newlist">${I.plus} New list</button></div>
@@ -4846,8 +4883,10 @@ function renderLists(d, animate = true) {
         const visibility = $(".vis-opt.on", s.el)?.dataset.vis || "private";
         const shared_with = visibility !== "private" && $("#nlaudsel", s.el).value === "some"
           ? nlPicked : [];
-        await api("/lists", { body: { name, visibility, shared_with } });
-        delete CACHE["/lists"]; s.close(); routes.lists();
+        once(e.target.closest('[data-v="save"]'), async () => {
+          await api("/lists", { body: { name, visibility, shared_with } });
+          delete CACHE["/lists"]; s.close(); if (live()) routes.lists();
+        });
       }
     });
   };
@@ -4958,6 +4997,7 @@ routes.list = async (id, quiet) => {
   if (!quiet) view.innerHTML = `<div class="sk line-sk" style="width:200px;height:26px;margin-bottom:16px"></div>${skRows(4)}`;
   const l = await screenData(`/list/${id}`);
   if (!l) return;
+  const live = routeGuard(), reload = quiet => { if (live()) routes.list(id, quiet); };
   const owner = l.is_owner, canEdit = l.can_edit, vis = l.visibility;
   navHere(l.name);
   const crumbHTML = owner || vis === "collab"
@@ -5045,38 +5085,44 @@ routes.list = async (id, quiet) => {
     if (!canEdit) return;
     $$(".rmlist", view).forEach(b => b.onclick = async e => {
       e.preventDefault(); e.stopPropagation();
-      const c = b.closest(".bcard");
-      await api(`/list/${id}/item`, { body: { item_type: c.dataset.type, item_id: +c.dataset.id, remove: true } });
+      const c = b.closest(".bcard"), item = { item_type: c.dataset.type, item_id: +c.dataset.id };
+      const it = l.items.find(x => x.type === item.item_type && x.id === item.item_id);
+      b.disabled = true;
+      if (!await api(`/list/${id}/item`, { body: { ...item, remove: true } }).catch(() => null)) { b.disabled = false; return; }
       refreshListSet();
-      c.style.opacity = ".3"; c.querySelector(".rmlist").disabled = true;
+      c.style.opacity = ".3";
       delete CACHE["/lists"];
-      setTimeout(() => routes.list(id, true), 220);
+      setTimeout(() => reload(true), 220);
+      undoToast(`Removed ${it ? it.title : "it"} from ${l.name}`, async () => {
+        await api(`/list/${id}/item`, { body: item }).catch(() => {});
+        delete CACHE["/lists"]; refreshListSet(); reload(true);
+      });
     });
   };
   $("#sharelist").onclick = () => share(l.name, `list/${id}`);
-  if ($("#addtitles")) $("#addtitles").onclick = () => listAddSheet(id, () => routes.list(id, true));
+  if ($("#addtitles")) $("#addtitles").onclick = () => listAddSheet(id, () => reload(true));
   if ($("#lsort")) $("#lsort").onclick = () => listSortSheet(() => {
     const g = $("#listgrid"); if (g) g.innerHTML = gridHTML(); wireItems();
     const lbl = $("#lsortlbl"); if (lbl) lbl.textContent = listSortLabel();
   });
   if ($("#dellist")) $("#dellist").onclick = async () => {
-    if (confirm(`Delete the list “${l.name}”?`)) {
-      await api(`/list/${id}`, { method: "DELETE" }); delete CACHE["/lists"]; refreshListSet(); location.hash = "#/lists";
-    }
+    if (await ask(`Delete the list “${esc(l.name)}”?`, "Delete list", null) !== "primary") return;
+    if (!await api(`/list/${id}`, { method: "DELETE" }).catch(() => null)) return;
+    delete CACHE["/lists"]; refreshListSet();
+    if (live()) location.hash = "#/lists";
   };
   if ($("#visseg")) $$(".vs-opt", view).forEach(b => b.onclick = async () => {
     const next = b.dataset.vis; if (next === vis) return;
     try {
       await api(`/list/${id}/visibility`, { body: { visibility: next } });
       delete CACHE["/lists"];
-      toast(next === "collab" ? "Now collaborative" : next === "public" ? "Now public" : "Now private");
-      routes.list(id);
+      reload(true);
     } catch {}
   });
   const renderAudPick = () => {
     const box = $("#audpick"); if (!box) return;
     audChips(box, l.shared_with, async ids => {
-      await api(`/list/${id}/visibility`, { body: { visibility: vis, shared_with: ids } });
+      if (!await api(`/list/${id}/visibility`, { body: { visibility: vis, shared_with: ids } }).catch(() => null)) return reload(true);
       l.shared_with = ids; delete CACHE["/lists"];
     });
   };
@@ -5085,9 +5131,8 @@ routes.list = async (id, quiet) => {
     $("#audsel").onchange = async e => {
       if (e.target.value === "all") {
         $("#audpick").hidden = true;
-        await api(`/list/${id}/visibility`, { body: { visibility: vis, shared_with: [] } });
+        if (!await api(`/list/${id}/visibility`, { body: { visibility: vis, shared_with: [] } }).catch(() => null)) return reload(true);
         l.shared_with = []; delete CACHE["/lists"];
-        toast("Shared with everyone");
       } else { $("#audpick").hidden = false; renderAudPick(); }
     };
   }
