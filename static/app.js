@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261225b";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261225c";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -67,14 +67,17 @@ async function api(path, opts = {}) {
     opts.method = opts.method || "POST";
   }
   let r;
+  const unsaved = () => { if (path.endsWith("/watch")) $("#eptoast")?.classList.remove("show"); };   // it said "Watched"
   try { r = await fetch("/api" + path, opts); }
   catch (e) {
+    unsaved();
     // a write that never reached the server must not look like it worked
     if (opts.method && opts.method !== "GET") toast(navigator.onLine ? "Couldn’t reach Marquee. Not saved." : "You’re offline. Not saved.");
     throw e;
   }
   if (r.status === 401 && path !== "/login") { signedOut(); throw new Error("auth"); }
   if (!r.ok) {
+    unsaved();
     let msg = "";
     try { msg = (await r.json()).detail || ""; } catch {}
     if (typeof msg !== "string") msg = "";
@@ -125,6 +128,8 @@ async function once(btn, fn) {
   finally { btn.disabled = false; }
 }
 // numbers that came from the database go into markup as numbers, never as text
+// descriptions from Hardcover sometimes arrive with markup in them
+const plain = s => (s || "").replace(/<br\s*\/?>|<\/p>/gi, "\n").replace(/<\/?[a-z][^>]*>/gi, "").trim();
 const num = v => (v == null || v === "" || isNaN(+v)) ? "" : +v;
 const esc = s => (s ?? "").toString().replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -223,7 +228,7 @@ function cropImage(file) {
       URL.revokeObjectURL(url);
       const s = sheet(`<div class="sh-t">Adjust your photo</div>
         <div class="cropwrap" id="cw"><canvas id="cc"></canvas><div class="crop-ring"></div></div>
-        <div class="crop-z">${I.plus}<input type="range" id="cz" min="1" max="4" step="0.01" value="1"></div>
+        <div class="crop-z">${I.plus}<input type="range" id="cz" aria-label="Zoom" min="1" max="4" step="0.01" value="1"></div>
         <button class="btn pri" data-a="save">Save photo</button>
         <button class="btn ghost" data-a="cancel">Cancel</button>`, { cls: "cropsheet", onClose: () => resolve(null) });
       const cv = $("#cc", s.el), ctx = cv.getContext("2d");
@@ -2532,17 +2537,26 @@ function libRedraw(kind, d, shelf) {
 }
 /* a write failed: reload from the server, unless another screen is up by now */
 function libResync(kind) {
+  delete CACHE[LIB[kind].path];              // it holds the change that wasn't saved
   if (seg()[0] === kind) routes[kind]();
+}
+/* the same, when what it was before is known: put the title back where it stood, so a tap
+   made offline doesn't look like it worked, and the shelf stays up */
+function libPutBack(kind, d, shelf, it, was, k, i) {
+  for (const arr of Object.values(d)) if (Array.isArray(arr) && arr.includes(it)) arr.splice(arr.indexOf(it), 1);
+  Object.assign(it, was);
+  d[k].splice(i, 0, it);
+  libRedraw(kind, d, shelf);
 }
 function libMovieAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
   if (i < 0) return;
-  const [m] = d[k].splice(i, 1);
+  const [m] = d[k].splice(i, 1), was = { ...m };
   delete CACHE["/upcoming"]; delete CACHE["/dashboard"];
   if (b.dataset.a === "watched") {
     if (b.isConnected) sparks(b);
     m.state = "watched"; m.watched_at = nowStamp(); d.watched.unshift(m);
-    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => libResync("movies"));
+    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => libPutBack("movies", d, shelf, m, was, k, i));
     undoToast(`Marked ${m.title} watched`, () => {
       d.watched.splice(d.watched.indexOf(m), 1); m.state = "watchlist"; m.watched_at = null;
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
@@ -2550,7 +2564,7 @@ function libMovieAction(d, shelf, id, b) {
     });
   } else {
     // removing drops the rating and watch date with it, so the undo puts them back
-    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => libResync("movies"));
+    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => libPutBack("movies", d, shelf, m, was, k, i));
     undoToast(`Removed ${m.title}`, () => {
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
       api(`/movie/${id}/state`, { body: { state: m.state || k, watched_at: m.watched_at || undefined,
@@ -2567,7 +2581,7 @@ async function libShowAction(d, shelf, id, b) {
   if (b.dataset.a === "remove") {
     d[k].splice(i, 1);
     libRedraw("shows", d, shelf);
-    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libResync("shows"));
+    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libPutBack("shows", d, shelf, s, {}, k, i));
     undoToast(`Removed ${s.title}`, () => {
       d[k].splice(i, 0, s); libRedraw("shows", d, shelf);
       api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => libResync("shows"));
@@ -2843,7 +2857,7 @@ function renderRDetail(d) {
             ${n <= cur ? `<b>${I.check}</b>` : ""}</button>`; }).join("")}</div>
         ${hi < N ? `<button class="btn rdt-chmore" data-ch="all">Show all ${N} chapters</button>` : ""}`;
       })() : ""}
-      ${it.desc ? `<div class="sub-h" style="margin-top:22px">About</div><p class="overview">${esc(it.desc)}</p>` : ""}
+      ${it.desc ? `<div class="sub-h" style="margin-top:22px">About</div><p class="overview">${esc(plain(it.desc))}</p>` : ""}
       ${(it.subjects || []).length ? `<div class="rdt-chips" style="margin-top:10px">${it.subjects.map(x => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
       ${d.sessions.length ? `<div class="sub-h" style="margin-top:22px">Reading log <i class="rdt-edithint">tap a row to edit</i></div>
       <div class="rdt-log">${d.sessions.map(s => `
@@ -3343,15 +3357,15 @@ function renderBrowse(d) {
           href="https://hardcover.app/${isA ? "authors" : "series"}/${h.slug}">Hardcover</a></div>` : ""}
       </div>
     </div>
-    ${h.bio ? `<p class="overview clamp" id="ov">${esc(h.bio)}</p>` : ""}
+    ${h.bio ? `<p class="overview clamp" id="ov">${esc(plain(h.bio))}</p>` : ""}
     ${shelf.length ? `<div class="sub-h">On your shelf <span class="cnt">${shelf.length}</span></div>
       <div class="pgrid reveal">${shelf.map(x =>
         rdCard(x, "book", null, { acts: false, pos: !isA })).join("")}</div>` : ""}
     ${more.length ? `<div class="sub-h" style="margin-top:22px">${isA
         ? `More by ${esc(d.name)}` : "Rest of the series"} <span class="cnt">${more.length}</span></div>
       <div class="pgrid reveal">${more.map(moreCard).join("")}</div>` : ""}
-    ${shelf.length || more.length ? "" :
-      `<div class="empty">Nothing found for “${esc(d.name)}”.</div>`}`;
+    ${d.unavailable ? `<div class="empty">Hardcover isn’t answering, so ${shelf.length ? "only your own shelf is shown" : "there’s nothing to show"} for now.</div>`
+      : shelf.length || more.length ? "" : `<div class="empty">Nothing found for “${esc(d.name)}”.</div>`}`;
 
   if ($("#ov")) $("#ov").onclick = () => $("#ov").classList.toggle("clamp");
   $$(".rdcard", view).forEach(card => card.onclick = () => {
@@ -3381,7 +3395,7 @@ routes.manga = id => id ? loadRDetail("manga", id) : routes.reading("manga");
 
 /* ---- reading sessions: start/end timed sessions, ad-hoc progress in pages or % ---- */
 let RD_ACTIVE = [];
-const PLAY_ICO = `<svg viewBox="0 0 24 24"><path d="m8 5.5 10 6.5-10 6.5z" fill="currentColor"/></svg>`;
+const PLAY_ICO = `<svg class="ico" viewBox="0 0 24 24"><path d="m8 5.5 10 6.5-10 6.5z" fill="currentColor"/></svg>`;
 const rdElapsed = t => { const m = Math.max(1, Math.round((Date.now() - new Date(t).getTime()) / 60000));
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 // what a session's progress is counted in — chapters for manga and chapter-mode books,
@@ -3923,7 +3937,7 @@ function renderReading(d, tab, animate = true) {
     $("#rdresults").innerHTML = `<div class="hint" style="margin:10px 0">Searching…</div>`;
     const r = await api(`/${tab === "books" ? "books" : "manga"}/search?q=${encodeURIComponent(q)}`, { quiet: true }).catch(() => null);
     if (!live() || $("#rdq")?.value.trim() !== q) return;   // moved on, or kept typing
-    if (!r) {
+    if (!r || (r.unavailable && !(r.results || []).length)) {
       RD_SEARCH = {};
       $("#rdresults").innerHTML = `<div class="empty">Couldn’t search. Try again in a moment.</div>`;
       return;
@@ -5236,6 +5250,13 @@ routes.movie = async id => {
 };
 
 /* ---------- person / actor ---------- */
+const FIRST_CREDITS = 24;      // the best known come first; a long career is hundreds of titles
+const credit = c => `
+  <div class="pcard"><div class="pshot"><a href="#/${c.type}/${c.id}"><img class="poster" loading="lazy" src="${POSTER(c.poster)}" alt=""></a>
+    <span class="badge">${c.type === "show" ? "TV" : "Film"}</span>
+    ${c.vote ? `<span class="votebadge">${I.star} ${c.vote}</span>` : ""}</div>
+    <a class="t" href="#/${c.type}/${c.id}">${esc(c.title)}</a>
+    <div class="y">${c.character ? esc(c.character) : (c.year || "")}</div></div>`;
 routes.person = async id => {
   view.innerHTML = `<div class="perhero"><div class="sk" style="width:120px;height:120px;border-radius:50%"></div>
     <div style="flex:1"><div class="sk line-sk" style="max-width:220px;height:26px"></div></div></div>${skRows(2)}`;
@@ -5248,10 +5269,10 @@ routes.person = async id => {
   };
   const meta = [
     p.known_for && `Known for ${esc(p.known_for)}`,
-    p.birthday && `Born ${fmtDate(p.birthday)}${p.deathday ? "" : `, age ${age(p.birthday)}`}`,
+    (p.birthday || p.place) && `Born${p.birthday ? " " + fmtDate(p.birthday) : ""}${p.place ? ` in ${esc(p.place)}` : ""}${
+      p.birthday && !p.deathday ? `, age ${age(p.birthday)}` : ""}`,
     p.deathday && `Died ${fmtDate(p.deathday)}${p.birthday ? `, age ${age(p.birthday, p.deathday)}` : ""}`,
-    p.place && esc(p.place),
-  ].filter(Boolean).join(GAP);
+  ].filter(Boolean).map(x => `<div>${x}</div>`).join("");
   view.innerHTML = `
     <div class="page-head">${crumb("#/search", "Discover")}</div>
     <div class="perhero reveal">
@@ -5265,13 +5286,13 @@ routes.person = async id => {
       </div>
     </div>
     ${p.bio ? `<p class="overview clamp" id="ov">${esc(p.bio)}</p>` : ""}
-    <div class="section"><h2>Filmography</h2><div class="rule"></div><span class="cnt">${p.credits.length}</span></div>
-    <div class="pgrid reveal">${p.credits.map(c => `
-      <div class="pcard"><div class="pshot"><a href="#/${c.type}/${c.id}"><img class="poster" loading="lazy" src="${POSTER(c.poster)}" alt=""></a>
-        <span class="badge">${c.type === "show" ? "TV" : "Film"}</span>
-        ${c.vote ? `<span class="votebadge">${I.star} ${c.vote}</span>` : ""}</div>
-        <a class="t" href="#/${c.type}/${c.id}">${esc(c.title)}</a>
-        <div class="y">${c.character ? esc(c.character) : (c.year || "")}</div></div>`).join("")}</div>`;
+    ${p.credits.length ? `<div class="section"><h2>Filmography</h2><div class="rule"></div><span class="cnt">${p.credits.length}</span></div>
+    <div class="pgrid reveal" id="credits">${p.credits.slice(0, FIRST_CREDITS).map(credit).join("")}</div>
+    ${p.credits.length > FIRST_CREDITS ? `<div class="loadmore"><button class="btn" id="allcredits">Show all ${p.credits.length}</button></div>` : ""}` : ""}`;
+  if ($("#allcredits")) $("#allcredits").onclick = e => {
+    $("#credits").insertAdjacentHTML("beforeend", p.credits.slice(FIRST_CREDITS).map(credit).join(""));
+    e.currentTarget.parentElement.remove();
+  };
   if ($("#ov")) $("#ov").onclick = () => $("#ov").classList.toggle("clamp");
   $("#pshare").onclick = () => share(p.name, `person/${id}`);
 };
@@ -5883,11 +5904,14 @@ async function bannerSheet(p, onSet) {
   $("#bnupload", s.el).onclick = () => $("#bnfile", s.el).click();
   $("#bnfile", s.el).onchange = async () => {
     const f = $("#bnfile", s.el).files[0]; if (!f) return;
+    const up = $("#bnupload", s.el), was = up.innerHTML;
+    $("#bnfile", s.el).value = "";
+    up.disabled = true; up.textContent = "Uploading…";
     try {
       const fd = new FormData(); fd.append("file", f);
       const r = await api("/profile/banner/upload", { method: "POST", body: fd });
       onSet(r.banner); s.close(); toast("Banner updated");
-    } catch { /* api() already said why */ }
+    } catch { up.disabled = false; up.innerHTML = was; }      // api() already said why
   };
   if ($("#bnclear", s.el)) $("#bnclear", s.el).onclick = async () => {
     try { await api("/profile/banner", { body: { clear: true } }); onSet(null); s.close(); } catch {}
@@ -5957,7 +5981,10 @@ async function wirePush() {
   if (!pushSupported()) { hint.textContent = "Not available in this browser. On an iPhone or iPad, add Marquee to your Home Screen first."; return; }
   const cfg = await api("/push/pubkey").catch(() => ({ enabled: false }));
   if (!cfg.enabled) { hint.textContent = "Not available right now."; return; }
-  let on = !!(await currentPushSub());
+  // the browser can hold a subscription the server has since dropped (or filed under someone
+  // else): say it again, so a switch that shows on really is
+  const sub = await currentPushSub();
+  let on = !!sub && await api("/push/subscribe", { body: sub.toJSON(), quiet: true }).then(() => true, () => false);
   const paint = () => {
     toggle.hidden = false; toggle.classList.toggle("on", on); toggle.setAttribute("aria-checked", on);
     hint.textContent = "Arrive even when Marquee is closed.";
@@ -6141,8 +6168,8 @@ routes.search = () => {
     const live = () => my === gen && q.isConnected;
     const failed = [];
     const none = () => failed.length === srcs.length ? `<div class="empty">Couldn’t search. Try again in a moment.</div>`
-      : `<div class="empty">No matches for “${esc(term)}”.${failed.length
-        ? ` ${failed.map(s => s.title).join(" and ")} couldn’t be searched.` : ""}</div>`;
+      : `<div class="empty">No matches for “${esc(term)}”${failed.length
+        ? `, but ${failed.map(s => s.title.toLowerCase()).join(" and ")} couldn’t be searched. Try again in a moment.` : "."}</div>`;
     // first paint: every source that's in, best match first (so a book title leads with books)
     const paint = () => {
       const ready = srcs.filter(s => s.k in got).sort((a, b) => top(b.k) - top(a.k));
@@ -6176,8 +6203,8 @@ routes.search = () => {
     await Promise.all(todo.map(async s => {
       const d = await api(`${s.path}?q=${encodeURIComponent(term)}`, { quiet: true, signal }).catch(() => null);
       if (!live()) return;
-      if (!d) failed.push(s);
-      if (d) memo.set(`${s.k}:${term}`, d.results || []);
+      const down = !d || (d.unavailable && !(d.results || []).length);
+      if (down) failed.push(s); else memo.set(`${s.k}:${term}`, d.results || []);
       got[s.k] = (d && d.results) || [];
       if (painted) { append(s); return; }
       if (srcs.every(x => x.k in got)) settle();
@@ -7499,7 +7526,8 @@ function pollImport(elId, missWord, done) {
     const el = document.getElementById(elId);
     if (!ME) { clearInterval(poll); return; }
     const miss = s.errors?.length ? `, ${s.errors.length} ${missWord}` : "";
-    if (el) el.textContent = s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}` : `Finished${miss}`;
+    if (el) el.textContent = s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}`
+      : s.state === "done" ? `Finished${miss}` : "That file couldn’t be imported.";
     if (s.state !== "running") { clearInterval(poll); done(s.state); }
   }, 2500);
 }
@@ -7754,9 +7782,11 @@ routes.settings = async () => {
         if (!ME) { clearInterval(poll); return; }
         if (Date.now() - t0 > 150000) { clearInterval(poll); b.disabled = false; say("Timed out. Try again."); return; }
         try {
-          const r = await api(`/plex/pin/${pin.id}`);
+          const r = await api(`/plex/pin/${pin.id}`, { quiet: true });
           if (r.linked) { clearInterval(poll); toast(`Plex linked to ${r.username}`); again(); }
-        } catch { clearInterval(poll); b.disabled = false; say("That link expired. Try again."); }
+        } catch (e) {
+          if (e.status && e.status < 500) { clearInterval(poll); b.disabled = false; say(e.message); }   // else ask again
+        }
       }, 3000);
     } catch { if (w) w.close(); b.disabled = false; }
   };
@@ -8275,7 +8305,11 @@ async function checkBuild() {
     const { build } = await (await fetch("/api/build", { cache: "no-store" })).json();
     if (build && build !== BUILD && !sessionStorage.getItem("busted")) {
       sessionStorage.setItem("busted", "1");
-      if (window.caches) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
+      // everything but the typefaces, which don't change with a build
+      if (window.caches) for (const k of await caches.keys()) {
+        const c = await caches.open(k);
+        for (const r of await c.keys()) if (!r.url.includes("/static/fonts/")) await c.delete(r);
+      }
       location.reload();
       return true;
     }

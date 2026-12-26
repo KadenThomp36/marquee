@@ -475,6 +475,7 @@ a.wn-prov:hover .wn-name{color:var(--amber-2)}
 .per-face .pglyph{width:56px;height:56px;color:var(--line-2)}
 .per-body{min-width:0;padding-top:4px}
 .per-body h1{margin:0 0 6px}
+.per-body .actions{display:flex;align-items:center;gap:8px}
 .per-meta{color:var(--ink-2);font-size:13.5px;line-height:1.7}
 @media(max-width:700px){
   .perhero{gap:14px}.per-face{width:92px;height:92px}
@@ -1314,7 +1315,7 @@ a.h-row:hover{border-color:var(--line-2)}
 #toast{position:fixed;left:50%;bottom:calc(22px + var(--tabh));transform:translate(-50%,110px);
   visibility:hidden;background:#241d10;border:1px solid var(--amber-dim);color:var(--ink);
   padding:11px 20px;border-radius:99px;font-size:14px;z-index:80;pointer-events:none;box-shadow:var(--shadow);
-  max-width:88vw;text-align:center;transition:transform .26s cubic-bezier(.2,1.3,.4,1), visibility 0s .26s}
+  width:max-content;max-width:min(88vw,460px);text-align:center;transition:transform .26s cubic-bezier(.2,1.3,.4,1), visibility 0s .26s}
 #toast.show{visibility:visible;transform:translate(-50%,0);transition:transform .26s cubic-bezier(.2,1.3,.4,1)}
 /* rich "episode watched" toast with cover art */
 #eptoast{position:fixed;left:50%;bottom:calc(20px + var(--tabh));transform:translate(-50%,150%);opacity:0;

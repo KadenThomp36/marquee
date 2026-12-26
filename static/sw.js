@@ -10,7 +10,18 @@ const ASSETS = "marquee-assets-v2";
 
 self.addEventListener("install", e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(SHELL).then(c => c.add("/").catch(() => {})));
+  // The page that installs this loaded its files before there was a worker to keep them, so
+  // fetch them here: one visit is enough to open offline, in the right typefaces.
+  e.waitUntil((async () => {
+    try {
+      const page = await fetch("/");
+      if (!page.ok) return;
+      await (await caches.open(SHELL)).put("/", page.clone());
+      const files = [...(await page.text()).matchAll(/(?:src|href)="(\/static\/[^"]+\.(?:js|css|woff2)[^"]*)"/g)].map(m => m[1]);
+      const c = await caches.open(ASSETS);
+      await Promise.all(files.map(f => c.add(f).catch(() => {})));
+    } catch { /* offline already: the next visit does it */ }
+  })());
 });
 
 self.addEventListener("activate", e => {
