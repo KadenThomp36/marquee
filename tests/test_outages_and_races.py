@@ -1,12 +1,14 @@
 """What happens when another service is down, two things land at once, or a client sends
 nonsense: nothing is lost, nobody else waits, and the answer says what went wrong.
 Run with:  python3 -m unittest discover tests"""
+import io
 import json
 import os
 import sqlite3
 import sys
 import time
 import unittest
+import zipfile
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -591,6 +593,200 @@ class Games(Server):
         with main.ThreadPoolExecutor(6) as pool:
             list(pool.map(delete, range(6)))
         self.assertEqual(self.one("SELECT minutes FROM game_states"), (70,))
+
+
+class RemovingShows(Server):
+    """Installed apps can remove a show in one tap, wrongly believing nothing was watched."""
+
+    def setUp(self):
+        super().setUp()
+        self.show()
+        self.sql("INSERT INTO follows(user_id,show_id,added_at,archived,rating) VALUES(1,7,'2020-01-01',0,9)")
+        self.sql("INSERT INTO watches VALUES(1,7,1,1,'2020-02-01T20:00:00'),(1,7,1,2,'2020-02-02T20:00:00'),(2,7,1,1,'2020')")
+        with main.db() as con:
+            main.record_milestones(con, 1, 7, seen=True)
+        self.before = self.state()
+
+    def follow(self, **body):
+        return main.follow(7, self.user, body)
+
+    def state(self):
+        return [[tuple(r) for r in self.sql(q)] for q in (
+            "SELECT added_at, archived, rating FROM follows WHERE user_id=1",
+            "SELECT season, number, watched_at FROM watches WHERE user_id=1 ORDER BY number",
+            "SELECT kind, season, created_at, seen_at FROM milestones WHERE user_id=1 ORDER BY kind")]
+
+    def test_a_confirmed_removal_still_clears_everything(self):
+        self.assertEqual(self.follow(unfollow=True), {"ok": True, "removed_watches": 2})
+        self.assertEqual(self.state(), [[], [], []])
+        self.assertEqual(self.follow(), {"ok": True})            # adding it again starts afresh
+        self.assertEqual((len(self.state()[0]), self.state()[1:]), (1, [[], []]))
+        self.assertEqual(self.one("SELECT COUNT(*) FROM watches"), (1,))     # nobody else's
+
+    def test_undo_brings_the_history_back(self):
+        """The bodies the web, iOS and Android apps send, `added_at` being all Undo has."""
+        for added in ("2020-01-01", None):
+            self.follow(unfollow=True)
+            self.assertEqual(self.follow(added_at=added), {"ok": True, "restored_watches": 2})
+            self.assertEqual(self.state(), self.before)
+
+    def test_a_second_tap_does_not_lose_the_copy(self):
+        self.follow(unfollow=True)
+        self.assertEqual(self.follow(unfollow=True)["removed_watches"], 0)
+        self.assertEqual(self.follow(added_at="2020-01-01")["restored_watches"], 2)
+
+    def test_undo_never_reaches_back_past_the_removal_it_undoes(self):
+        self.follow(unfollow=True)                               # confirmed
+        self.follow()
+        self.follow(unfollow=True)                               # off the watchlist, nothing watched
+        self.assertEqual(self.follow(added_at="2020-01-01")["restored_watches"], 0)
+        self.assertEqual(self.state()[1], [])
+
+    def test_restoring_from_the_list_keeps_what_was_marked_since(self):
+        self.follow(unfollow=True)
+        got = main.shows_removed(self.user)["shows"]
+        self.assertEqual([(s["show_id"], s["title"], s["watches"]) for s in got], [(7, "Lost", 2)])
+        self.assertEqual(main.shows_removed({"id": 2})["shows"], [])
+        self.sql("INSERT INTO watches VALUES(1,7,1,1,'2026-01-01')")
+        got = main.show_restore(7, self.user)
+        self.assertEqual((got["restored_watches"], got["show"]["watched"]), (1, 2))
+        self.assertEqual(self.state()[1][0][2], "2026-01-01")
+        self.assertRefused(404, main.show_restore, 7, self.user)
+        self.assertRefused(404, main.show_restore, 7, {"id": 2})
+
+    def test_a_button_that_does_not_ask_can_be_refused(self):
+        self.assertRefused(409, self.follow, unfollow=True, if_unwatched=True)
+        self.assertEqual(self.state(), self.before)
+        self.sql("DELETE FROM watches WHERE user_id=1")
+        self.assertEqual(self.follow(unfollow=True, if_unwatched=True), {"ok": True, "removed_watches": 0})
+
+    def test_copies_are_dropped_after_a_month(self):
+        self.follow(unfollow=True)
+        main.purge_removed_shows()
+        self.assertEqual(self.one("SELECT COUNT(*) FROM removed_shows"), (1,))
+        self.sql("UPDATE removed_shows SET removed_at=?", (datetime.now() - timedelta(days=31)).isoformat())
+        main.purge_removed_shows()
+        self.assertEqual(self.one("SELECT COUNT(*) FROM removed_shows"), (0,))
+
+
+@unittest.skipUnless(main.PUSH_OK, "pywebpush isn't installed")
+class PushTest(Server):
+    def outcome(self, *statuses):
+        self.sql("DELETE FROM push_subscriptions")
+        for i, _ in enumerate(statuses):
+            self.sql("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth) VALUES(1,?,'k','a')", str(i))
+
+        def send(subscription_info, **_):
+            status = statuses[int(subscription_info["endpoint"])]
+            if isinstance(status, Exception):
+                raise status
+            if status >= 400:
+                raise main.WebPushException("no", response=mock.Mock(status_code=status))
+        with mock.patch.object(main, "webpush", send):
+            got = main.push_test(self.user)
+        return got["ok"], got.get("reason"), got["sent"], got["failed"]
+
+    def test_says_what_really_happened(self):
+        self.assertEqual(self.outcome(), (False, "no_device", 0, 0))
+        self.assertEqual(self.outcome(201), (True, None, 1, 0))
+        self.assertEqual(self.outcome(403), (False, "rejected", 0, 1))
+        self.assertEqual(self.outcome(410), (False, "no_device", 0, 0))
+        self.assertEqual(self.one("SELECT COUNT(*) FROM push_subscriptions"), (0,))
+        self.assertEqual(self.outcome(TimeoutError(), 201), (True, None, 1, 1))
+
+
+class Imports(Server):
+    CSV = b"Title,Author,Exclusive Shelf\nDune,F,read\nEmma,J,to-read\nUlysses,J,read\n"
+
+    def setUp(self):
+        super().setUp()
+        self.settings(hardcover_token="x", tmdb_token="x")
+        self.addCleanup(main.IMPORT_STATUS.clear)
+        self.addCleanup(main._hc_breaker.update, down_until=0.0)
+        self.patch("sleep", mock.Mock(), main.time)
+        self.down = 0                 # how many answers to refuse
+        self.poison = None            # a title Hardcover chokes on
+
+    def hardcover(self, query, variables=None):
+        title = variables["q"]
+        if self.down or self.poison and self.poison in title:
+            self.down = max(0, self.down - 1)
+            main._hc_failed(trip=False)
+            return None
+        names = {"Dune": 1, "Emma": 2, "Ulysses": 3}
+        hits = [{"document": {"id": i, "title": n, "author_names": ["F J"]}} for n, i in names.items() if n in title]
+        return {"search": {"results": {"hits": hits}}}
+
+    def goodreads(self):
+        self.patch("hardcover", self.hardcover)
+        main._import_goodreads(1, self.CSV)
+        return main.IMPORT_STATUS[1]
+
+    def shelf(self):
+        return [tuple(r) for r in self.sql("SELECT title, state FROM books JOIN book_states ON book_id=books.id ORDER BY title")]
+
+    ALL = [("Dune", "finished"), ("Emma", "want"), ("Ulysses", "finished")]
+
+    def test_goodreads_waits_out_a_short_outage(self):
+        self.down = 6
+        st = self.goodreads()
+        self.assertEqual((st["state"], st["done"], st["errors"], self.shelf()), ("done", 3, [], self.ALL))
+
+    def test_goodreads_says_so_when_hardcover_stays_down_and_can_be_run_again(self):
+        self.patch("IMPORT_PATIENCE", 0)
+        self.sql("INSERT INTO books(id,title,hardcover_id) VALUES(1,'Dune',1)")
+        self.down = 10 ** 6
+        st = self.goodreads()
+        self.assertEqual((st["state"], st["errors"], st["done"], self.shelf()), ("failed", [], 0, []))
+        self.assertIn("Hardcover stopped answering", st["error"])
+        self.down = 0
+        self.assertEqual(self.goodreads()["state"], "done")
+        self.sql("UPDATE book_states SET state='reading' WHERE state='want'")
+        self.goodreads()
+        self.assertEqual(self.shelf(), [("Dune", "finished"), ("Emma", "reading"), ("Ulysses", "finished")])
+
+    def test_one_title_hardcover_chokes_on_is_only_that_title(self):
+        self.poison = "Emma"
+        st = self.goodreads()
+        self.assertEqual((st["state"], st["errors"], [t for t, _ in self.shelf()]), ("done", ["Emma"], ["Dune", "Ulysses"]))
+
+    def test_goodreads_without_a_token_says_so(self):
+        self.settings(hardcover_token="")
+        main._import_goodreads(1, self.CSV)
+        self.assertIn("isn't set up", main.IMPORT_STATUS[1]["error"])
+
+    def tvtime(self):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("movies.json", json.dumps([{"id": {}, "title": "Heat", "is_watched": True, "watched_at": "2020-01-01T10:00:00Z"}]))
+            z.writestr("shows.json", json.dumps([{"id": {"tvdb": 5}, "seasons": [
+                {"number": 1, "episodes": [{"number": 1, "is_watched": True, "watched_at": "2020-01-02T10:00:00Z"}]}]}]))
+
+        def tmdb(path, **_):
+            if self.down:
+                self.down -= 1
+                raise DOWN
+            if path.startswith("/find"):
+                return {"tv_results": [{"id": 7}]}
+            if "search" in path:
+                return {"results": [{"id": 9, "title": "Heat"}]}
+            return {"name": "Lost", "title": "Heat", "seasons": []}
+        self.patch("tmdb", tmdb)
+        main._import_tvtime(1, out.getvalue())
+        return main.IMPORT_STATUS[1]
+
+    def test_tv_time_waits_too_and_can_be_run_again(self):
+        self.down = 4
+        st = self.tvtime()
+        self.assertEqual((st["state"], st["done"], st["errors"]), ("done", 2, []))
+        self.patch("IMPORT_PATIENCE", 0)
+        self.down = 10 ** 6
+        self.assertIn("TMDB stopped answering", self.tvtime()["error"])
+        self.assertEqual(self.one("SELECT (SELECT COUNT(*) FROM watches), (SELECT COUNT(*) FROM movie_states)"), (1, 1))
+
+    def test_a_file_that_is_not_an_export_is_not_blamed_on_the_network(self):
+        main._import_tvtime(1, b"not a zip")
+        self.assertEqual(main.IMPORT_STATUS[1]["error"], "That file couldn't be read.")
 
 
 if __name__ == "__main__":

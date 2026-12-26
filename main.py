@@ -89,6 +89,9 @@ CREATE TABLE IF NOT EXISTS movies(
 CREATE TABLE IF NOT EXISTS movie_states(
   user_id INTEGER, movie_id INTEGER, state TEXT, watched_at TEXT, rating INTEGER,
   PRIMARY KEY(user_id, movie_id));
+CREATE TABLE IF NOT EXISTS removed_shows(
+  id INTEGER PRIMARY KEY, user_id INTEGER, show_id INTEGER, removed_at TEXT, watches INTEGER, data TEXT);
+CREATE INDEX IF NOT EXISTS idx_removed_shows ON removed_shows(user_id, show_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS lists(
   id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, is_default INTEGER DEFAULT 0, created_at TEXT);
@@ -2686,13 +2689,13 @@ def ensure_vapid():
 
 
 def deliver_push(user_id, title, body, link):
-    """Send an OS-level web push to all of a user's devices; prune expired subscriptions."""
+    """Send an OS-level web push to all of a user's devices; prune expired subscriptions.
+    Returns how each one went: {"sent": n, "expired": n, "failed": n}."""
+    out = {"sent": 0, "expired": 0, "failed": 0}
     if not PUSH_OK:
-        return
+        return out
     with db() as con:
         subs = con.execute("SELECT * FROM push_subscriptions WHERE user_id=?", (user_id,)).fetchall()
-    if not subs:
-        return
     payload = json.dumps({"title": title, "body": body or "", "link": link or ""})
     pem_path = os.path.join(DATA, "vapid_private.pem")
     for s in subs:
@@ -2700,14 +2703,19 @@ def deliver_push(user_id, title, body, link):
             webpush(subscription_info={"endpoint": s["endpoint"],
                                        "keys": {"p256dh": s["p256dh"], "auth": s["auth"]}},
                     data=payload, vapid_private_key=pem_path, vapid_claims={"sub": VAPID_SUB}, timeout=10)
+            out["sent"] += 1
         except WebPushException as ex:
             if getattr(ex.response, "status_code", None) in (404, 410):
+                out["expired"] += 1
                 with db() as con:
                     con.execute("DELETE FROM push_subscriptions WHERE endpoint=?", (s["endpoint"],))
             else:
+                out["failed"] += 1
                 log.warning("web push failed: %s", ex)
         except Exception:  # noqa: BLE001
+            out["failed"] += 1
             log.exception("web push error")
+    return out
 
 
 @app.get("/api/push/pubkey")
@@ -2759,13 +2767,16 @@ def push_unsubscribe(user=Depends(current_user), body=Depends(json_body)):
 
 @app.post("/api/push/test")
 def push_test(user=Depends(current_user)):
-    with db() as con:
-        n = con.execute("SELECT COUNT(*) c FROM push_subscriptions WHERE user_id=?",
-                        (user["id"],)).fetchone()["c"]
-    if not n:
-        return {"ok": False, "reason": "no_device"}
-    deliver_push(user["id"], "Test notification", "Notifications work on this device.", "")
-    return {"ok": True, "devices": n}
+    """Send a test to this member's devices and say what came of it. `ok` means a push
+    service took at least one; otherwise `reason` is no_device (none registered, or the ones
+    there were have expired), rejected or unavailable."""
+    if not PUSH_OK:
+        return {"ok": False, "reason": "unavailable", "devices": 0, "sent": 0, "failed": 0}
+    got = deliver_push(user["id"], "Test notification", "Notifications work on this device.", "")
+    out = {"ok": got["sent"] > 0, "devices": got["sent"] + got["failed"], "sent": got["sent"], "failed": got["failed"]}
+    if not out["ok"]:
+        out["reason"] = "rejected" if got["failed"] else "no_device"
+    return out
 
 
 # ---------------------------------------------------------------- home / watch next
@@ -3899,25 +3910,105 @@ def mark_season(show_id: int, season: int, user=Depends(current_user), body=Depe
                 "celebrate": pending_celebrations(con, uid, made) if made else []}
 
 
+REMOVED_KEEP_DAYS = 30
+
+
+def remove_show(con, uid, show_id):
+    """Take a show and its watch history off a member's shelves, keeping a copy for
+    REMOVED_KEEP_DAYS. Apps already installed can ask for this in one tap, believing nothing
+    was watched, and the request looks the same as a removal someone confirmed."""
+    rows = lambda q: [dict(r) for r in con.execute(q, (uid, show_id))]
+    kept = {"follow": rows("SELECT added_at, archived, rating FROM follows WHERE user_id=? AND show_id=?"),
+            "watches": rows("SELECT season, number, watched_at FROM watches WHERE user_id=? AND show_id=?"),
+            "milestones": rows("""SELECT kind, season, created_at, seen_at FROM milestones
+                WHERE user_id=? AND show_id=? AND kind IN ('season','show')""")}
+    if kept["follow"] or kept["watches"]:        # a second tap must not replace the copy with nothing
+        con.execute("INSERT INTO removed_shows(user_id,show_id,removed_at,watches,data) VALUES(?,?,?,?,?)",
+                    (uid, show_id, datetime.now().isoformat(), len(kept["watches"]), json.dumps(kept)))
+    con.execute("DELETE FROM follows WHERE user_id=? AND show_id=?", (uid, show_id))
+    con.execute("DELETE FROM watches WHERE user_id=? AND show_id=?", (uid, show_id))
+    clear_milestones(con, uid, show_id)
+    return len(kept["watches"])
+
+
+def restore_show(con, uid, show_id):
+    """Put the latest removal of a show back. Returns how many watches came with it, or None
+    when there's nothing to put back. Whatever was marked since stays as it is."""
+    r = con.execute("SELECT id, data FROM removed_shows WHERE user_id=? AND show_id=? ORDER BY id DESC LIMIT 1",
+                    (uid, show_id)).fetchone()
+    if not r:
+        return None
+    kept = json.loads(r["data"])
+    for f in kept["follow"]:
+        con.execute("""INSERT INTO follows(user_id,show_id,added_at,archived,rating) VALUES(?,?,?,?,?)
+            ON CONFLICT(user_id,show_id) DO UPDATE SET added_at=excluded.added_at,
+              rating=COALESCE(follows.rating, excluded.rating)""",
+            (uid, show_id, f["added_at"], f["archived"], f["rating"]))
+    n = con.executemany("INSERT OR IGNORE INTO watches(user_id,show_id,season,number,watched_at) VALUES(?,?,?,?,?)",
+                        [(uid, show_id, w["season"], w["number"], w["watched_at"]) for w in kept["watches"]]).rowcount
+    con.executemany("""INSERT OR IGNORE INTO milestones(user_id,kind,show_id,season,created_at,seen_at)
+        VALUES(?,?,?,?,?,?)""", [(uid, m["kind"], show_id, m["season"], m["created_at"], m["seen_at"])
+                                 for m in kept["milestones"]])
+    con.execute("DELETE FROM removed_shows WHERE id=?", (r["id"],))
+    return max(0, n)
+
+
+def purge_removed_shows():
+    with db() as con:
+        con.execute("DELETE FROM removed_shows WHERE removed_at<?",
+                    ((datetime.now() - timedelta(days=REMOVED_KEEP_DAYS)).isoformat(),))
+
+
 @app.post("/api/show/{show_id}/follow")
 def follow(show_id: int, user=Depends(current_user), body=Depends(json_body)):
-    with db() as con:
+    """Follow, stop, rate or remove a show. {"unfollow": true} deletes its watch history too;
+    add "if_unwatched": true to be refused (409) when there is some, for a button that
+    doesn't ask first."""
+    uid, out = user["id"], {"ok": True}
+    with db(write=True) as con:
         if body.get("unfollow"):
-            con.execute("DELETE FROM follows WHERE user_id=? AND show_id=?", (user["id"], show_id))
-            con.execute("DELETE FROM watches WHERE user_id=? AND show_id=?", (user["id"], show_id))
-            clear_milestones(con, user["id"], show_id)
+            if body.get("if_unwatched"):
+                n = con.execute("SELECT COUNT(*) FROM watches WHERE user_id=? AND show_id=?", (uid, show_id)).fetchone()[0]
+                if n:
+                    raise HTTPException(409, f"You've watched {n} episode{'s' if n != 1 else ''} of this. "
+                                             "Removing it would delete that history.")
+            out["removed_watches"] = remove_show(con, uid, show_id)
         elif "archived" in body:
             con.execute("UPDATE follows SET archived=? WHERE user_id=? AND show_id=?",
-                        (1 if body["archived"] else 0, user["id"], show_id))
+                        (1 if body["archived"] else 0, uid, show_id))
         elif "rating" in body:
             con.execute("UPDATE follows SET rating=? WHERE user_id=? AND show_id=?",
-                        (rating_or_none(body["rating"]), user["id"], show_id))
+                        (rating_or_none(body["rating"]), uid, show_id))
         else:
-            # added_at may be handed back by an undo, so the show keeps its place
+            added = date_or_none(body.get("added_at"), "added_at")
+            # every app hands added_at back only from Undo, which they only offer when they
+            # thought there was no history to lose. If there was, it comes back too.
+            if "added_at" in body:
+                out["restored_watches"] = restore_show(con, uid, show_id) or 0
             con.execute("INSERT OR IGNORE INTO follows(user_id,show_id,added_at) VALUES(?,?,?)",
-                        (user["id"], show_id,
-                         date_or_none(body.get("added_at"), "added_at") or datetime.now().isoformat()))
-    return {"ok": True}
+                        (uid, show_id, added or datetime.now().isoformat()))
+    return out
+
+
+@app.get("/api/shows/removed")
+def shows_removed(user=Depends(current_user)):
+    """What this member took off their shelves in the last REMOVED_KEEP_DAYS, newest first."""
+    with db() as con:
+        rows = con.execute("""SELECT r.show_id, s.title, s.poster, s.year, r.watches, r.removed_at
+            FROM removed_shows r JOIN shows s ON s.id=r.show_id
+            WHERE r.user_id=? AND r.id=(SELECT MAX(id) FROM removed_shows x
+                WHERE x.user_id=r.user_id AND x.show_id=r.show_id) ORDER BY r.id DESC""", (user["id"],)).fetchall()
+    return {"shows": [dict(r) for r in rows], "keep_days": REMOVED_KEEP_DAYS}
+
+
+@app.post("/api/show/{show_id}/restore")
+def show_restore(show_id: int, user=Depends(current_user)):
+    """Put a removed show back with its watch history."""
+    with db(write=True) as con:
+        n = restore_show(con, user["id"], show_id)
+        if n is None:
+            raise HTTPException(404, "There's nothing to put back for this show.")
+        return {"ok": True, "restored_watches": n, "show": show_summary(con, user["id"], show_id)}
 
 
 # ---------------------------------------------------------------- movies
@@ -7855,6 +7946,57 @@ IMPORT_STATUS = {}
 _import_lock = threading.Lock()
 
 
+IMPORT_PATIENCE = 600           # seconds an import waits for the catalogue to come back
+
+
+class ImportStopped(Exception):
+    """The import can't go on; the message is for the person who started it."""
+
+
+def _import_item(st, who, probe, work):
+    """Run one import item, waiting out an outage: "couldn't ask" must never be filed as "no
+    such title". `work` raises httpx.HTTPError when `who` didn't answer; `probe` says
+    whether it's answering now. An item that fails three times while everything else works
+    is that item's own problem, and is raised to be listed like any other miss."""
+    for attempt in range(3):
+        try:
+            return work()
+        except httpx.HTTPError as e:
+            if attempt == 2:
+                raise
+            log.warning("import: %s: %s", who, _err_text(e))
+        began = time.time()
+        st["waiting"] = True
+        while not probe():
+            if time.time() - began >= IMPORT_PATIENCE:
+                raise ImportStopped(f"{who} stopped answering, so the import couldn't finish. Import the same file "
+                                    "again later. What's already in won't be added twice.")
+            time.sleep(15)
+        st["waiting"] = False
+
+
+def _import_failed(st, e):
+    st["state"], st["waiting"] = "failed", False
+    if isinstance(e, ImportStopped):
+        st["error"] = str(e)
+    else:
+        log.error("import failed", exc_info=e)
+        st["error"] = "That file couldn't be read."
+        st["errors"].append(str(e))
+
+
+def _tmdb_answers():
+    try:
+        return tmdb("/configuration") is not None
+    except httpx.HTTPError:
+        return False
+
+
+def _hc_answers():
+    with hc_scope(fast=True):
+        return hardcover(HC_SEARCH, {"q": "dune", "n": 1}) is not None
+
+
 def _import_tvtime(uid, zbytes):
     st = IMPORT_STATUS[uid] = {"state": "running", "done": 0, "total": 0, "errors": []}
     try:
@@ -7868,6 +8010,10 @@ def _import_tvtime(uid, zbytes):
                 if r["type"] == "show" and r["tvdb_id"]:
                     acts[int(r["tvdb_id"])] = r
         st["total"] = len(movies_j) + len(shows_j)
+        with db() as con:
+            if not (setting(con, "tmdb_token") or os.environ.get("TMDB_TOKEN")):
+                raise ImportStopped("TMDB isn't set up, so nothing can be matched. An admin adds its token first.")
+
         def import_movie(con, m):
             found = None
             imdb = m["id"].get("imdb")
@@ -7883,7 +8029,9 @@ def _import_tvtime(uid, zbytes):
             if not found:
                 st["errors"].append(f"movie not matched: {m.get('title')}")
                 return
-            upsert_movie(con, found["id"])
+            if not upsert_movie(con, found["id"]):
+                st["errors"].append(f"movie not matched: {m.get('title')}")
+                return
             w = utc_to_local((m.get("watched_at") or "").rstrip("Z").split(".")[0] or None)
             con.execute("""INSERT INTO movie_states(user_id,movie_id,state,watched_at,rating)
                 VALUES(?,?,?,?,?) ON CONFLICT(user_id,movie_id) DO NOTHING""",
@@ -7906,8 +8054,9 @@ def _import_tvtime(uid, zbytes):
                 st["errors"].append(f"show not matched: {meta.get('title') or tvdb}")
                 return
             sid = found["id"]
-            if not con.execute("SELECT 1 FROM shows WHERE id=?", (sid,)).fetchone():
-                upsert_show(con, sid)
+            if not con.execute("SELECT 1 FROM shows WHERE id=?", (sid,)).fetchone() and not upsert_show(con, sid):
+                st["errors"].append(f"show not matched: {meta.get('title') or tvdb}")
+                return
             archived = 1 if meta.get("status") == "stopped" else 0
             con.execute("""INSERT OR IGNORE INTO follows(user_id,show_id,added_at,archived,rating)
                 VALUES(?,?,?,?,?)""", (uid, sid, datetime.now().isoformat(), archived,
@@ -7926,18 +8075,20 @@ def _import_tvtime(uid, zbytes):
         # back everything already imported
         for fn_, items in ((import_movie, movies_j), (import_show, shows_j)):
             for it in items:
-                st["done"] += 1
-                try:
+                def work():
                     with db() as con:
                         fn_(con, it)
+                try:
+                    _import_item(st, "TMDB", _tmdb_answers, work)
+                except ImportStopped:
+                    raise
                 except Exception as e:  # noqa: BLE001
                     log.warning("tvtime import item failed: %s", e)
                     st["errors"].append(f"skipped one item: {e}")
+                st["done"] += 1
         st["state"] = "done"
     except Exception as e:  # noqa: BLE001
-        log.exception("tvtime import failed")
-        st["state"] = "failed"
-        st["errors"].append(str(e))
+        _import_failed(st, e)
 
 
 def _start_import(worker, file, user):
@@ -7995,8 +8146,19 @@ def _import_goodreads(uid, raw):
         st["total"] = len(rows)
         shelf_map = {"read": "finished", "currently-reading": "reading", "to-read": "want"}
         now = datetime.now().isoformat()
-        for r in rows:
-            st["done"] += 1
+
+        def match(title, author):
+            with hc_scope() as hc:
+                doc = hc_best(_clean_title(title), author)
+            # even with a hit: with only some of the searches answered it may be the wrong book
+            if hc["failed"]:
+                if not _hc_token():
+                    raise ImportStopped("Hardcover isn't set up, so nothing can be matched. An admin adds its token first.")
+                raise httpx.ConnectError("no answer")
+            return doc
+
+        for n, r in enumerate(rows):
+            st["done"] = n
             title = (r.get("Title") or "").strip()
             author = (r.get("Author") or "").strip()
             state = shelf_map.get((r.get("Exclusive Shelf") or "").strip())
@@ -8004,7 +8166,7 @@ def _import_goodreads(uid, raw):
                 continue
             # as in _import_tvtime: one bad row mustn't end the import
             try:
-                doc = hc_best(_clean_title(title), author)   # Hardcover match
+                doc = _import_item(st, "Hardcover", _hc_answers, lambda: match(title, author))
                 item = _hc_row(doc) if doc else None
                 if not item:
                     st["errors"].append(title)
@@ -8021,23 +8183,25 @@ def _import_goodreads(uid, raw):
                     bid = upsert_book(con, item)
                     con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,rating,
                         started_at,finished_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
-                        ON CONFLICT(user_id,book_id) DO UPDATE SET state=excluded.state,
+                        ON CONFLICT(user_id,book_id) DO UPDATE SET
+                          -- importing again mustn't send a book started since back to the want shelf
+                          state=CASE WHEN excluded.state='want' THEN book_states.state ELSE excluded.state END,
                           progress=MAX(COALESCE(book_states.progress,0), COALESCE(excluded.progress,0)),
                           rating=COALESCE(excluded.rating, book_states.rating),
                           finished_at=COALESCE(excluded.finished_at, book_states.finished_at),
                           updated_at=excluded.updated_at""",
                         (uid, bid, state, item.get("pages") if state == "finished" else 0,
                          gr_rating, None, date_read if state == "finished" else None, now))
+            except ImportStopped:
+                raise
             except Exception as e:  # noqa: BLE001
                 log.warning("goodreads import: %r failed: %s", title, e)
                 st["errors"].append(title)
-        with db() as con:     # an import that crosses the goal marks it met, quietly
-            record_goal_milestone(con, uid, seen=True)
-        st["state"] = "done"
+        st["done"], st["state"] = len(rows), "done"
     except Exception as e:  # noqa: BLE001
-        log.exception("goodreads import failed")
-        st["state"] = "failed"
-        st["errors"].append(str(e))
+        _import_failed(st, e)
+    with db() as con:     # an import that crosses the goal, finished or not, marks it met quietly
+        record_goal_milestone(con, uid, seen=True)
 
 
 @app.post("/api/import/goodreads")
@@ -11778,7 +11942,7 @@ def startup():
     os.makedirs(os.path.join(DATA, "avatars"), exist_ok=True)
     os.makedirs(os.path.join(DATA, "banners"), exist_ok=True)
     ensure_vapid()
-    run_every(12 * 3600, 120, refresh_catalog, refresh_upcoming_movies)
+    run_every(12 * 3600, 120, purge_removed_shows, refresh_catalog, refresh_upcoming_movies)
     run_every(75, 90, plex_poll_tick)
     run_every(1800, 150, notif_scan)
     run_every(6 * 3600, 25, imdb_tick)
