@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261225a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261225b";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -6740,6 +6740,7 @@ routes.recap = async (username, year) => {
 const RY_FIRST = (me, username) => me ? "Your" : esc((username || "").split(" ")[0] || "Their") + "’s";
 const ryPlural = (n, one, many) => `${(n || 0).toLocaleString()} ${n === 1 ? one : (many || one + "s")}`;
 const ryHourLabel = h => h == null ? "" : h === 0 ? "midnight" : h === 12 ? "noon" : `${h % 12} ${h < 12 ? "am" : "pm"}`;
+const ryLen = s => Math.max(...String(s).split(/\s+/).map(w => w.length));
 const ryHours = m => Math.round((m || 0) / 60);
 const RY_GLYPH = { owl: "🦉", lark: "🌅", weekender: "🛋️", cinephile: "🎬", bookworm: "📚", binger: "🍿",
   devotee: "📺", explorer: "🧭", regular: "☕" };
@@ -6783,12 +6784,16 @@ function ryTicket(d, me, username, { stub = true } = {}) {
   const R = d.reading, watched = (d.episodes || 0) + (d.movies || 0) > 0;
   const shows = (d.top_shows || []).slice(0, 5);
   const nums = [];
-  if (watched) nums.push([ryHours(d.minutes).toLocaleString(), "hours watched"],
-    [(d.episodes || 0).toLocaleString(), d.episodes === 1 ? "episode" : "episodes"],
-    [(d.movies || 0).toLocaleString(), d.movies === 1 ? "film" : "films"]);
-  if (R && R.books) nums.push([R.books, R.books === 1 ? "book" : "books"]);
-  else if (R && R.manga) nums.push([R.manga, "manga"]);
-  else if (watched) nums.push([d.days_watched || 0, "days with a show"]);
+  const add = (n, one, many = one + "s") => { if (n) nums.push([n.toLocaleString(), n === 1 ? one : many]); };   // a zero isn't news
+  if (watched) {
+    if (d.minutes >= 60) add(ryHours(d.minutes), "hour watched", "hours watched");
+    else add(Math.round(d.minutes || 0), "minute watched", "minutes watched");
+    add(d.episodes, "episode"); add(d.movies, "film");
+  }
+  if (R && R.books) add(R.books, "book");
+  else if (R && R.manga) add(R.manga, "manga", "manga");
+  else if (watched) add(d.days_watched, "day with a show", "days with a show");
+  else if (R) { add(R.pages, "page"); add(R.chapters, "chapter"); }
   const name = me ? (ME.display_name || ME.username) : username;
   return `<div class="ry-ticket">
     <div class="ryt-head"><span class="ryt-brand">Marquee</span><span class="ryt-year">${d.year}</span></div>
@@ -6796,7 +6801,7 @@ function ryTicket(d, me, username, { stub = true } = {}) {
     ${shows.length ? `<ol class="ryt-shows">${shows.map(s => `<li><span>${esc(s.title)}</span><i>${fmtHours(s.mins)}</i></li>`).join("")}</ol>` : ""}
     ${R && !shows.length && (R.covers || []).length ? `<div class="ryt-covers">${R.covers.slice(0, 5).map(c =>
       `<img src="${POSTER(c.cover)}" alt="">`).join("")}</div>` : ""}
-    <div class="ryt-nums">${nums.slice(0, 4).map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>
+    ${nums.length ? `<div class="ryt-nums">${nums.slice(0, 4).map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>` : ""}
     ${stub ? `<div class="ryt-stub"><span>Admit one</span><b>${esc(name || "")}</b></div>` : ""}
   </div>`;
 }
@@ -6873,7 +6878,7 @@ function recapSlides(d, me, username) {
     <ul class="ry-facts">
       ${d.movies ? `<li><b>${d.movies}</b> ${d.movies === 1 ? "film" : "films"}</li>` : ""}
       ${d.new_shows ? `<li><b>${d.new_shows}</b> new ${d.new_shows === 1 ? "show" : "shows"}</li>` : ""}
-      ${d.days_watched ? `<li><b>${d.days_watched}</b> days with something on</li>` : ""}
+      ${d.days_watched ? `<li><b>${d.days_watched}</b> ${d.days_watched === 1 ? "day" : "days"} with something on</li>` : ""}
     </ul></div>`]);
 
   // 4 · show of the year
@@ -6884,8 +6889,8 @@ function recapSlides(d, me, username) {
     S.push(["teal", `<div class="ry-showtop">
       <p class="ry-say">Show of the year</p>
       <div class="ry-spot"><img class="ry-poster" src="${POSTER(top.poster)}" alt=""></div>
-      <h3 class="ry-title">${esc(top.title)}</h3>
-      <p class="ry-meta">${ryPlural(top.eps, "episode")}, ${fmtHours(top.mins)}${share >= 10 ? `, ${share}% of ${me ? "your" : "their"} TV time` : ""}</p>
+      <h3 class="ry-title${top.title.length > 24 ? " long" : ""}">${esc(top.title)}</h3>
+      <p class="ry-meta">${ryPlural(top.eps, "episode")}, ${fmtHours(top.mins)}${share >= 10 && share < 100 ? `, ${share}% of ${me ? "your" : "their"} TV time` : ""}</p>
       ${rest.length ? `<ol class="ry-runners" start="2">${rest.map(s =>
         `<li><img src="${POSTER(s.poster)}" alt=""><span>${esc(s.title)}</span></li>`).join("")}</ol>` : ""}
     </div>`]);
@@ -6907,7 +6912,7 @@ function recapSlides(d, me, username) {
     const wk = d.weekdays || [];
     S.push(["blue", `<div class="ry-clock">
       <p class="ry-say">${first} prime time</p>
-      <p class="ry-num ry-num-word">${ryHourLabel(d.peak_hour)}</p>
+      <p class="ry-num ry-num-word" style="--len:${ryLen(ryHourLabel(d.peak_hour))}">${ryHourLabel(d.peak_hour)}</p>
       <div class="ry-hours" aria-hidden="true">${hrs.map((v, h) =>
         `<i class="${h === d.peak_hour ? "hi" : ""}" style="--h:${Math.max(4, Math.round(100 * v / mx))}%"></i>`).join("")}</div>
       <div class="ry-hlabels" aria-hidden="true"><span>midnight</span><span>6am</span><span>noon</span><span>6pm</span></div>
@@ -6934,7 +6939,7 @@ function recapSlides(d, me, username) {
     const mx = Math.max(...d.genres.map(g => g.count), 1);
     S.push(["teal", `<div class="ry-genres">
       <p class="ry-say">${me ? "You kept coming back to" : "They kept coming back to"}</p>
-      <p class="ry-num ry-num-word">${esc(d.genres[0].name)}</p>
+      <p class="ry-num ry-num-word" style="--len:${ryLen(d.genres[0].name)}">${esc(d.genres[0].name)}</p>
       <ol class="ry-bars">${d.genres.map(g => `<li><span>${esc(g.name)}</span><i style="--w:${Math.max(4, Math.round(100 * g.count / mx))}%"></i></li>`).join("")}</ol>
     </div>`]);
   }
@@ -6998,7 +7003,7 @@ function recapReadingSlides(R, me) {
   if (R.busiest_month && R.busiest_month_units) facts.push(`<li>most in <b>${esc(R.busiest_month)}</b></li>`);
   S.push(["teal", `<div class="ry-read">
     <p class="ry-say">Between the covers</p>
-    ${covers.length ? `<div class="ry-fan" aria-hidden="true">${covers.map((c, i) => {
+    ${covers.length ? `<div class="ry-fan" aria-hidden="true" style="--step:${covers.length > 5 ? 7.4 : 9.5}">${covers.map((c, i) => {
       const o = i - mid;
       return `<img src="${POSTER(c.cover)}" alt="" style="--o:${o};--a:${Math.abs(o)};z-index:${20 - Math.round(Math.abs(o) * 2)}">`;
     }).join("")}</div>` : ""}
@@ -7023,9 +7028,11 @@ function recapReadingSlides(R, me) {
 
 async function shareRecap(d, me, username) {
   const R = d.reading, bits = [];
-  if ((d.episodes || 0) + (d.movies || 0)) bits.push(`${ryHours(d.minutes)} hours watched, ${ryPlural(d.episodes, "episode")}, ${ryPlural(d.movies, "film")}`);
+  if ((d.episodes || 0) + (d.movies || 0)) bits.push(...[d.minutes >= 60 && `${ryPlural(ryHours(d.minutes), "hour")} watched`,
+    d.episodes && ryPlural(d.episodes, "episode"), d.movies && ryPlural(d.movies, "film")].filter(Boolean));
   if (R && R.books) bits.push(`${ryPlural(R.books, "book")} read`);
   if (R && R.manga) bits.push(`${R.manga} manga finished`);
+  if (R && !R.books && !R.manga && R.pages) bits.push(`${ryPlural(R.pages, "page")} read`);
   const top = (d.top_shows || [])[0];
   const text = `${me ? "My" : (username || "").split(" ")[0] + "’s"} ${d.year} on Marquee${d.persona ? ` (${d.persona.title})` : ""}: ${bits.join(", ")}.${top ? ` Show of the year: ${top.title}.` : ""}`;
   try {
