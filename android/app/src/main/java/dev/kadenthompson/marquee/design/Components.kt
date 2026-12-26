@@ -38,6 +38,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
@@ -87,6 +89,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.kadenthompson.marquee.model.CastMember
 import dev.kadenthompson.marquee.model.IMDbRating
@@ -472,7 +475,10 @@ fun ScreenScaffold(
             TopAppBar(
                 title = {
                     AnimatedVisibility(titleShown(), enter = fadeIn(), exit = fadeOut()) {
-                        Text(title, style = T.headline, color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Large text gives a title some of its size back before it's cut short.
+                        val size = T.headline.fontSize
+                        val fit = if (LocalDensity.current.fontScale > 1.15f) TextAutoSize.StepBased(size * 0.7f, size, 0.5.sp) else null
+                        BasicText(title, style = T.headline.copy(color = C.ink), maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = fit)
                     }
                 },
                 navigationIcon = {

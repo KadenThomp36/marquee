@@ -8,7 +8,7 @@ from Material 3 components dressed in Marquee's own palette and type.
 It's a **companion to your own server**. There's no Marquee service, no account to sign
 up for, and no server address anywhere in this repository. On first launch the app asks
 where your Marquee lives. You type the address, then claim a pairing code from the web
-app's Settings › Devices or sign in with your password.
+app's Settings › Account and devices or sign in with your password.
 
 ## Requirements
 
@@ -55,7 +55,7 @@ marquee.key.password=…
 
 ### Publishing a release (download + self-update)
 
-Phones get the app from the web app's Settings › **Download the Android app** and then
+Phones get the app from the web app's Settings › App › **Download the Android app** and then
 update themselves from the server they're paired with. To ship a new build, bump
 `versionCode` and `versionName` in `app/build.gradle.kts`, then on the Proxmox host run:
 
@@ -82,7 +82,7 @@ published install, and the other way round.
 1. Type the server address. A bare host is tried over `https://` first, then `http://`.
    Only an address that answers `/api/build` like Marquee does is accepted.
 2. Choose **Use a pairing code** and type the six digits from the web app's
-   Settings › Devices › Pair a new device (it pairs as soon as the sixth digit lands), or
+   Settings › Account and devices › Pair a new device (it pairs as soon as the sixth digit lands), or
    choose **Sign in with your password**.
 3. Name the device, so you know which one to unpair later.
 
@@ -99,8 +99,8 @@ forgets everything locally, cached screens included.
   work without opening the app. Widgets redraw when Home loads, after a widget or
   shortcut action, after a push, and every half hour. Poster art is downscaled to files
   in app storage and deleted on unpair. Add one from the launcher, or from
-  Settings › Home screen.
-- **Notifications**: Settings › Notifications on this device.
+  Settings › App.
+- **Notifications**: Settings › Notifications.
   - **Push** through [UnifiedPush](https://unifiedpush.org) when a distributor is
     installed (ntfy, NextPush, Sunup…). The server already sends standard Web Push
     (VAPID, aes128gcm) to every subscription in `push_subscriptions`. The app registers
@@ -164,7 +164,8 @@ Year in Review shows two slides a spread. This was checked on a Pixel 9 Pro Fold
 `marquee://book/12`, `marquee://book/12/stats`, `marquee://manga/7`,
 `marquee://books/series/<name>`, `marquee://books/author/<name>`, `marquee://u/<user>`,
 `marquee://list/3`, `marquee://lists`, `marquee://recap/2025`, `marquee://history`,
-`marquee://inbox`, `marquee://settings`, `marquee://book-requests`,
+`marquee://inbox`, `marquee://settings`, `marquee://settings/<section>` (`account`, `preferences`,
+`notifications`, `connections`, `requests`, `app`, `admin`), `marquee://book-requests`,
 `marquee://search/<query>`. These mirror the web client's hash routes and
 `Navigator.route(fromLink:)`; notification links use the same parser. Debug builds also
 have `marquee://debug/requests`, a gallery of every request state built from sample data.

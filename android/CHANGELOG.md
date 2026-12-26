@@ -1,5 +1,22 @@
 # Android changelog
 
+## 0.6.0 — Settings in sections (2026-12-26)
+
+Works with any server the last release did. Asking for Plex before a request needs a server
+that says why it would refuse (any build from 2026-12-26 on).
+
+- **Settings is a short list** that opens a screen for each part: account and devices,
+  appearance, notifications, connections, requests, the app, and admin. A line under one means
+  something in it needs you, like an update or a reader that signed out. Opened out, a foldable
+  keeps the list beside the section.
+- **Requests ask for Plex first.** They're sent from your own Plex account, so the request
+  sheet links it there and then, before you pick anything. If the server refuses for another
+  reason, you see what it said.
+- Tonight's feature, Fresh reviews, The watch clock, Deeper cuts and Take a bow are back, and
+  it's movies and favorites everywhere, as on the web.
+- A book more than a year away at your pace says so, where it used to promise a forecast.
+- Long page titles shrink a little at large text sizes before they're cut off.
+
 ## 0.5.1 — screen readers, and Folio (2026-12-25)
 
 Works with any server the last release did.
