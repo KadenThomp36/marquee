@@ -1,5 +1,59 @@
 # iOS changelog
 
+## 1.0 (6) — two crashes fixed, and a full tidy-up (2026-12-25)
+
+Works with any server on web build `20261011a` or newer. On `20261225c` or newer, Hardcover
+being down is reported as that rather than as no results.
+
+**Crashes**
+
+- Opening a notification with the app closed no longer crashes it.
+- Opening another page after a manga's no longer crashes. The chapter list is now part of
+  the page: the chapters around where you are, with "Show all" for the rest.
+
+**Your history is safer**
+
+- A show you've only watched specials of is no longer treated as unstarted, which let one tap
+  delete it and its history. The Library checks with the server before removing a show, too.
+- Taking a watched film off your shelf, unmarking a whole season, deleting a reading log entry
+  and unlinking Plex all ask first.
+- Episodes marked offline keep the day you watched them, not the day they synced.
+- Marks and edits are no longer undone by a page that was still loading, or by an older
+  offline change replaying later.
+- Typing a page number replaces the old one instead of adding digits to it.
+- Tapping + or − quickly on a book or series counts every tap.
+
+**Fresher, and better offline**
+
+- Up Next stays on what's next when you come back to the app or fold the phone.
+- Going back to a screen shows changes made since: a film marked watched on its page has left
+  the watchlist behind it. Screens also refresh after time in the background.
+- Offline, the Library keeps Reading and Games, and your profile, films and episodes open.
+- Lists, Reading, Upcoming and Profile say when they couldn't load, with a way to retry.
+- Changes the server refuses are put back, and the message is readable over artwork.
+- Waiting changes are sent as soon as the network returns.
+
+**Notifications and the Lock Screen**
+
+- An episode airing soon is announced once, and without having to open Upcoming first.
+- A download that fails or is still importing no longer says it's ready to watch, and
+  activities carry on after the app restarts.
+- In the large Up Next widget, each row opens its own show.
+
+**Calmer screens**
+
+- Sentence-case headings, no labels in capitals, no glowing or pulsing dots, plain number
+  tiles, and shorter explanations throughout, most of all in Settings.
+- Spoilers sit behind one line and one button. Ratings show half stars. Charts draw straight
+  lines between real points.
+- Settings can sign out every other device.
+- Home cards, buttons and Library rows keep their words at the largest text sizes.
+
+**Lighter**
+
+- Launch makes 8 requests instead of 13, returning to You makes none instead of 7, and the
+  app uses about a third less memory in the same tour.
+
 ## 1.0 (5) — fixes and a tidy-up (2026-12-24)
 
 Needs a server on web build `20261011a` or newer. The Shows grid kept for older servers
