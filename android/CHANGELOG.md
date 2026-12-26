@@ -1,5 +1,12 @@
 # Android changelog
 
+## 0.6.2 — The same words as iPhone (2026-12-26)
+
+Works with any server the last release did.
+
+- When Hardcover or Overseerr doesn't answer, the message says when to try again in the same
+  words as the iPhone app.
+
 ## 0.6.1 — Request fits, and the watch clock works (2026-12-26)
 
 Works with any server the last release did.
