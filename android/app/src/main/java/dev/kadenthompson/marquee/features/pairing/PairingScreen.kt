@@ -1,5 +1,6 @@
 package dev.kadenthompson.marquee.features.pairing
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -56,7 +58,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,7 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.BulbRow
 import dev.kadenthompson.marquee.design.C
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.PrimaryButton
 import dev.kadenthompson.marquee.design.QuietButton
@@ -107,6 +111,8 @@ fun PairingScreen() {
     val trimmedName = deviceName.trim().ifEmpty { session.suggestedDeviceName }
 
     fun back() { error = null; code = ""; step = Step.ADDRESS }
+
+    BackHandler(step != Step.ADDRESS) { if (step == Step.METHOD) back() else { error = null; code = ""; step = Step.METHOD } }
 
     fun connect() = scope.launch {
         error = null; busy = true
@@ -171,10 +177,10 @@ fun PairingScreen() {
             Spacer(Modifier.height(10.dp))
             Text(
                 when (step) {
-                    Step.ADDRESS -> "Connect to your own Marquee server."
-                    Step.METHOD -> "How would you like to sign in?"
-                    Step.SIGN_IN -> "Sign in to $host."
-                    Step.CODE -> "Enter the code from your Marquee web app."
+                    Step.ADDRESS -> "Connect to your Marquee server"
+                    Step.METHOD -> "Sign in"
+                    Step.SIGN_IN -> "Sign in with your password"
+                    Step.CODE -> "Enter a pairing code"
                 },
                 style = T.sub, color = C.inkSoft, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp),
             )
@@ -185,36 +191,36 @@ fun PairingScreen() {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         when (s) {
                             Step.ADDRESS -> {
-                                Eyebrow("Server address")
+                                Label("Server address")
                                 val fr = remember { FocusRequester() }
-                                MqField(address, { address = it }, "marquee.example.com", Modifier.focusRequester(fr).testTag("pairing.address"),
+                                MqField(address, { address = it }, "marquee.example.com", Modifier.focusRequester(fr).testTag("pairing.address").semantics { contentDescription = "Server address" },
                                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
                                     onGo = { if (address.isNotBlank()) connect() })
                                 LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
-                                Text("Wherever you open Marquee in a browser. A hostname or an address on your home network both work — if you leave off http:// or https://, Marquee tries both.", style = T.caption, color = C.inkMuted)
-                                PrimaryButton(if (busy) "Connecting…" else "Connect", { connect() }, Modifier.padding(top = 4.dp).testTag("pairing.connect"), enabled = address.isNotBlank(), busy = busy)
+                                Text("The address you open Marquee at in a browser.", style = T.caption, color = C.inkMuted)
+                                PrimaryButton("Connect", { connect() }, Modifier.padding(top = 4.dp).testTag("pairing.connect"), enabled = address.isNotBlank(), busy = busy)
                             }
                             Step.METHOD -> {
                                 ConnectedChip(host) { back() }
-                                MethodCard("Use a pairing code", "Open Marquee where you're already signed in, go to Settings › Devices, and generate a code. Your password never leaves that browser.", Icons.Filled.Pin, true) { error = null; step = Step.CODE }
-                                MethodCard("Sign in with your password", "Your Marquee username and password, the same as the web app.", Icons.Filled.AccountCircle, false) { error = null; step = Step.SIGN_IN }
-                                if (signUpsOpen) Text("This server is accepting new sign-ups, so you can also create an account from the web app.", style = T.caption, color = C.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                MethodCard("Use a pairing code", "From Settings › Devices, where you're already signed in.", Icons.Filled.Pin, true) { error = null; step = Step.CODE }
+                                MethodCard("Sign in with your password", "The same as on the web.", Icons.Filled.AccountCircle, false) { error = null; step = Step.SIGN_IN }
+                                if (signUpsOpen) Text("New here? Create an account on the web first.", style = T.caption, color = C.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                             }
                             Step.SIGN_IN -> {
                                 ConnectedChip(host) { back() }
-                                Eyebrow("Username")
-                                MqField(username, { username = it }, "username", keyboard = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
-                                Eyebrow("Password")
-                                MqField(password, { password = it }, "password", secret = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onGo = { signIn() })
+                                Label("Username")
+                                MqField(username, { username = it }, "", Modifier.semantics { contentType = ContentType.Username; contentDescription = "Username" }, keyboard = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
+                                Label("Password")
+                                MqField(password, { password = it }, "", Modifier.semantics { contentType = ContentType.Password; contentDescription = "Password" }, secret = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onGo = { signIn() })
                                 DeviceNameField(deviceName) { deviceName = it }
-                                PrimaryButton("Take your seat", { signIn() }, Modifier.padding(top = 4.dp), enabled = username.isNotEmpty() && password.isNotEmpty(), busy = busy)
+                                PrimaryButton("Sign in", { signIn() }, Modifier.padding(top = 4.dp), enabled = username.isNotEmpty() && password.isNotEmpty(), busy = busy)
                                 QuietButton("Use a pairing code instead", { error = null; step = Step.CODE }, Modifier.align(Alignment.CenterHorizontally))
                             }
                             Step.CODE -> {
                                 ConnectedChip(host) { back() }
-                                Eyebrow("Pairing code")
+                                Label("Pairing code")
                                 CodeField(code) { new -> code = new; if (new.length == 6) claim() }
-                                Text("In Marquee on your computer or phone browser: Settings › Devices › Pair a new device. Codes last five minutes and work once.", style = T.caption, color = C.inkMuted)
+                                Text("On the web, open Settings › Devices and choose Pair a new device.", style = T.caption, color = C.inkMuted)
                                 DeviceNameField(deviceName) { deviceName = it }
                                 PrimaryButton("Pair this device", { claim() }, Modifier.padding(top = 4.dp).testTag("pairing.claim"), enabled = code.length == 6, busy = busy)
                                 QuietButton("Sign in with a password instead", { error = null; step = Step.SIGN_IN }, Modifier.align(Alignment.CenterHorizontally))
@@ -235,7 +241,7 @@ fun PairingScreen() {
             }
             Spacer(Modifier.weight(1f).heightIn(min = 40.dp))
             Text(
-                "Marquee only ever talks to the server you pair it with. No analytics, no crash reporting, nothing sent anywhere else.",
+                "Marquee only talks to your server. No analytics or crash reporting.",
                 style = T.caption, color = C.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 400.dp).padding(vertical = 30.dp),
             )
         }
@@ -263,9 +269,8 @@ private fun MqField(
 @Composable
 private fun DeviceNameField(value: String, onChange: (String) -> Unit) {
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Eyebrow("Name this device")
-        MqField(value, onChange, "Android", keyboard = KeyboardOptions(imeAction = ImeAction.Done))
-        Text("Shown in your server's device list, so you know which one to unpair later.", style = T.caption, color = C.inkMuted)
+        Label("Device name")
+        MqField(value, onChange, "", Modifier.semantics { contentDescription = "Name this device" }, keyboard = KeyboardOptions(imeAction = ImeAction.Done))
     }
 }
 
@@ -278,7 +283,7 @@ private fun ConnectedChip(host: String, change: () -> Unit) {
     ) {
         Icon(Icons.Filled.Verified, null, tint = C.brass, modifier = Modifier.size(18.dp))
         Text(host, style = T.sub, color = C.ink, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
-        Text("Change", style = T.caption, color = C.brass, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = change).padding(4.dp))
+        Text("Change", style = T.caption, color = C.brass, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = change).padding(4.dp))
     }
 }
 
@@ -287,7 +292,7 @@ private fun MethodCard(title: String, detail: String, icon: androidx.compose.ui.
     val shape = RoundedCornerShape(16.dp)
     Row(
         Modifier.fillMaxWidth().clip(shape).background(C.panel).border(1.dp, if (emphasised) C.brassDim else C.hairline, shape)
-            .clickable(onClick = onClick).padding(15.dp),
+            .clickable(role = Role.Button, onClick = onClick).padding(15.dp),
         horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
         Icon(icon, null, tint = if (emphasised) C.brass else C.inkSoft, modifier = Modifier.size(28.dp))
@@ -307,7 +312,7 @@ private fun CodeField(code: String, onChange: (String) -> Unit) {
     BasicTextField(
         value = code,
         onValueChange = { onChange(it.filter(Char::isDigit).take(6)) },
-        modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("pairing.code"),
+        modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("pairing.code").semantics { contentDescription = "Pairing code, six digits" },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
         singleLine = true,
         decorationBox = { _ ->

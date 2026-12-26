@@ -1,7 +1,6 @@
 package dev.kadenthompson.marquee.features.recap
 
 import android.content.Intent
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,18 +31,33 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LocalCafe
+import androidx.compose.material.icons.filled.LocalMovies
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,28 +69,36 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.kadenthompson.marquee.design.Avatar
-import dev.kadenthompson.marquee.design.C
+import dev.kadenthompson.marquee.design.ChipButton
+import dev.kadenthompson.marquee.design.FoldGutter
 import dev.kadenthompson.marquee.design.Poster
+import dev.kadenthompson.marquee.design.SplitBox
 import dev.kadenthompson.marquee.design.T
-import dev.kadenthompson.marquee.design.TwoPane
 import dev.kadenthompson.marquee.design.grouped
 import dev.kadenthompson.marquee.features.reading.BarChart
+import dev.kadenthompson.marquee.features.reading.hourTicks
 import dev.kadenthompson.marquee.model.Recap
 import dev.kadenthompson.marquee.nav.LocalNav
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 private object Gel {
     val amber = Color(0xFFF0B544); val velvet = Color(0xFFC2414F); val teal = Color(0xFF17A377); val violet = Color(0xFF8F7FE8)
@@ -129,7 +150,10 @@ private data class Quiz(val truth: Int, val options: List<Int>, val isHours: Boo
     }
 }
 
-private val glyphs = mapOf("owl" to "🦉", "lark" to "🌅", "weekender" to "🛋️", "cinephile" to "🎬", "bookworm" to "📚", "binger" to "🍿", "devotee" to "📺", "explorer" to "🧭", "regular" to "☕")
+private val glyphs = mapOf(
+    "owl" to Icons.Filled.Bedtime, "lark" to Icons.Filled.WbTwilight, "weekender" to Icons.Filled.Weekend, "cinephile" to Icons.Filled.Movie, "bookworm" to Icons.AutoMirrored.Filled.MenuBook,
+    "binger" to Icons.Filled.LocalMovies, "devotee" to Icons.Filled.Tv, "explorer" to Icons.Filled.Explore, "regular" to Icons.Filled.LocalCafe,
+)
 private fun hoursLabel(m: Int?): String { val t = m ?: 0; if (t < 60) return "$t min"; val h = t / 60.0; return if (h < 10) "%.1f hrs".format(h) else "${h.roundToInt()} hrs" }
 private fun hourWord(h: Int?) = when (h) { null -> ""; 0 -> "midnight"; 12 -> "noon"; else -> "${if (h % 12 == 0) 12 else h % 12} ${if (h < 12) "am" else "pm"}" }
 private fun compare(m: Int?): String {
@@ -138,7 +162,7 @@ private fun compare(m: Int?): String {
     if (h < 8) { val f = maxOf(1, (h / 2).roundToInt()); return "About $f feature film${if (f == 1) "" else "s"}' worth." }
     if (h < 24) return "That's a whole waking day, start to finish."
     val d = h / 24; val fl = (h / 22).roundToInt()
-    return "That's ${if (d < 10) "%.1f".format(d) else "${d.roundToInt()}"} days back to back" + if (fl >= 2) " — or $fl flights from London to Sydney." else "."
+    return "That's ${if (d < 10) "%.1f".format(d) else "${d.roundToInt()}"} days back to back" + if (fl >= 2) ", or $fl flights from London to Sydney." else "."
 }
 private val months = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 
@@ -151,19 +175,23 @@ fun RecapScreen(year: Int, username: String?) {
     val isMe = username == null || username.equals(session.me?.username, true)
     var recap by remember { mutableStateOf<Recap?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(year, username) {
+    var retryable by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(year, username, attempt) {
         val c = session.client ?: return@LaunchedEffect
+        failure = null; retryable = false
         runCatching { c.get<Recap>(if (isMe) "recap/$year" else "profile/$username/recap/$year") }.onSuccess { r ->
             if (r.locked == true) failure = "$year's Year in Review premieres ${r.release?.let { "on ${dev.kadenthompson.marquee.design.MQTime.medium(it)}" } ?: "at the end of the year"}."
             else if (!r.hasData) failure = "There's nothing to look back on for $year yet."
             else { recap = r; if (isMe) runCatching { c.send("recap/$year/seen") } }
-        }.onFailure { failure = it.friendly }
+        }.onFailure { currentCoroutineContext().ensureActive(); session.handle(it); failure = it.friendly; retryable = true }
     }
     Box(Modifier.fillMaxSize().background(Gel.ground)) {
         val r = recap
         if (r == null) Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("$year", style = T.wordmark(54f), color = Gel.amber)
-            Text(failure ?: "Rolling the film…", style = T.sub, color = Gel.inkSoft, textAlign = TextAlign.Center)
+            Text(failure ?: "Loading…", style = T.sub, color = Gel.inkSoft, textAlign = TextAlign.Center)
+            if (retryable) ChipButton("Try again") { attempt++ }
         } else {
             val slides = remember(r) { Slide.build(r) }
             val share = {
@@ -171,37 +199,47 @@ fun RecapScreen(year: Int, username: String?) {
                 val text = "${if (isMe) "My" else "Their"} ${r.year} on Marquee${r.persona?.let { " (${it.title})" } ?: ""}: ${bits.joinToString(", ")}.${r.topShows?.firstOrNull()?.let { " Show of the year: ${it.title}." } ?: ""}"
                 ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, null))
             }
-            // On a foldable opened out it reads like a programme: two slides a spread.
-            TwoPane(
-                leading = { Story(r, slides, isMe, step = 2, offset = 0, onShare = share) },
-                trailing = { Story(r, slides, isMe, step = 2, offset = 1, onShare = share) },
-                single = { Story(r, slides, isMe, step = 1, offset = 0, onShare = share) },
-            )
+            Story(r, slides, isMe, share)
         }
         IconButton({ nav.popBackStack() }, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(6.dp)) { Icon(Icons.Filled.Close, "Close", tint = Gel.ink) }
     }
 }
 
 @Composable
-private fun Story(r: Recap, slides: List<Slide>, isMe: Boolean, step: Int, offset: Int, onShare: () -> Unit) {
-    val mine = slides.filterIndexed { i, _ -> i % step == offset }
-    if (mine.isEmpty()) return
-    val pager = rememberPagerState { mine.size }
+private fun Story(r: Recap, slides: List<Slide>, isMe: Boolean, onShare: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    var quizAnswer by remember { mutableStateOf<Int?>(null) }
-    Box(Modifier.fillMaxSize()) {
-        HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
-            val s = mine[i]
-            Box(Modifier.fillMaxSize().pointerInput(i) {
-                detectTapGestures { pos -> scope.launch { if (pos.x < size.width * 0.28f) pager.animateScrollToPage(maxOf(0, i - 1)) else if (i < mine.lastIndex) pager.animateScrollToPage(i + 1) } }
-            }) {
-                Stage(s.gel)
-                Canvas360 { SlideContent(s, r, isMe, pager.currentPage == i, quizAnswer, { quizAnswer = it; haptic.performHapticFeedback(HapticFeedbackType.Confirm) }, onShare) }
+    var quizAnswer by rememberSaveable { mutableStateOf<Int?>(null) }
+    // On a foldable opened out it reads like a programme: two slides a spread, turned together.
+    SplitBox(Modifier, ratio = 0.5f) { split ->
+        val step = if (split == null) 1 else 2
+        val spreads = remember(slides, step) { slides.chunked(step) }
+        // Saved as a slide, not a page, so folding the phone keeps your place.
+        var at by rememberSaveable { mutableIntStateOf(0) }
+        key(step) {
+            val pager = rememberPagerState(initialPage = (at / step).coerceIn(0, spreads.lastIndex)) { spreads.size }
+            LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { at = it * step } }
+            fun turn(by: Int) = scope.launch { pager.animateScrollToPage((pager.currentPage + by).coerceIn(0, spreads.lastIndex)) }
+            Box(Modifier.fillMaxSize()) {
+                HorizontalPager(pager, Modifier.fillMaxSize().semantics {
+                    customActions = listOf(CustomAccessibilityAction("Next slide") { turn(1); true }, CustomAccessibilityAction("Previous slide") { turn(-1); true })
+                }) { i ->
+                    val slide: @Composable (Slide) -> Unit = { s ->
+                        Stage(s.gel)
+                        Canvas360 { SlideContent(s, r, isMe, pager.currentPage == i, quizAnswer, { quizAnswer = it; haptic.performHapticFeedback(HapticFeedbackType.Confirm) }, onShare) }
+                    }
+                    Box(Modifier.fillMaxSize().pointerInput(i) { detectTapGestures { pos -> turn(if (pos.x < size.width * 0.28f) -1 else 1) } }) {
+                        if (split == null) slide(spreads[i][0]) else Row(Modifier.fillMaxSize()) {
+                            Box(Modifier.width(split.first).fillMaxHeight()) { slide(spreads[i][0]) }
+                            FoldGutter(Modifier.width(split.second).fillMaxHeight())
+                            Box(Modifier.weight(1f).fillMaxHeight()) { spreads[i].getOrNull(1)?.let { slide(it) } }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 14.dp, end = 56.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    spreads.indices.forEach { i -> Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(if (i <= pager.currentPage) Gel.light else Gel.ink.copy(alpha = 0.18f))) }
+                }
             }
-        }
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 14.dp, end = 56.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            mine.indices.forEach { i -> Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(if (i <= pager.currentPage) Gel.light else Gel.ink.copy(alpha = 0.18f))) }
         }
     }
 }
@@ -220,12 +258,15 @@ private fun Stage(gel: Color) {
 private fun Canvas360(content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 24.dp), contentAlignment = Alignment.Center) {
         val scale = minOf(maxWidth.value / 360f, maxHeight.value / 640f)
-        Box(Modifier.requiredSize(360.dp, 640.dp).graphicsLayer { scaleX = scale; scaleY = scale }, contentAlignment = Alignment.Center) { content() }
+        // The canvas is already scaled to the screen; a larger font setting on top would push a slide off its own edges.
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+            Box(Modifier.requiredSize(360.dp, 640.dp).graphicsLayer { scaleX = scale; scaleY = scale }, contentAlignment = Alignment.Center) { content() }
+        }
     }
 }
 
 @Composable private fun Say(t: String, size: Float = 18f) = Text(t, style = T.body(size, 600), color = Gel.ink, textAlign = TextAlign.Center)
-@Composable private fun Kicker(t: String, gel: Color) = Text(t.uppercase(), style = T.body(12f, 800).copy(letterSpacing = 2.4.sp), color = gel, textAlign = TextAlign.Center)
+@Composable private fun Kicker(t: String, gel: Color) = Text(t, style = T.body(15f, 700), color = gel, textAlign = TextAlign.Center)
 @Composable private fun Big(t: String, gel: Color, size: Float = 96f) = Text(t, style = T.wordmark(size), color = gel, textAlign = TextAlign.Center, maxLines = 1)
 @Composable private fun Soft(t: String) = Text(t, style = T.body(14.5f, 500), color = Gel.inkSoft, textAlign = TextAlign.Center)
 
@@ -238,23 +279,23 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             Slide.INTRO -> Leader(r.year, "$your year in lights", active)
             Slide.QUIZ -> {
                 val q = Quiz.of(r)!!
-                Kicker("A little quiz", s.gel)
+                Kicker("Quick quiz", s.gel)
                 Say(if (q.isHours) "How many hours do $you think $you spent watching in ${r.year}?" else "How many episodes and films do $you think $you watched in ${r.year}?", 20f)
                 q.options.forEach { o ->
                     val picked = quizAnswer == o; val right = o == q.truth
                     val bg = when { quizAnswer == null -> Gel.ink.copy(alpha = 0.08f); right -> Gel.teal.copy(alpha = 0.5f); picked -> Gel.velvet.copy(alpha = 0.5f); else -> Gel.ink.copy(alpha = 0.04f) }
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(bg).border(1.dp, Gel.ink.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
-                        .clickable(enabled = quizAnswer == null) { onAnswer(o) }.padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                        .clickable(enabled = quizAnswer == null, role = Role.Button) { onAnswer(o) }.padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                         Text(o.grouped, style = T.body(26f, 800), color = Gel.ink)
                     }
                 }
-                if (quizAnswer != null) Soft(if (quizAnswer == q.truth) "Spot on." else "It was ${q.truth.grouped}. Tap on.")
+                if (quizAnswer != null) Soft(if (quizAnswer == q.truth) "Spot on." else "It was ${q.truth.grouped}.")
             }
             Slide.COUNT -> {
                 Kicker("${r.year} on screen", s.gel)
                 CountUp(((r.minutes ?: 0) / 60.0).roundToInt(), active, s.gel)
-                Say("hours of telly and film")
-                Soft(listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it films" }, r.newShows?.takeIf { it > 0 }?.let { "$it new shows" }).joinToString(" · "))
+                Say("hours of TV and film")
+                Soft(listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it films" }, r.newShows?.takeIf { it > 0 }?.let { "$it new shows" }).joinToString(", "))
                 Soft(compare(r.minutes))
             }
             Slide.SHOW -> {
@@ -262,13 +303,13 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
                 Kicker("Show of the year", s.gel)
                 Poster(t.poster, Modifier.width(170.dp).rotate(-2f), radius = 12.dp)
                 Text(t.title, style = T.body(26f, 800), color = Gel.ink, textAlign = TextAlign.Center)
-                Soft("${t.eps} episodes${t.mins?.let { " · ${hoursLabel(it)}" } ?: ""}")
-                r.topShows.drop(1).take(3).forEachIndexed { i, o -> Soft("${i + 2}. ${o.title} — ${o.eps} eps") }
+                Soft("${t.eps} episodes${t.mins?.let { ", ${hoursLabel(it)}" } ?: ""}")
+                r.topShows.drop(1).take(3).forEachIndexed { i, o -> Soft("${i + 2}. ${o.title}, ${o.eps} episodes") }
             }
             Slide.PERSONA -> {
                 val p = r.persona!!
                 Kicker("$your ${r.year} persona", s.gel)
-                Stamp(glyphs[p.key] ?: "🎟️", r.year, s.gel, active)
+                Stamp(glyphs[p.key] ?: Icons.Filled.ConfirmationNumber, r.year, s.gel, active)
                 Text(p.title.uppercase(), style = T.wordmark(34f), color = s.gel, textAlign = TextAlign.Center)
                 Say(p.line, 16f)
             }
@@ -276,7 +317,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
                 Kicker("Prime time", s.gel)
                 Big(hourWord(r.peakHour), s.gel, 60f)
                 Say("was when the lights went down most${r.peakWeekday?.let { ", especially on ${it}s" } ?: ""}.", 16f)
-                r.hours?.let { h -> BarChart(h.map { it.toFloat() }, Modifier.fillMaxWidth().height(120.dp), s.gel, grid = null, dimAlpha = 0.4f); Row(Modifier.fillMaxWidth()) { listOf("12a", "6a", "12p", "6p").forEach { Text(it, style = T.caption, color = Gel.muted, modifier = Modifier.weight(1f)) } } }
+                r.hours?.let { h -> BarChart(h.map { it.toFloat() }, Modifier.fillMaxWidth().height(120.dp), s.gel, grid = null, dimAlpha = 0.4f); Row(Modifier.fillMaxWidth()) { hourTicks.forEach { Text(it, style = T.caption, color = Gel.muted, modifier = Modifier.weight(1f)) } } }
                 r.daysWatched?.let { Soft("$it days with something on") }
             }
             Slide.MONTH -> {
@@ -299,9 +340,9 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             }
             Slide.FILMS -> {
                 Kicker("At the pictures", s.gel)
-                Big("${r.movies ?: 0}", s.gel, 80f); Say("films${r.movieMinutes?.let { " · ${hoursLabel(it)}" } ?: ""}")
+                Big("${r.movies ?: 0}", s.gel, 80f); Say("films${r.movieMinutes?.let { ", ${hoursLabel(it)}" } ?: ""}")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { r.topMovies!!.take(3).forEachIndexed { i, m -> Poster(m.poster, Modifier.width(92.dp).rotate((i - 1) * 4f), radius = 8.dp) } }
-                r.topMovies?.firstOrNull { it.rating != null }?.let { Soft("Top-rated: ${it.title} ★${it.rating}") }
+                r.topMovies?.firstOrNull { it.rating != null }?.let { Soft("Top rated: ${it.title}, ${it.rating} out of 10") }
             }
             Slide.READING -> {
                 val rd = r.reading!!
@@ -309,14 +350,14 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
                 Row(horizontalArrangement = Arrangement.spacedBy((-24).dp)) { rd.covers?.take(4)?.forEachIndexed { i, c -> Poster(c.cover, Modifier.width(88.dp).rotate((i - 1.5f) * 5f), radius = 6.dp) } }
                 Big("${(rd.books ?: 0) + (rd.manga ?: 0)}", s.gel, 72f)
                 Say(listOfNotNull((rd.books ?: 0).takeIf { it > 0 }?.let { "$it book${if (it == 1) "" else "s"}" }, (rd.manga ?: 0).takeIf { it > 0 }?.let { "$it manga" }).joinToString(" and ").ifEmpty { "finished" })
-                Soft(listOfNotNull((rd.pages ?: 0).takeIf { it > 0 }?.let { "${it.grouped} pages" }, (rd.chapters ?: 0).takeIf { it > 0 }?.let { "${it.grouped} chapters" }, (rd.minutes ?: 0).takeIf { it > 0 }?.let { hoursLabel(it) + " reading" }).joinToString(" · "))
+                Soft(listOfNotNull((rd.pages ?: 0).takeIf { it > 0 }?.let { "${it.grouped} pages" }, (rd.chapters ?: 0).takeIf { it > 0 }?.let { "${it.grouped} chapters" }, (rd.minutes ?: 0).takeIf { it > 0 }?.let { hoursLabel(it) + " reading" }).joinToString(", "))
                 rd.goal?.target?.let { t -> Soft("Goal: ${rd.goal.done ?: 0} of $t") }
             }
             Slide.READREC -> {
                 val rd = r.reading!!
                 Kicker("On the shelf", s.gel)
-                rd.favourite?.let { f -> Poster(f.cover, Modifier.width(130.dp), radius = 8.dp); Say("Favourite: ${f.title}${f.rating?.let { " ★$it" } ?: ""}", 16f) }
-                rd.topAuthor?.let { Soft("Most-read author: ${it.name} — ${it.count} books, ${it.pages.grouped} pages") }
+                rd.favourite?.let { f -> Poster(f.cover, Modifier.width(130.dp), radius = 8.dp); Say("Favourite: ${f.title}${f.rating?.let { ", rated $it" } ?: ""}", 16f) }
+                rd.topAuthor?.let { Soft("Most-read author: ${it.name}, ${it.count} book${if (it.count == 1) "" else "s"}, ${it.pages.grouped} pages") }
                 rd.longest?.let { Soft("Longest: ${it.title}${it.pages?.let { p -> " (${p.grouped} pages)" } ?: ""}") }
                 rd.fastest?.let { Soft("Fastest: ${it.title} in ${if (it.days == 0) "a day" else "${it.days} days"}") }
             }
@@ -328,7 +369,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             }
             Slide.RECORD -> {
                 Kicker("The records", s.gel)
-                r.binge?.let { b -> Big("${b.count}", s.gel, 80f); Say("episodes in one day — ${dev.kadenthompson.marquee.design.MQTime.medium(b.date)}${b.top?.let { ", mostly $it" } ?: ""}", 16f) }
+                r.binge?.let { b -> Big("${b.count}", s.gel, 80f); Say("episodes in one day, ${dev.kadenthompson.marquee.design.MQTime.medium(b.date)}${b.top?.let { ", mostly $it" } ?: ""}", 16f) }
                 r.streak?.let { st -> Soft("Longest streak: ${st.days} days in a row") }
                 r.firstWatch?.title?.let { Soft("First of the year: $it") }
                 r.lastWatch?.title?.let { Soft("Latest: $it") }
@@ -343,7 +384,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
 private fun Leader(year: Int, title: String, active: Boolean) {
     val sweep = remember { Animatable(0f) }
     var n by remember { mutableStateOf(3) }
-    var done by remember { mutableStateOf(false) }
+    var done by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(active) {
         if (!active || done) return@LaunchedEffect
         for (i in 3 downTo 1) { n = i; sweep.snapTo(0f); sweep.animateTo(360f, tween(700, easing = LinearEasing)) }
@@ -361,10 +402,10 @@ private fun Leader(year: Int, title: String, active: Boolean) {
             }
             Text("$n", style = T.wordmark(110f), color = Gel.ink)
         } else Column(Modifier.alpha(titleA), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("MARQUEE PRESENTS", style = T.body(12f, 800).copy(letterSpacing = 3.sp), color = Gel.inkSoft)
+            Text("Marquee presents", style = T.body(15f, 700), color = Gel.inkSoft)
             Text("$year", style = T.wordmark(84f), color = Gel.amber)
             Text(title, style = T.body(22f, 700), color = Gel.ink, textAlign = TextAlign.Center)
-            Text("tap to begin", style = T.caption, color = Gel.muted)
+            Text("Tap to begin", style = T.sub, color = Gel.muted)
         }
     }
 }
@@ -378,7 +419,7 @@ private fun CountUp(target: Int, active: Boolean, gel: Color) {
 
 /** The persona as a rubber stamp, slammed down. */
 @Composable
-private fun Stamp(glyph: String, year: Int, gel: Color, active: Boolean) {
+private fun Stamp(glyph: ImageVector, year: Int, gel: Color, active: Boolean) {
     val s by animateFloatAsState(if (active) 1f else 1.6f, spring(0.45f, 400f), label = "s")
     Box(Modifier.size(200.dp).scale(s).rotate(-8f), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -386,8 +427,8 @@ private fun Stamp(glyph: String, year: Int, gel: Color, active: Boolean) {
             drawCircle(gel.copy(alpha = 0.6f), size.minDimension / 2 - 14f, style = Stroke(2f))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(glyph, fontSize = 64.sp)
-            Text("CLASS OF $year", style = T.body(11f, 800).copy(letterSpacing = 2.sp), color = gel)
+            Icon(glyph, null, tint = gel, modifier = Modifier.size(72.dp))
+            Text("Class of $year", style = T.body(13f, 800), color = gel)
         }
     }
 }
@@ -398,7 +439,7 @@ private fun Ticket(r: Recap, isMe: Boolean, onShare: () -> Unit) {
     Kicker("That's a wrap", Gel.amber)
     Box(Modifier.width(280.dp).clip(RoundedCornerShape(14.dp)).background(Gel.light).padding(18.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("ADMIT ONE", style = T.body(11f, 800).copy(letterSpacing = 3.sp), color = Gel.ticketMuted)
+            Text("Admit one", style = T.body(13f, 800), color = Gel.ticketMuted)
             Text("${r.year}", style = T.wordmark(56f), color = Gel.ticketInk)
             r.persona?.let { Text(it.title, style = T.body(18f, 800), color = Gel.ticketInk) }
             Canvas(Modifier.fillMaxWidth().height(2.dp)) { var x = 0f; while (x < size.width) { drawLine(Gel.ticketMuted, Offset(x, 0f), Offset(x + 8f, 0f), 2f); x += 16f } }
@@ -410,5 +451,4 @@ private fun Ticket(r: Recap, isMe: Boolean, onShare: () -> Unit) {
     Row(Modifier.clip(CircleShape).background(Gel.amber).clickable(onClick = onShare).padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.Share, null, tint = Gel.onAmber); Text("Share ${if (isMe) "my" else "their"} year", style = T.headline, color = Gel.onAmber)
     }
-    Soft("Text only — nothing names your server.")
 }

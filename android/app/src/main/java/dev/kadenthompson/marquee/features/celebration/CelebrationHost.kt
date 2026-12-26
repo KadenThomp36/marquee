@@ -1,5 +1,6 @@
 package dev.kadenthompson.marquee.features.celebration
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -18,15 +19,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +92,7 @@ fun CelebrationHost() {
 @Composable
 private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
     val haptic = LocalHapticFeedback.current
+    BackHandler(onBack = onDone)   // or Back would act on the page hidden underneath
     val series = c.isSeries
     // The scene is dark whatever the phone's appearance is, so DarkMq rather than C.
     val ground = if (series) Color(0xFF3A0B12) else DarkMq.ground
@@ -133,7 +139,9 @@ private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
                 drawRect(colors[ci], Offset(x * size.width, y), Size(10f, 16f), alpha = 0.85f)
             }
         }
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
+        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        // Centred when it fits; scrolls when a sideways phone or large text makes it taller than the screen.
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
             Text(if (series) "THAT'S A WRAP" else "SEASON COMPLETE", style = T.wordmark(28f), color = gel, textAlign = TextAlign.Center)
             Box(contentAlignment = Alignment.Center, modifier = Modifier.graphicsLayer { translationX = shake.value }) {
                 Poster(c.show.poster, Modifier.width(190.dp), radius = 14.dp)
@@ -145,17 +153,18 @@ private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
                 }
             }
             Text(c.show.displayTitle, style = T.body(24f, 800), color = MqColors.inkOnArt, textAlign = TextAlign.Center)
-            Text(if (series) "Every season, start to finish." else (c.seasonName ?: "Season ${c.season}"), style = T.sub, color = MqColors.inkSoftOnArt)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOfNotNull("${c.episodes}" to "episodes", (c.minutes / 60).takeIf { it > 0 }?.let { "$it" to "hours" }, c.days?.let { "$it" to if (it == 1) "day" else "days" }, if (series) "${c.seasons}" to "seasons" else null).forEach { (v, l) ->
+            if (!series) Text(c.seasonName ?: "Season ${c.season}", style = T.sub, color = MqColors.inkSoftOnArt)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOfNotNull("${c.episodes}" to if (c.episodes == 1) "episode" else "episodes", (c.minutes / 60).takeIf { it > 0 }?.let { "$it" to if (it == 1) "hour" else "hours" }, c.days?.let { "$it" to if (it == 1) "day" else "days" }, ("${c.seasons}" to if (c.seasons == 1) "season" else "seasons").takeIf { series }).forEach { (v, l) ->
                     Column(Modifier.clip(RoundedCornerShape(11.dp)).background(Color.White.copy(alpha = 0.07f)).padding(horizontal = 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(v, style = T.body(20f, 800), color = gel); Text(l, style = T.caption, color = MqColors.inkSoftOnArt)
                     }
                 }
             }
-            if (c.nthThisYear > 0) Text("your ${ordinal(c.nthThisYear)} ${if (series) "series" else "season"} finished in ${c.year}", style = T.caption, color = MqColors.inkSoftOnArt)
-            PrimaryButton("Take a bow", onDone, Modifier.width(240.dp))
+            if (c.nthThisYear > 0) Text("Your ${ordinal(c.nthThisYear)} ${if (series) "series" else "season"} finished in ${c.year}", style = T.caption, color = MqColors.inkSoftOnArt)
+            PrimaryButton("Done", onDone, Modifier.width(240.dp))
             ChipButton("See the show", onClick = onSee)
+        }
         }
     }
 }

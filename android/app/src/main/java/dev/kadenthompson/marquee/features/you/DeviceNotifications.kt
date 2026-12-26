@@ -44,7 +44,7 @@ fun DeviceNotificationsGroup() {
     val session = LocalSession.current
     val ctx = LocalContext.current
     val activity = ctx as? Activity
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     val uri = LocalUriHandler.current
     var mode by remember { mutableStateOf(NotifyPrefs.mode(ctx)) }
     var permitted by remember { mutableStateOf(Notifier.permitted(ctx)) }
@@ -64,15 +64,12 @@ fun DeviceNotificationsGroup() {
         if (Build.VERSION.SDK_INT >= 33 && !Notifier.permitted(ctx)) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else turnOn()
     }
 
-    SettingsGroup("Notifications on this device", when (mode) {
-        NotifyPrefs.PUSH -> "The server's notifications arrive the moment they're sent. Choose what you hear about below."
-        NotifyPrefs.POLL -> if (distributors.isEmpty()) "Install a UnifiedPush distributor such as ntfy for instant delivery; until then Marquee checks every half hour." else "Checks every half hour. Switch to push for instant delivery."
-        else -> "Premieres, new episodes, finished downloads and the household, as Android notifications."
-    }) {
+    SettingsGroup("Notifications on this device",
+        if (mode == NotifyPrefs.POLL && distributors.isEmpty()) "For instant delivery, install a push app such as ntfy." else null) {
         val status = when {
             mode != NotifyPrefs.OFF && !permitted -> "Blocked in system settings"
             mode == NotifyPrefs.PUSH -> "Push via ${PushSetup.distributorLabel(ctx) ?: "UnifiedPush"}"
-            mode == NotifyPrefs.POLL -> "Checking every 30 minutes"
+            mode == NotifyPrefs.POLL -> "Checks every 30 minutes"
             else -> "Off"
         }
         ToggleRow("Notifications", status, mode != NotifyPrefs.OFF) { on ->
@@ -84,7 +81,7 @@ fun DeviceNotificationsGroup() {
             if (mode == NotifyPrefs.PUSH) ChipButton("Send a test") {
                 scope.launch {
                     val r = runCatching { session.client?.post<PushTest>("push/test") }.getOrNull()
-                    note = when { r?.ok == true -> "Sent — it should arrive in a moment."; r?.reason == "no_device" -> "The server hasn't registered this device yet. Try again in a minute."; else -> "Couldn't send a test." }
+                    note = when { r?.ok == true -> "Sent. It should arrive in a moment."; r?.reason == "no_device" -> "The server hasn't registered this device yet. Try again in a minute."; else -> "Couldn't send a test." }
                 }
             }
             if (!permitted) ChipButton("System settings", Icons.Filled.NotificationsOff) {
@@ -107,11 +104,11 @@ fun HomeScreenGroup() {
         val asked = runCatching { mgr.requestPinGlanceAppWidget(receiver) }.getOrDefault(false)
         note = if (asked) null else "Your launcher can't pin widgets from here. Add it from the launcher's widget picker."
     }
-    SettingsGroup("Home screen", "Widgets refresh when Home loads and every half hour; their buttons work without opening the app. Long-press the app icon for shortcuts.") {
+    SettingsGroup("Home screen widgets") {
         ChipRow {
-            ChipButton("Up Next widget") { pin(dev.kadenthompson.marquee.widget.UpNextWidgetReceiver::class.java) }
+            ChipButton("Up Next") { pin(dev.kadenthompson.marquee.widget.UpNextWidgetReceiver::class.java) }
             ChipButton("Episodes waiting") { pin(dev.kadenthompson.marquee.widget.WaitingWidgetReceiver::class.java) }
-            ChipButton("Reading widget") { pin(dev.kadenthompson.marquee.widget.ReadingWidgetReceiver::class.java) }
+            ChipButton("Reading") { pin(dev.kadenthompson.marquee.widget.ReadingWidgetReceiver::class.java) }
         }
         note?.let { Text(it, style = T.caption, color = C.inkSoft) }
     }
