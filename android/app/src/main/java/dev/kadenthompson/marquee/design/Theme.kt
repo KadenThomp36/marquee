@@ -1,16 +1,25 @@
 package dev.kadenthompson.marquee.design
 
+import android.view.Window
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 
 /**
  * "Midnight Marquee" — the art-deco cinema palette the web and iOS clients share,
@@ -114,6 +123,24 @@ fun MarqueeTheme(appearance: String = "system", content: @Composable () -> Unit)
     CompositionLocalProvider(LocalMqColors provides c) {
         MaterialTheme(colorScheme = scheme, typography = MarqueeTypography, content = content)
     }
+}
+
+/** How many always-dark scenes are up (Year in Review, a celebration, the artwork gallery). MainActivity picks the bar icons by it. */
+var darkScenes by mutableIntStateOf(0)
+    private set
+
+/** Marks a scene that's dark whatever the appearance, so the clock and battery stay readable over it. */
+@Composable
+fun DarkScene() {
+    DisposableEffect(Unit) { darkScenes++; onDispose { darkScenes-- } }
+    // A dialog has bars of its own.
+    val view = LocalView.current
+    SideEffect { (view.parent as? DialogWindowProvider)?.window?.let { darkBarIcons(it, false) } }
+}
+
+/** Dark status and navigation bar icons for a light page, or light ones for a dark page. */
+fun darkBarIcons(window: Window, dark: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+    isAppearanceLightStatusBars = dark; isAppearanceLightNavigationBars = dark
 }
 
 /** Shape and rhythm constants, so a poster is the same poster everywhere. */

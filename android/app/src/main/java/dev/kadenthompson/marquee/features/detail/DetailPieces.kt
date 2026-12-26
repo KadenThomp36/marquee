@@ -99,6 +99,7 @@ import coil3.request.ImageRequest
 import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
+import dev.kadenthompson.marquee.design.DarkScene
 import dev.kadenthompson.marquee.design.DetailSection
 import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.ExpandableText
@@ -323,6 +324,7 @@ fun ArtworkGallery(itemType: String, itemId: Int, title: String, onDismiss: () -
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { session.client?.get<ArtworkResponse>("images/$itemType/$itemId") }.onSuccess { art = it }.onFailure { failed = true } }
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        DarkScene()
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             val images = art?.all ?: emptyList()
             if (images.isNotEmpty()) {

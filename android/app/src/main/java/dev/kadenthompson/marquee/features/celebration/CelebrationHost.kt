@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.DarkMq
+import dev.kadenthompson.marquee.design.DarkScene
 import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.PrimaryButton
@@ -92,6 +93,7 @@ fun CelebrationHost() {
 @Composable
 private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
     val haptic = LocalHapticFeedback.current
+    DarkScene()
     BackHandler(onBack = onDone)   // or Back would act on the page hidden underneath
     val series = c.isSeries
     // The scene is dark whatever the phone's appearance is, so DarkMq rather than C.

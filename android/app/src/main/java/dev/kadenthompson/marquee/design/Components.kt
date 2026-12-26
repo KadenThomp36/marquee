@@ -282,7 +282,7 @@ fun Segmented(options: List<String>, selected: Int, modifier: Modifier = Modifie
                     .then(if (i == selected) Modifier.border(1.dp, C.brassDim, RoundedCornerShape(8.dp)) else Modifier)
                     .selectable(i == selected, role = Role.Tab) { onSelect(i) }.padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(label, style = T.sub.copy(fontWeight = FontWeight.SemiBold), color = if (i == selected) C.brass else C.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ) { Text(label, style = T.sub.copy(fontWeight = FontWeight.SemiBold), color = if (i == selected) C.brass else C.inkSoft, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
     }
 }

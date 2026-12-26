@@ -60,6 +60,7 @@ import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.PosterTile
 import dev.kadenthompson.marquee.features.common.Rail
+import dev.kadenthompson.marquee.features.common.fullBleed
 import dev.kadenthompson.marquee.features.library.FilterField
 import dev.kadenthompson.marquee.features.reading.AddableTile
 import dev.kadenthompson.marquee.features.reading.bookAddBody
@@ -282,7 +283,7 @@ fun SearchScreen(initial: String?) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "sec-${sec.title}") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(sec.title, style = T.rail, color = C.ink)
-                        Rail { items(sec.items.distinctBy { it.type to it.id }, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
+                        Rail(Modifier.fullBleed()) { items(sec.items.distinctBy { it.type to it.id }, key = { "${it.type}:${it.id}" }) { r -> AddingPosterTile(r) } }
                     }
                 }
             }

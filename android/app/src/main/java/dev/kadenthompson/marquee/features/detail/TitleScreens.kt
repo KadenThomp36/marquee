@@ -118,12 +118,13 @@ fun EpisodeScreen(showId: Int, season: Int, number: Int) {
     fun mark(watched: Boolean, previous: Boolean) = scope.launch {
         val c = session.client ?: return@launch
         busy = true
-        data.mutate { it.copy(watched = watched, watchedAt = if (watched) it.watchedAt ?: MQTime.stamp() else null, earlierUnwatched = if (previous) 0 else it.earlierUnwatched) }
         try {
-            val r: MarkResponse = c.post("show/$showId/watch", body("season" to season, "number" to number, "unwatch" to if (watched) null else true, "previous" to if (previous) true else null))
+            val r: MarkResponse = data.attempt({ it.copy(watched = watched, watchedAt = if (watched) it.watchedAt ?: MQTime.stamp() else null, earlierUnwatched = if (previous) 0 else it.earlierUnwatched) }) {
+                c.post("show/$showId/watch", body("season" to season, "number" to number, "unwatch" to if (watched) null else true, "previous" to if (previous) true else null))
+            }
             session.enqueue(r.celebrate); session.noteWatched()
             if (watched) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-        } catch (e: Exception) { session.handle(e); snackbar.say("Couldn't save: ${e.friendly}"); data.refresh() } finally { busy = false }
+        } catch (e: Exception) { busy = false; session.handle(e); data.refresh(); snackbar.say("Couldn't save: ${e.friendly}") } finally { busy = false }
     }
 
     val e = data.value
@@ -207,9 +208,8 @@ fun MovieScreen(movieId: Int) {
     }
 
     fun send(state: String, b: JsonObject, change: (MovieDetail) -> MovieDetail) = scope.launch {
-        data.mutate { change(it).copy(state = state.takeIf { s -> s != "none" }) }
-        try { session.client?.send("movie/$movieId/state", b) }
-        catch (e: Exception) { session.handle(e); snackbar.say("Couldn't save: ${e.friendly}"); data.refresh() }
+        try { data.attempt({ change(it).copy(state = state.takeIf { s -> s != "none" }) }) { session.client?.send("movie/$movieId/state", b) } }
+        catch (e: Exception) { session.handle(e); data.refresh(); snackbar.say("Couldn't save: ${e.friendly}") }
     }
     fun setState(state: String) = send(state, body("state" to state)) { if (state == "none") it.copy(myRating = null) else it }
     // An explicit null clears the rating; leaving it out would leave it alone.

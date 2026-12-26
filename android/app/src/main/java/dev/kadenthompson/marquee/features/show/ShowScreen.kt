@@ -168,23 +168,24 @@ fun ShowScreen(showId: Int) {
     val nextEp = watchable.firstOrNull { !it.watched }
     LaunchedEffect(d != null) { if (d != null && !seasonChosen) { seasonChosen = true; openSeason = nextEp?.season ?: d.seasons.lastOrNull()?.season } }
 
-    fun patch(transform: (ShowDetail) -> ShowDetail) = data.mutate(transform)
-    fun markLocally(season: Int, number: Int, watched: Boolean, through: Boolean) = patch { sd ->
+    fun marked(sd: ShowDetail, season: Int, number: Int, watched: Boolean, through: Boolean) =
         sd.copy(seasons = sd.seasons.map { b -> b.copy(episodes = b.episodes.map { e ->
             val target = e.season == season && e.number == number
             val earlier = through && watched && e.season > 0 && e.hasAired(today) && (e.season < season || (e.season == season && e.number < number))
             if (target || earlier) e.copy(watched = watched, watchedAt = if (watched) e.watchedAt ?: MQTime.stamp() else null) else e
         }) })
-    }
+    // Reload first: the message waits its turn on screen, and the page shouldn't wait with it.
+    suspend fun failed(ex: Exception) { session.handle(ex); data.refresh(); snackbar.say("Couldn't save: ${ex.friendly}") }
 
     fun mark(e: EpisodeRow, watched: Boolean, through: Boolean = false) = scope.launch {
-        markLocally(e.season, e.number, watched, through)
         val c = session.client ?: return@launch
         try {
-            val r: MarkResponse = c.post("show/$showId/watch", body("season" to e.season, "number" to e.number,
-                "unwatch" to if (watched) null else true, "previous" to if (through) true else null))
+            val r: MarkResponse = data.attempt({ marked(it, e.season, e.number, watched, through) }) {
+                c.post("show/$showId/watch", body("season" to e.season, "number" to e.number,
+                    "unwatch" to if (watched) null else true, "previous" to if (through) true else null))
+            }
             session.enqueue(r.celebrate); session.noteWatched()
-        } catch (ex: Exception) { session.handle(ex); snackbar.say("Couldn't save: ${ex.friendly}"); data.refresh() }
+        } catch (ex: Exception) { failed(ex) }
     }
 
     fun tick(e: EpisodeRow, watched: Boolean) {
@@ -196,18 +197,19 @@ fun ShowScreen(showId: Int) {
     }
 
     fun markSeason(season: Int, watched: Boolean) = scope.launch {
-        patch { sd -> sd.copy(seasons = sd.seasons.map { b -> if (b.season != season) b else b.copy(episodes = b.episodes.map { e ->
-            if (watched && !e.hasAired(today)) e else e.copy(watched = watched, watchedAt = if (watched) e.watchedAt ?: MQTime.stamp() else null) }) }) }
         val c = session.client ?: return@launch
         try {
-            val r: MarkResponse = c.post("show/$showId/season/$season/watch", body("unwatch" to if (watched) null else true))
+            val r: MarkResponse = data.attempt({ sd -> sd.copy(seasons = sd.seasons.map { b -> if (b.season != season) b else b.copy(episodes = b.episodes.map { e ->
+                if (watched && !e.hasAired(today)) e else e.copy(watched = watched, watchedAt = if (watched) e.watchedAt ?: MQTime.stamp() else null) }) }) }) {
+                c.post("show/$showId/season/$season/watch", body("unwatch" to if (watched) null else true))
+            }
             session.enqueue(r.celebrate); session.noteWatched()
-        } catch (ex: Exception) { session.handle(ex); snackbar.say("Couldn't save: ${ex.friendly}"); data.refresh() }
+        } catch (ex: Exception) { failed(ex) }
     }
 
-    fun follow(vararg pairs: Pair<String, Any?>, after: () -> Unit = {}) = scope.launch {
+    fun follow(vararg pairs: Pair<String, Any?>, after: () -> Unit = {}, change: (ShowDetail) -> ShowDetail) = scope.launch {
         val c = session.client ?: return@launch
-        try { c.send("show/$showId/follow", body(*pairs)); session.noteWatched(); after() } catch (ex: Exception) { session.handle(ex); snackbar.say("Couldn't save: ${ex.friendly}"); data.refresh() }
+        try { data.attempt(change) { c.send("show/$showId/follow", body(*pairs)) }; session.noteWatched(); after() } catch (ex: Exception) { failed(ex) }
     }
 
     ScreenScaffold(d?.displayTitle ?: "", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() },
@@ -240,8 +242,7 @@ fun ShowScreen(showId: Int) {
                                 )
                                 RatingChip(info?.imdb, info?.vote)
                                 if (d.isFollowed) StarRating(d.rating) { v ->
-                                    patch { it.copy(rating = v) }
-                                    follow("rating" to (v ?: JsonNull))
+                                    follow("rating" to (v ?: JsonNull)) { it.copy(rating = v) }
                                 }
                             }
                         }
@@ -252,10 +253,10 @@ fun ShowScreen(showId: Int) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                             WatchlistControl(d, watchedCount,
-                                onFollow = { patch { it.copy(followed = true) }; follow(after = { data.refresh() }) },
-                                onResume = { patch { it.copy(archived = false) }; follow("archived" to false) },
-                                onUnlist = { patch { it.copy(followed = false, archived = false) }; follow("unfollow" to true) },
-                                onStop = { patch { it.copy(archived = true) }; follow("archived" to true) })
+                                onFollow = { follow(after = { data.refresh() }) { it.copy(followed = true) } },
+                                onResume = { follow("archived" to false) { it.copy(archived = false) } },
+                                onUnlist = { follow("unfollow" to true) { it.copy(followed = false, archived = false) } },
+                                onStop = { follow("archived" to true) { it.copy(archived = true) } })
                             if (session.requestConfig?.enabled == true) request?.let { RequestButton(it) { requestSheet = true } }
                         }
                         ChipRow {
@@ -302,7 +303,7 @@ fun ShowScreen(showId: Int) {
     if (confirmRemove) AlertDialog(onDismissRequest = { confirmRemove = false }, containerColor = C.panelRaised,
         title = { Text("Remove ${d?.displayTitle}?", style = T.headline, color = C.ink) },
         text = { Text("This removes the show from your shows and deletes every episode you've marked watched.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmRemove = false; val page = nav.currentBackStackEntry; follow("unfollow" to true, after = { nav.closePage(page) }) }) { Text("Remove and delete watch history", color = C.velvet) } },
+        confirmButton = { TextButton({ confirmRemove = false; val page = nav.currentBackStackEntry; follow("unfollow" to true, after = { nav.closePage(page) }) { it } }) { Text("Remove and delete watch history", color = C.velvet) } },
         dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel", color = C.brass) } })
     ahead?.let { (e, behind) ->
         AheadDialog(behind, onDismiss = { ahead = null }, onAll = { mark(e, true, through = true) }, onJustThis = { mark(e, true) })
@@ -318,11 +319,13 @@ fun ShowScreen(showId: Int) {
                     val day = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                     val time = e.watchedAt?.takeIf { it.length >= 19 }?.substring(10, 19) ?: "T20:00:00"
                     val stamp = "$day$time"
-                    fun redate(at: String?) = patch { sd -> sd.copy(seasons = sd.seasons.map { b -> b.copy(episodes = b.episodes.map { x -> if (x.key == e.key) x.copy(watchedAt = at) else x }) }) }
-                    redate(stamp)
                     scope.launch {
-                        try { session.client?.send("show/$showId/watch", body("season" to e.season, "number" to e.number, "set_date" to stamp)) }
-                        catch (ex: Exception) { redate(e.watchedAt); session.handle(ex); snackbar.say("Couldn't save: ${ex.friendly}") }
+                        try {
+                            data.attempt({ sd -> sd.copy(seasons = sd.seasons.map { b -> b.copy(episodes = b.episodes.map { x -> if (x.key == e.key) x.copy(watchedAt = stamp) else x }) }) }) {
+                                session.client?.send("show/$showId/watch", body("season" to e.season, "number" to e.number, "set_date" to stamp))
+                            }
+                        }
+                        catch (ex: Exception) { failed(ex) }
                     }
                 }
             }) { Text("Save", color = C.brass) }

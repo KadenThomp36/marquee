@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
@@ -129,7 +130,8 @@ fun MainShell() {
         val tab = Navigator.tabFor(route)
         if (tab != current) select(tab, reselect = false)
         when (route) {
-            NextHome, UpcomingHome, YouHome, is LibraryHome -> if (tab == current) select(tab)
+            // The tab's own first page, not whatever was left open on top of it.
+            NextHome, UpcomingHome, YouHome, is LibraryHome -> nav.popBackStack(tabs.first { it.tab == tab }.root, inclusive = false)
             is SearchHome -> nav.navigate(route) { launchSingleTop = true }
             else -> nav.push(route)
         }
@@ -147,7 +149,7 @@ fun MainShell() {
                         NavigationBarItem(
                             selected = sel, onClick = { select(t.tab) },
                             icon = { Icon(if (sel) t.on else t.off, null) },
-                            label = { Text(t.label, style = T.body(11f, 600)) },
+                            label = { TabLabel(t.label) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = C.brass, selectedTextColor = C.brass, indicatorColor = C.brassSoft,
                                 unselectedIconColor = C.inkMuted, unselectedTextColor = C.inkMuted,
@@ -164,7 +166,7 @@ fun MainShell() {
                         NavigationRailItem(
                             selected = sel, onClick = { select(t.tab) },
                             icon = { Icon(if (sel) t.on else t.off, null) },
-                            label = { Text(t.label, style = T.body(11f, 600)) },
+                            label = { TabLabel(t.label) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = C.brass, selectedTextColor = C.brass, indicatorColor = C.brassSoft,
                                 unselectedIconColor = C.inkMuted, unselectedTextColor = C.inkMuted,
@@ -178,6 +180,11 @@ fun MainShell() {
     }
 }
 
+
+/** Grows with the text size only as far as five of them fit side by side. */
+@Composable
+private fun TabLabel(text: String) =
+    Text(text, style = T.body(11f * minOf(1f, 1.25f / LocalDensity.current.fontScale), 600), maxLines = 1, softWrap = false)
 
 @Composable
 private fun MarqueeNavHost(nav: NavHostController) {

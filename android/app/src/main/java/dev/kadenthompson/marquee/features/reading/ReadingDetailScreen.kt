@@ -166,12 +166,12 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
     /** Shows the change at once and sends it. The server's own version is only read back after the last of a run of taps. */
     fun save(b: JsonObject, change: (ReadingStateRow) -> ReadingStateRow = { it }) = scope.launch {
         val i = id ?: return@launch
-        data.mutate { it.copy(state = it.state?.let(change)) }
         waiting[0]++
-        try { session.progressWrites.withLock { session.client?.send("${kind.path}/$i/state", b) } }
-        catch (e: Exception) { session.handle(e); snackbar.say("Couldn't save: ${e.friendly}") }
-        finally { waiting[0]-- }
-        if (waiting[0] == 0) reload()
+        val failure = runCatching {
+            data.attempt({ it.copy(state = it.state?.let(change)) }) { session.progressWrites.withLock { session.client?.send("${kind.path}/$i/state", b) } }
+        }.exceptionOrNull()
+        if (--waiting[0] == 0) reload()
+        if (failure != null) { session.handle(failure); snackbar.say("Couldn't save: ${failure.friendly}") }
     }
     fun setState(s: ReadingState) = if (s == ReadingState.FINISHED && total != null) save(body("state" to s.key, "progress" to total)) { it.copy(state = s.key, progress = total) }
         else save(body("state" to s.key)) { it.copy(state = s.key) }

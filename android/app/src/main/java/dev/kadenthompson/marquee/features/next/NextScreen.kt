@@ -183,8 +183,8 @@ fun NextScreen() {
                         Text(when (LocalTime.now().hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" }, style = T.title, color = C.ink)
                         session.me?.shortName?.let { Text(it.uppercase(), style = T.wordmark(21f), color = C.brass) }
                     }
-                    Box(Modifier.size(42.dp).clip(CircleShape).background(C.panel).clickable(role = Role.Button) { nav.push(NotificationsRoute) }, contentAlignment = Alignment.Center) {
-                        BadgedBox(badge = { if (unread > 0) Badge(containerColor = C.velvet) { Text("$unread") } }) {
+                    BadgedBox(badge = { if (unread > 0) Badge(containerColor = C.velvet, contentColor = Color.White) { Text("$unread") } }) {
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(C.panel).clickable(role = Role.Button) { nav.push(NotificationsRoute) }, contentAlignment = Alignment.Center) {
                             Icon(if (unread > 0) Icons.Filled.Notifications else Icons.Outlined.Notifications,
                                 if (unread > 0) "Notifications, $unread unread" else "Notifications", tint = C.ink)
                         }

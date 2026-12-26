@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.ChipButton
+import dev.kadenthompson.marquee.design.DarkScene
 import dev.kadenthompson.marquee.design.FoldGutter
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.SplitBox
@@ -162,7 +163,7 @@ private fun compare(m: Int?): String {
     if (h < 8) { val f = maxOf(1, (h / 2).roundToInt()); return "About $f feature film${if (f == 1) "" else "s"}' worth." }
     if (h < 24) return "That's a whole waking day, start to finish."
     val d = h / 24; val fl = (h / 22).roundToInt()
-    return "That's ${if (d < 10) "%.1f".format(d) else "${d.roundToInt()}"} days back to back" + if (fl >= 2) ", or $fl flights from London to Sydney." else "."
+    return "That's ${if (d < 10) "%.1f".format(d).removeSuffix(".0") else "${d.roundToInt()}"} days back to back" + if (fl >= 2) ", or $fl flights from London to Sydney." else "."
 }
 private val months = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 
@@ -186,6 +187,7 @@ fun RecapScreen(year: Int, username: String?) {
             else { recap = r; if (isMe) runCatching { c.send("recap/$year/seen") } }
         }.onFailure { currentCoroutineContext().ensureActive(); session.handle(it); failure = it.friendly; retryable = true }
     }
+    DarkScene()
     Box(Modifier.fillMaxSize().background(Gel.ground)) {
         val r = recap
         if (r == null) Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {

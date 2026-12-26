@@ -101,6 +101,13 @@ fun Rail(
         horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.Top, content = content)
 }
 
+/** Lets a rail inside a padded grid run to the screen's edges, as rails do everywhere else. */
+fun Modifier.fullBleed(gutter: Dp = MQ.gutter) = layout { m, c ->
+    val extra = gutter.roundToPx()
+    val p = m.measure(c.copy(minWidth = c.maxWidth + extra * 2, maxWidth = c.maxWidth + extra * 2))
+    layout(c.maxWidth, p.height) { p.place(-extra, 0) }
+}
+
 @Composable
 fun PlainRailTitle(title: String) {
     Text(title, style = T.rail, color = C.ink, modifier = Modifier.padding(horizontal = MQ.gutter))

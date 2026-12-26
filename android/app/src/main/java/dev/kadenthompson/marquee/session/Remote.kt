@@ -121,6 +121,24 @@ class Remote<T>(
         value = next
         ScreenCache.put(key, next, serializer, disk)
     }
+
+    private var sending = 0
+    private var agreed: T? = null
+
+    /**
+     * Show [change] now and [send] it. If that fails the page goes back to what the server last
+     * agreed to, not to a guess, even with several quick taps on their way at once. Then it throws.
+     */
+    suspend fun <R> attempt(change: (T) -> T, send: suspend () -> R): R {
+        if (sending++ == 0) agreed = value
+        mutate(change)
+        try {
+            return send().also { agreed = agreed?.let(change) }
+        } catch (e: Exception) {
+            agreed?.let { last -> mutate { last } }
+            throw e
+        } finally { sending-- }
+    }
 }
 
 @Composable
