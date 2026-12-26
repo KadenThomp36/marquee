@@ -153,7 +153,7 @@ fun EpisodeScreen(showId: Int, season: Int, number: Int) {
                             if (dirs.isNotEmpty()) Column { Label("Directed by"); Text(dirs.joinToString(", "), style = T.sub, color = C.inkSoft) }
                             if (writers.isNotEmpty()) Column { Label("Written by"); Text(writers.joinToString(", "), style = T.sub, color = C.inkSoft) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                             if (e.watched) ChipButton("Watched", Icons.Filled.Check, on = true, enabled = !busy) { mark(false, false) }
                             else PrimaryButton("Mark watched", { if (season > 0 && (e.earlierUnwatched ?: 0) > 0) ahead = true else mark(true, false) }, fill = false, icon = Icons.Filled.Check, busy = busy)
                             ShareChip("show/$showId/e/$season/$number")
@@ -162,9 +162,9 @@ fun EpisodeScreen(showId: Int, season: Int, number: Int) {
                     e.extra?.guests?.takeIf { it.isNotEmpty() }?.let { DetailSection("Guest stars") { CastStrip(it) { id -> nav.push(PersonRoute(id)) } } }
                 }, trailing = {
                     ReviewsSection("episode", e.reviewKey, e.watched)
-                    Row(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth()) {
+                    FlowRow(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         e.prev?.let { p -> ChipButton("Previous episode", Icons.AutoMirrored.Filled.KeyboardArrowLeft) { nav.push(EpisodeRoute(showId, p.season, p.number)) } }
-                        Spacer(Modifier.weight(1f))
+                        if (e.prev == null) Spacer(Modifier)   // keeps Next at the right-hand end
                         e.next?.let { n -> ChipButton("Next episode", Icons.AutoMirrored.Filled.KeyboardArrowRight) { nav.push(EpisodeRoute(showId, n.season, n.number)) } }
                     }
                 })
@@ -237,7 +237,8 @@ fun MovieScreen(movieId: Int) {
                                 if (m.isWatched) StarRating(m.myRating) { v -> rate(v) }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                        // Wraps: in a row, a movie on your watchlist left Request no room at all.
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                             // Unmarking drops the date and the rating too, so it asks first, like Remove on a show.
                             if (m.isWatched) ChipButton("Watched", Icons.Filled.Check, on = true) { confirmUnwatch = true }
                             else PrimaryButton("Mark watched", { setState("watched") }, fill = false, icon = Icons.Filled.Check)
