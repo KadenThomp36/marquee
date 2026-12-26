@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261225d";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261225e";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -3256,7 +3256,8 @@ function renderBookStats(d) {
       <span class="bk-mq-s">${F.days} day${F.days === 1 ? "" : "s"} at your recent ${F.unit === "pct" ? `${F.per_day}% a day` : `${F.per_day} pages a day`}${
         F.hours_left != null ? `, about ${rsDur(F.hours_left * 60)} of reading left` : ""}</span></div>`
     : st.state === "reading" ? `<div class="bk-mq quiet"><span class="bk-mq-k">No finish date yet</span>
-      <span class="bk-mq-s">A forecast appears after a few sittings in the last three weeks.</span></div>` : "";
+      <span class="bk-mq-s">${P.per_day && b.pages ? "At your recent pace it’s more than a year away."
+        : "A forecast appears after a few sittings in the last three weeks."}</span></div>` : "";
   const live = d.live ? `<div class="rd-livebar bk-live"><span class="rd-pulse"></span>
       <span class="rd-lb-t">Reading since ${fmtTime(d.live.started_at)}</span>
       <b class="rd-el" data-t="${esc(d.live.started_at)}"></b></div>`
@@ -6028,7 +6029,12 @@ async function wirePush() {
   };
   test.onclick = async () => {
     const r = await api("/push/test", { body: {} }).catch(() => null);
-    if (r) toast(r.ok ? "Test sent" : "Turn on alerts for this device first");
+    if (!r) return;
+    if (r.reason === "no_device") {        // the push service has dropped this browser: only a new subscription works
+      await disablePush(); on = false; paint();
+      toast("Alerts had stopped working on this device. Turn them on again.");
+    } else toast(r.ok ? "Test sent" : r.reason === "unavailable" ? "Alerts aren’t set up on this server"
+      : "The test didn’t go through. Try again in a few minutes.");
   };
 }
 
@@ -7553,8 +7559,9 @@ function pollImport(elId, missWord, done) {
     const el = document.getElementById(elId);
     if (!ME) { clearInterval(poll); return; }
     const miss = s.errors?.length ? `, ${s.errors.length} ${missWord}` : "";
-    if (el) el.textContent = s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}`
-      : s.state === "done" ? `Finished${miss}` : "That file couldn’t be imported.";
+    if (el) el.textContent = s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}${s.waiting ? ". Paused until the catalogue answers again." : ""}`
+      : s.state === "done" ? `Finished${miss}`
+      : s.error || (s.state === "idle" ? "The import stopped before it finished. Import the same file again." : "That file couldn’t be imported.");
     if (s.state !== "running") { clearInterval(poll); done(s.state); }
   }, 2500);
 }

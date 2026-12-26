@@ -439,6 +439,28 @@ class Books(Server):
         self.sql("INSERT INTO books(id,title,pages) VALUES(1,'Dune',400)")
         self.assertRefused(403, main.book_set_end, 1, self.user, {"end_page": 380})
 
+    def test_a_finish_more_than_a_year_off_is_left_out(self):
+        for i, pages in ((1, 400), (2, 9000), (3, None), (4, None)):
+            self.sql("INSERT INTO books(id,title,pages) VALUES(?,'Dune',?)", i, pages)
+            self.sql("INSERT INTO book_states(user_id,book_id,state,progress,started_at) VALUES(1,?,'reading',?,?)",
+                     i, 20 if pages else 0, day(-9))
+        at = [(datetime.now() - timedelta(days=9, hours=h)).isoformat() for h in (2, 1)]
+        add = """INSERT INTO reading_sessions(user_id,kind,item_id,started_at,ended_at,start_pos,end_pos,
+                 start_fraction,end_fraction) VALUES(1,'book',?,?,?,?,?,?,?)"""
+        self.sql(add, 1, *at, 0, 20, 0, .05)
+        self.sql(add, 2, *at, 0, 20, 0, .5)              # the reader's own percent mustn't stand in
+        self.sql(add, 3, *at, None, None, 0, .2)         # no page count: counted in percent
+        self.sql(add, 4, *at, None, None, 0, .002)
+        got = {i: main.book_stats(i, self.user)["forecast"] for i in (1, 2, 3, 4)}
+        self.assertEqual((got[1]["days"], got[1]["unit"], got[3]["unit"]), (190, "pages", "pct"))
+        self.assertEqual((got[2], got[4]), (None, None))
+        shelf = [{"id": i, "state": "reading", "pages": p, "progress": 20} for i, p in ((1, 400), (2, 9000))]
+        with main.db() as con:
+            soon, never = main.add_reading_pace(con, 1, shelf, "book")
+        self.assertEqual((soon["finish_days"], soon["pace"]), (190, 2.0))
+        self.assertNotIn("finish_days", never)
+        self.assertEqual(never["pace"], 2.0)             # the pace itself is still true
+
     def test_two_taps_open_one_reading_session(self):
         self.sql("INSERT INTO books(id,title) VALUES(1,'Dune')")
         self.sql("INSERT INTO book_states(user_id,book_id,state) VALUES(1,1,'reading')")

@@ -52,7 +52,7 @@ except ImportError:
     PUSH_OK = False
 VAPID_SUB = "mailto:kadenthomp36@gmail.com"
 
-BUILD = "20261225d"   # bump on every frontend deploy; clients auto-refresh when it changes
+BUILD = "20261225e"   # bump on every frontend deploy; clients auto-refresh when it changes
 DATA = os.environ.get("MARQUEE_DATA", "/opt/marquee/data")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH = os.path.join(DATA, "marquee.db")
@@ -4303,6 +4303,7 @@ def _move_finishes(con, old):
     return b
 
 
+FORECAST_MAX_DAYS = 365          # past a year a finish date is noise: "~3100 days left"
 PACE_DAYS = 21
 
 
@@ -4382,7 +4383,9 @@ def add_reading_pace(con, uid, items, kind):
         total = (it.get("story_end") or it.get("pages")) if kind == "book" else it.get("chapters")
         it["pace"] = round(per_day, 1)
         if total and per_day > 0 and (it["progress"] or 0) < total:
-            it["finish_days"] = max(1, round((total - (it["progress"] or 0)) / per_day))
+            left = max(1, round((total - (it["progress"] or 0)) / per_day))
+            if left <= FORECAST_MAX_DAYS:
+                it["finish_days"] = left
     return items
 
 
@@ -6865,7 +6868,7 @@ def book_stats(book_id: int, user=Depends(current_user)):
     if st and st["state"] == "reading":
         if paced.get("finish_days"):
             forecast = {"days": paced["finish_days"], "per_day": paced.get("pace"), "unit": "pages"}
-        elif fraction is not None and fraction < 1:
+        elif fraction is not None and fraction < 1 and not (end and paced.get("pace")):
             # no page count: the same three-week window, in fractions of the book
             cut = (datetime.now() - timedelta(days=PACE_DAYS)).isoformat()
             recent_rows = [s for s in sessions if s["started_at"] >= cut
@@ -6875,8 +6878,9 @@ def book_stats(book_id: int, user=Depends(current_user)):
                 span = max(1, (datetime.now() - datetime.fromisoformat(
                     min(s["started_at"] for s in recent_rows))).days + 1)
                 per_day = gained / span
-                forecast = {"days": max(1, round((1 - fraction) * end_frac / per_day)),
-                            "per_day": round(per_day * 100, 1), "unit": "pct"}
+                left = max(1, round((1 - fraction) * end_frac / per_day))
+                if left <= FORECAST_MAX_DAYS:
+                    forecast = {"days": left, "per_day": round(per_day * 100, 1), "unit": "pct"}
         if forecast:
             forecast["date"] = (date.today() + timedelta(days=forecast["days"])).isoformat()
             left_h = None
