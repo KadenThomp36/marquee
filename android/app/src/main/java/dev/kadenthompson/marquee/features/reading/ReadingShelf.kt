@@ -299,7 +299,7 @@ fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isL
                 val plusOne = item.supportsIncrement(kind) && !isLive
                 if (section == ReadingState.READING) Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp).clip(CircleShape).background(C.brassFill)
                     .clickable(role = Role.Button) { if (plusOne) onIncrement() else onLog() }, contentAlignment = Alignment.Center) {
-                    Icon(if (plusOne) Icons.Filled.Add else Icons.Filled.Tune, if (plusOne) "One more chapter" else "Log progress", tint = C.brassOnFill, modifier = Modifier.size(18.dp))
+                    Icon(if (plusOne) Icons.Filled.Add else Icons.Filled.Tune, if (plusOne) "Read one more chapter of ${item.displayTitle}" else "Log progress on ${item.displayTitle}", tint = C.brassOnFill, modifier = Modifier.size(18.dp))
                 }
             }
             Text(item.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)

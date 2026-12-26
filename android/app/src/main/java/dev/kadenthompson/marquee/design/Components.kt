@@ -53,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -91,6 +92,13 @@ import dev.kadenthompson.marquee.model.CastMember
 import dev.kadenthompson.marquee.model.IMDbRating
 import dev.kadenthompson.marquee.model.Person
 import dev.kadenthompson.marquee.session.LocalSession
+
+/** Clickable only when there's something to do. A disabled one would be read out as "disabled", though it's just text. */
+fun Modifier.tappable(enabled: Boolean, label: String? = null, onClick: () -> Unit) =
+    if (enabled) clickable(onClickLabel = label, role = Role.Button, onClick = onClick) else this
+
+/** What a screen reader says for a control whose own words don't name what it acts on. */
+fun Modifier.named(name: String) = semantics { contentDescription = name }
 
 // ---------- surfaces
 
@@ -141,20 +149,19 @@ fun Still(url: String?, modifier: Modifier = Modifier, radius: Dp = 11.dp) {
     RemoteImage(url, modifier.aspectRatio(MQ.stillAspect).clip(shape).border(0.5.dp, C.hairline.copy(alpha = 0.6f), shape))
 }
 
-/** A face, or the web client's monogram on a hue derived from the name. */
+/** Always beside the name, or a control that has one, so it says nothing itself. A face, or the web client's monogram on a hue derived from the name. */
 @Composable
 fun Avatar(person: Person?, size: Dp = 32.dp, modifier: Modifier = Modifier) {
     val url = artUrl(person?.avatar)
-    val name = person?.name ?: "?"
     Box(
         modifier.size(size).clip(CircleShape)
             .background(Color.hsv(person?.monogramHue ?: 30f, 0.45f, 0.55f))
             .border(1.dp, C.hairlineBold, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Text(person?.monogram ?: "?", style = T.body((size.value * 0.42f), 700), color = Color.White)
+        Text(person?.monogram ?: "?", style = T.body((size.value * 0.42f), 700), color = Color.White, modifier = Modifier.clearAndSetSemantics {})
         if (url != null) {
-            AsyncImage(url, name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
     }
 }
@@ -182,7 +189,7 @@ fun RailHeader(title: String, modifier: Modifier = Modifier, count: String? = nu
     Row(modifier.fillMaxWidth().padding(horizontal = MQ.gutter), verticalAlignment = Alignment.CenterVertically) {
         SectionHeader(title, Modifier.weight(1f), count)
         if (onMore != null && more != null) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "All of $title", role = Role.Button, onClick = onMore).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onMore).named("$more, $title").padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(more, style = T.caption, color = C.brass)
                 Icon(Icons.Filled.ChevronRight, null, tint = C.brass, modifier = Modifier.size(14.dp))
             }
@@ -260,7 +267,7 @@ fun ChipRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 fun FilterPill(text: String, selected: Boolean, count: Int? = null, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val shape = CircleShape
     Row(
-        modifier.clip(shape).background(if (selected) C.brassFill else C.panel)
+        modifier.minimumInteractiveComponentSize().clip(shape).background(if (selected) C.brassFill else C.panel)
             .border(1.dp, if (selected) C.brassFill else C.hairline, shape)
             .selectable(selected, role = Role.Tab, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -330,7 +337,9 @@ fun RatingChip(imdb: IMDbRating?, tmdbVote: Double?) {
 fun StarRating(rating: Int?, onChange: (Int?) -> Unit) {
     val haptic = LocalHapticFeedback.current
     Row(
-        Modifier.clip(RoundedCornerShape(9.dp)).background(C.panelRaised).border(1.dp, C.brassDim, RoundedCornerShape(9.dp))
+        // Said for the row as a whole: an odd rating, which the web allows, has no star of its own here.
+        Modifier.semantics { contentDescription = if (rating == null) "Your rating: none yet" else "Your rating: $rating out of 10" }
+            .clip(RoundedCornerShape(9.dp)).background(C.panelRaised).border(1.dp, C.brassDim, RoundedCornerShape(9.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -356,7 +365,7 @@ fun StarRating(rating: Int?, onChange: (Int?) -> Unit) {
 fun ExpandableText(text: String, lines: Int = 3, style: TextStyle = T.body, color: Color = C.inkSoft) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var truncated by remember { mutableStateOf(false) }
-    Column(Modifier.animateContentSize().clickable(enabled = truncated || expanded) { expanded = !expanded }) {
+    Column(Modifier.animateContentSize().tappable(truncated || expanded) { expanded = !expanded }) {
         Text(
             text, style = style, color = color, maxLines = if (expanded) Int.MAX_VALUE else lines,
             overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow },
@@ -372,7 +381,7 @@ fun CastStrip(people: List<CastMember>, onPerson: (Int) -> Unit) {
         items(people.size) { i ->
             val p = people[i]
             Column(
-                Modifier.width(82.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = p.id != null) { p.id?.let(onPerson) },
+                Modifier.width(82.dp).clip(RoundedCornerShape(8.dp)).tappable(p.id != null) { p.id?.let(onPerson) },
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 RemoteImage(p.img, Modifier.size(64.dp).clip(CircleShape).border(1.dp, C.hairlineBold, CircleShape), placeholder = Icons.Filled.Person)

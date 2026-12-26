@@ -73,7 +73,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +95,7 @@ import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StaleFooter
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.design.named
 import dev.kadenthompson.marquee.features.common.EmptyLine
 import dev.kadenthompson.marquee.features.common.HouseholdSummary
 import dev.kadenthompson.marquee.features.common.OnArtBadge
@@ -144,21 +146,23 @@ fun LibraryScreen(r: LibraryHome) {
 @Composable
 fun FilterField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.FilterList) {
     val keyboard = LocalSoftwareKeyboardController.current
-    BasicTextField(value, onChange, modifier.fillMaxWidth().semantics { contentDescription = placeholder }, singleLine = true,
-        textStyle = T.body.copy(color = C.ink), cursorBrush = SolidColor(C.brass),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-        decorationBox = { field ->
-            Row(Modifier.clip(RoundedCornerShape(11.dp)).background(C.panel).border(1.dp, C.hairline, RoundedCornerShape(11.dp)).padding(horizontal = 12.dp).heightIn(min = 44.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(icon, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
-                Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) Text(placeholder, style = T.body, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.panel).border(1.dp, C.hairline, RoundedCornerShape(11.dp)).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(icon, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
+        BasicTextField(value, onChange, Modifier.weight(1f).semantics { hintText = placeholder }, singleLine = true,
+            textStyle = T.body.copy(color = C.ink), cursorBrush = SolidColor(C.brass),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+            decorationBox = { field ->
+                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(placeholder, style = T.body, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics {})
                     field()
                 }
-                if (value.isNotEmpty()) Icon(Icons.Filled.Cancel, "Clear", tint = C.inkMuted, modifier = Modifier.size(20.dp).clickable(role = Role.Button) { onChange("") })
-            }
-        })
+            })
+        if (value.isNotEmpty()) Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { onChange("") }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Cancel, "Clear", tint = C.inkMuted, modifier = Modifier.size(20.dp))
+        }
+    }
 }
 
 // ================= Shows
@@ -472,8 +476,8 @@ private fun FilmTile(f: MovieCard, tab: Int, perform: (String) -> Unit) {
             Box {
                 Poster(f.poster, Modifier.fillMaxWidth())
                 f.rating?.takeIf { tab == 1 }?.let { OnArtBadge("$it", Modifier.align(Alignment.TopEnd).padding(6.dp), icon = Icons.Filled.Star) }
-                HouseholdSummary.film(f)?.let { (_, people) ->
-                    Row(Modifier.align(Alignment.BottomStart).padding(5.dp), horizontalArrangement = Arrangement.spacedBy((-6).dp)) { people.take(3).forEach { Avatar(it, 20.dp, Modifier.border(1.5.dp, C.ground, CircleShape)) } }
+                HouseholdSummary.film(f)?.let { (text, people) ->
+                    Row(Modifier.named(text).align(Alignment.BottomStart).padding(5.dp), horizontalArrangement = Arrangement.spacedBy((-6).dp)) { people.take(3).forEach { Avatar(it, 20.dp, Modifier.border(1.5.dp, C.ground, CircleShape)) } }
                 }
             }
             Text(f.displayTitle, style = T.tile, color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)

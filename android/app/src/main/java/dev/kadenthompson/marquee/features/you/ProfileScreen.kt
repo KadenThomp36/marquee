@@ -103,6 +103,8 @@ import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.artUrl
 import dev.kadenthompson.marquee.design.grouped
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.design.named
+import dev.kadenthompson.marquee.design.tappable
 import dev.kadenthompson.marquee.features.common.NavRow
 import dev.kadenthompson.marquee.features.common.OnArtBadge
 import dev.kadenthompson.marquee.features.common.Rail
@@ -280,7 +282,7 @@ private fun Identity(p: ProfilePayload, isMe: Boolean, onSettings: () -> Unit, o
         }
         Column(Modifier.then(if (banner != null) Modifier.padding(top = 150.dp) else if (isMe) Modifier.statusBarsPadding().padding(top = 44.dp) else Modifier.padding(top = 12.dp)).padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.clickable(remember { MutableInteractionSource() }, indication = null, enabled = isMe, onClickLabel = "Change photo", role = Role.Button, onClick = onAvatar)) {
+                Box(if (isMe) Modifier.named("Change photo").clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onAvatar) else Modifier) {
                     Avatar(p.person, 84.dp, Modifier.border(3.dp, C.ground, CircleShape))
                     if (isMe) Box(Modifier.align(Alignment.BottomEnd).size(26.dp).clip(CircleShape).background(C.brassFill), contentAlignment = Alignment.Center) { Icon(Icons.Filled.CameraAlt, null, tint = C.brassOnFill, modifier = Modifier.size(14.dp)) }
                 }
@@ -318,7 +320,7 @@ private fun RecapTeaser(p: ProfilePayload, isMe: Boolean, open: (Int) -> Unit) {
     }
     Row(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().clip(RoundedCornerShape(16.dp))
         .background(Brush.linearGradient(listOf(DarkMq.velvet.copy(alpha = 0.55f).compositeOver(DarkMq.panel), DarkMq.panel))).border(1.dp, C.brassDim, RoundedCornerShape(16.dp))
-        .clickable(enabled = year != null, role = Role.Button) { year?.let(open) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        .tappable(year != null) { year?.let(open) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = T.body(17f, 800), color = MqColors.inkOnArt)
             detail?.let { Text(it, style = T.caption, color = MqColors.inkSoftOnArt) }
@@ -421,7 +423,7 @@ fun StatsSection(s: Stats, adv: AdvancedStats?) {
             val nav = LocalNav.current
             val max = s.topShows.maxOf { it.eps }.coerceAtLeast(1)
             s.topShows.take(8).forEach { t ->
-                Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = t.showId != null) { t.showId?.let { nav.push(ShowRoute(it)) } }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.clip(RoundedCornerShape(6.dp)).tappable(t.showId != null) { t.showId?.let { nav.push(ShowRoute(it)) } }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Poster(t.poster, Modifier.width(30.dp), radius = 4.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(t.title, style = T.body(13.5f, 600), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)

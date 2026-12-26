@@ -56,6 +56,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +71,7 @@ import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.design.named
 import dev.kadenthompson.marquee.model.ActiveSession
 import dev.kadenthompson.marquee.model.Person
 import dev.kadenthompson.marquee.model.ReadingItem
@@ -193,7 +195,7 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: (ShowCard)
         .semantics { contentDescription = "${show.displayTitle}. $episodeLine. ${show.watched} of ${show.aired} watched" }) {
         Poster(show.poster, Modifier.fillMaxSize(), radius = 16.dp)
         Box(Modifier.fillMaxSize().background(artScrim))
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 11.dp).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(show.displayTitle, style = T.body(14.5f, 700), color = MqColors.inkOnArt, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(episodeLine, style = T.body(11.5f, 600), color = MqColors.brassOnArt, maxLines = 2, overflow = TextOverflow.Ellipsis)
             subline?.let { Text(it, style = T.caption, color = MqColors.inkSoftOnArt, maxLines = 1) }
@@ -363,7 +365,7 @@ fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: ()
         OnArtBadge(if (live != null) "Live" else if (kind == ReadingKind.BOOK) "Book" else item.origin?.replaceFirstChar { it.uppercase() } ?: "Manga", Modifier.align(Alignment.TopStart).padding(9.dp), dot = live != null)
         CornerAction(
             if (live != null) Icons.Filled.Stop else if (plusable) Icons.Filled.Add else Icons.Filled.Tune,
-            if (live != null) "End the session on ${item.displayTitle}" else if (plusable) "Read one more chapter" else "Log progress",
+            if (live != null) "End the session on ${item.displayTitle}" else if (plusable) "Read one more chapter of ${item.displayTitle}" else "Log progress on ${item.displayTitle}",
             busy, Modifier.align(Alignment.TopEnd).padding(7.dp),
         ) {
             if (plusable) {
@@ -384,7 +386,7 @@ fun WatchlistRailCard(show: ShowCard) {
     Column(Modifier.width(MQ.tileWidth).clip(RoundedCornerShape(8.dp)).clickable { nav.push(ShowRoute(show.id)) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             Poster(show.poster, Modifier.fillMaxWidth())
-            show.household?.firstOrNull()?.let { Avatar(it.person, 20.dp, Modifier.align(Alignment.BottomStart).padding(5.dp).border(1.5.dp, C.ground, CircleShape)) }
+            show.household?.firstOrNull()?.let { Avatar(it.person, 20.dp, Modifier.named(HouseholdSummary.show(show)?.first ?: it.displayName).align(Alignment.BottomStart).padding(5.dp).border(1.5.dp, C.ground, CircleShape)) }
         }
         Text(show.displayTitle, style = T.tile, color = C.ink, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
         Text(sub, style = T.caption, color = C.inkMuted, maxLines = 1)
@@ -394,7 +396,7 @@ fun WatchlistRailCard(show: ShowCard) {
 @Composable
 fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String? = null, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        modifier.fillMaxWidth().mqPanel().clickable(onClick = onClick).padding(14.dp),
+        modifier.fillMaxWidth().mqPanel().clickable(role = Role.Button, onClick = onClick).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(icon, null, tint = C.brass, modifier = Modifier.size(22.dp))

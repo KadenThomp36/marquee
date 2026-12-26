@@ -64,6 +64,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +89,7 @@ import dev.kadenthompson.marquee.design.StaleFooter
 import dev.kadenthompson.marquee.design.StarRating
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.design.named
 import dev.kadenthompson.marquee.design.rememberPastTitle
 import dev.kadenthompson.marquee.features.common.ProgressBar
 import dev.kadenthompson.marquee.features.detail.AddToListChip
@@ -391,7 +394,7 @@ private fun SeasonBlockView(
 ) {
     val rot by animateFloatAsState(if (open) 90f else 0f, label = "r")
     Column(Modifier.fillMaxWidth().mqPanel().animateContentSize()) {
-        Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.fillMaxWidth().semantics { stateDescription = if (open) "Open" else "Closed" }.clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 14.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                 Icon(Icons.Filled.ChevronRight, null, tint = C.inkMuted, modifier = Modifier.size(16.dp).rotate(rot))
                 Text(name, style = T.body(14.5f, 700), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -399,7 +402,7 @@ private fun SeasonBlockView(
                 // Counted on what's aired: with a season still running, "Mark all" would have nothing left to do.
                 val canMark = b.episodes.any { !it.watched && it.hasAired(today) }
                 if (canMark || b.watchedCount > 0) Text(if (canMark) "Mark all" else "Unmark all", style = T.body(12f, 600), color = C.brass,
-                    modifier = Modifier.clip(CircleShape).background(C.brassSoft).clickable(role = Role.Button) { onMarkAll(canMark) }.padding(horizontal = 12.dp, vertical = 6.dp))
+                    modifier = Modifier.clip(CircleShape).background(C.brassSoft).named("${if (canMark) "Mark" else "Unmark"} all of $name").clickable(role = Role.Button) { onMarkAll(canMark) }.padding(horizontal = 12.dp, vertical = 6.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProgressBar(if (b.episodes.isNotEmpty()) b.watchedCount.toFloat() / b.episodes.size else 0f, Modifier.weight(1f))
@@ -466,10 +469,11 @@ private fun CustomEpisodesSheet(showId: Int, defaultSeason: Int, onDismiss: () -
             // 0 tells the server to add one episode per title.
             val howMany = count.toIntOrNull() ?: 0
             PrimaryButton("Add episodes", {
-                scope.launch {
+                if (runCatching { LocalDate.parse(air.trim()) }.isFailure) error = "Write the date like ${LocalDate.now()}."
+                else scope.launch {
                     busy = true
                     try {
-                        session.client?.send("show/$showId/episodes/custom", body("season" to seasonNumber, "count" to howMany, "titles" to titles, "air_date" to air))
+                        session.client?.send("show/$showId/episodes/custom", body("season" to seasonNumber, "count" to howMany, "titles" to titles, "air_date" to air.trim()))
                         onDone(); onDismiss()
                     } catch (e: Exception) { error = e.friendly } finally { busy = false }
                 }

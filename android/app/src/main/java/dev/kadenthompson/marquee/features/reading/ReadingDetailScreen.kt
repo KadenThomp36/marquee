@@ -59,6 +59,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,6 +121,7 @@ import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
 import dev.kadenthompson.marquee.session.say
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -253,7 +258,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                                 Segmented(opts.map { it.label }, opts.indexOf(current ?: ReadingState.WANT).coerceAtLeast(0), Modifier.weight(1f)) { requestState(opts[it]) }
                                 Box {
                                     var menu by remember { mutableStateOf(false) }
-                                    Box(Modifier.size(40.dp).mqPanel(9.dp).clickable { menu = true }, contentAlignment = Alignment.Center) { Icon(Icons.Filled.MoreHoriz, "More shelves", tint = C.inkSoft) }
+                                    Box(Modifier.size(40.dp).mqPanel(9.dp).clickable(role = Role.Button) { menu = true }, contentAlignment = Alignment.Center) { Icon(Icons.Filled.MoreHoriz, "More shelves", tint = C.inkSoft) }
                                     DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {
                                         ReadingState.secondary.forEach { o -> DropdownMenuItem({ Text(o.label) }, { menu = false; requestState(o) }, trailingIcon = { if (o == current) Icon(Icons.Filled.Check, null, tint = C.brass) }) }
                                     }
@@ -277,7 +282,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                                         total == null -> "$p" to kind.unit
                                         else -> "$p" to "of $total ${kind.unit}, $pct"
                                     }
-                                    Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Set your progress", role = Role.Button) { openProgress() }, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Set your progress", role = Role.Button) { openProgress() }.clearAndSetSemantics { contentDescription = "Progress: $shown $of"; role = Role.Button; onClick("Set your progress") { openProgress(); true } }, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                         Text(shown, style = T.body(24f, 700).copy(fontFeatureSettings = "tnum"), color = C.ink, modifier = Modifier.alignByBaseline())
                                         Text(of, style = T.sub, color = C.inkSoft, modifier = Modifier.alignByBaseline())
                                     }
@@ -305,7 +310,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                             }, icon = Icons.Filled.PlayArrow, busy = busy)
                             if (l == null) d.recentFolio?.let { FolioSyncedLine(it) }
                             if (kind == ReadingKind.BOOK && id != null) d.reading?.takeIf { it.minutes > 0 || d.sessions.isNotEmpty() }?.let { r ->
-                                Row(Modifier.fillMaxWidth().mqPanel().clickable { nav.push(BookStatsRoute(id)) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(Modifier.fillMaxWidth().mqPanel().clickable(role = Role.Button) { nav.push(BookStatsRoute(id)) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Icon(Icons.AutoMirrored.Filled.ShowChart, null, tint = C.brass)
                                     Column(Modifier.weight(1f)) {
                                         Text("Reading stats", style = T.body(15f, 700), color = C.ink)
@@ -368,7 +373,7 @@ fun ReadingDetailScreen(kindKey: String, itemId: Int, preview: Boolean) {
                             if (d.tracked) ChipButton("Remove", Icons.Filled.Delete, destructive = true) { confirmRemove = true }
                         }
                     }
-                    if (d.tracked && id != null) ReviewsSection(kind.path, id.toLong(), st?.readingState == ReadingState.FINISHED)
+                    if (d.tracked && id != null) ReviewsSection(kind.path, id.toLong(), st?.readingState == ReadingState.FINISHED, done = "finished")
                 })
             }
             data.error != null -> Box(Modifier.padding(pad)) { ErrorState(data.error!!) { data.refresh() } }
@@ -525,7 +530,7 @@ fun SessionEditorSheet(e: ReadingSession, total: Int?, onDismiss: () -> Unit, on
                 OutlinedTextField(to, { to = it.filter(Char::isDigit) }, Modifier.weight(1f), label = { Text("To${total?.let { " (of $it)" } ?: ""}") }, singleLine = true, keyboardOptions = numbers, colors = mqFieldColors())
             }
             error?.let { Text(it, style = T.caption, color = C.velvet) }
-            PrimaryButton("Save", { send(body("date" to date, "minutes" to minutes.toIntOrNull(), "from" to from.toIntOrNull(), "to" to to.toIntOrNull())) }, busy = busy)
+            PrimaryButton("Save", { if (runCatching { LocalDate.parse(date.trim()) }.isFailure) error = "Write the date like ${LocalDate.now()}." else send(body("date" to date.trim(), "minutes" to minutes.toIntOrNull(), "from" to from.toIntOrNull(), "to" to to.toIntOrNull())) }, busy = busy)
             ChipButton("Delete sitting", Icons.Filled.Delete, modifier = Modifier.align(Alignment.CenterHorizontally), destructive = true, enabled = !busy) { confirmDelete = true }
         }
     }
@@ -548,8 +553,8 @@ private fun RematchSheet(bookId: Int, onDismiss: () -> Unit, onDone: () -> Unit)
             SheetTitle("Wrong book?", onClose = onDismiss)
             error?.let { Box(Modifier.padding(horizontal = MQ.gutter).padding(bottom = 10.dp)) { ErrorLine(it) } }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Pick the right edition from Hardcover. Your progress and sittings stay.", style = T.caption, color = C.inkMuted)
                 val r = m
+                if (r?.results?.isNotEmpty() == true) Text("Pick the right edition from Hardcover. Your progress and sittings stay.", style = T.caption, color = C.inkMuted)
                 if (r == null) { if (error == null) LoadingList(2) } else if (r.results.isEmpty()) Text(if (r.unavailable == true) "Hardcover didn’t answer. Try again in a bit." else "No other matches found.", style = T.sub, color = C.inkMuted)
                 else r.results.forEach { b ->
                     val cur = b.hcId == r.current

@@ -16,7 +16,6 @@ data class FolioIntegration(
     val devices: List<FolioDevice> = emptyList(),
     val waiting: List<FolioWaiting>? = null,
     val imported: FlexInt = null,
-    val title: String? = null,
 )
 
 @Serializable
@@ -31,6 +30,8 @@ data class FolioWaiting(
     val nextAttemptAt: String? = null,
     val reason: String? = null,
 ) {
+    /** Why it's still waiting. The server sends a code word. */
+    val why get() = when (reason) { null -> null; "no match" -> "no match found"; "unavailable" -> "Hardcover didn’t answer"; else -> reason }
     val byline get() = if (authors.isEmpty()) isbn?.let { "ISBN $it" } ?: "No author in the file" else authors.joinToString(", ")
 }
 

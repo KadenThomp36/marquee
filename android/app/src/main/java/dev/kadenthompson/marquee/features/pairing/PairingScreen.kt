@@ -59,8 +59,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -193,7 +195,7 @@ fun PairingScreen() {
                             Step.ADDRESS -> {
                                 Label("Server address")
                                 val fr = remember { FocusRequester() }
-                                MqField(address, { address = it }, "marquee.example.com", Modifier.focusRequester(fr).testTag("pairing.address").semantics { contentDescription = "Server address" },
+                                MqField(address, { address = it }, "marquee.example.com", Modifier.focusRequester(fr).testTag("pairing.address").semantics { hintText = "Server address" },
                                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
                                     onGo = { if (address.isNotBlank()) connect() })
                                 LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
@@ -209,9 +211,9 @@ fun PairingScreen() {
                             Step.SIGN_IN -> {
                                 ConnectedChip(host) { back() }
                                 Label("Username")
-                                MqField(username, { username = it }, "", Modifier.semantics { contentType = ContentType.Username; contentDescription = "Username" }, keyboard = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
+                                MqField(username, { username = it }, "", Modifier.semantics { contentType = ContentType.Username; hintText = "Username" }, keyboard = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
                                 Label("Password")
-                                MqField(password, { password = it }, "", Modifier.semantics { contentType = ContentType.Password; contentDescription = "Password" }, secret = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onGo = { signIn() })
+                                MqField(password, { password = it }, "", Modifier.semantics { contentType = ContentType.Password; hintText = "Password" }, secret = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onGo = { signIn() })
                                 DeviceNameField(deviceName) { deviceName = it }
                                 PrimaryButton("Sign in", { signIn() }, Modifier.padding(top = 4.dp), enabled = username.isNotEmpty() && password.isNotEmpty(), busy = busy)
                                 QuietButton("Use a pairing code instead", { error = null; step = Step.CODE }, Modifier.align(Alignment.CenterHorizontally))
@@ -255,7 +257,7 @@ private fun MqField(
 ) {
     OutlinedTextField(
         value, onChange, modifier.fillMaxWidth(), singleLine = true, textStyle = T.body.copy(color = C.ink),
-        placeholder = { Text(placeholder, style = T.body, color = C.inkMuted) },
+        placeholder = if (placeholder.isEmpty()) null else ({ Text(placeholder, style = T.body, color = C.inkMuted, modifier = Modifier.clearAndSetSemantics {}) }),
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = keyboard, keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }, onDone = { onGo?.invoke() }),
         shape = RoundedCornerShape(11.dp),
@@ -270,7 +272,7 @@ private fun MqField(
 private fun DeviceNameField(value: String, onChange: (String) -> Unit) {
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Label("Device name")
-        MqField(value, onChange, "", Modifier.semantics { contentDescription = "Name this device" }, keyboard = KeyboardOptions(imeAction = ImeAction.Done))
+        MqField(value, onChange, "", Modifier.semantics { hintText = "Device name" }, keyboard = KeyboardOptions(imeAction = ImeAction.Done))
     }
 }
 
@@ -312,7 +314,7 @@ private fun CodeField(code: String, onChange: (String) -> Unit) {
     BasicTextField(
         value = code,
         onValueChange = { onChange(it.filter(Char::isDigit).take(6)) },
-        modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("pairing.code").semantics { contentDescription = "Pairing code, six digits" },
+        modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("pairing.code").semantics { hintText = "Pairing code, six digits" },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
         singleLine = true,
         decorationBox = { _ ->

@@ -116,6 +116,8 @@ import dev.kadenthompson.marquee.design.StarRating
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.artUrl
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.design.named
+import dev.kadenthompson.marquee.design.tappable
 import dev.kadenthompson.marquee.features.requests.ErrorLine
 import dev.kadenthompson.marquee.features.requests.SheetTitle
 import dev.kadenthompson.marquee.model.ArtworkResponse
@@ -170,7 +172,7 @@ fun WhereToWatch(providers: WatchProviders?, isOnPlex: Boolean) {
     val rot by animateFloatAsState(if (expanded) 90f else 0f, label = "r")
     DetailSection("Where to watch") {
         Column(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp).animateContentSize()) {
-            Row(Modifier.fillMaxWidth().clickable(enabled = groups.isNotEmpty(), role = Role.Button) { expanded = !expanded }.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().tappable(groups.isNotEmpty()) { expanded = !expanded }.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(if (isOnPlex) Icons.Filled.LiveTv else Icons.Filled.ConfirmationNumber, null, tint = if (isOnPlex) C.plex else C.brass, modifier = Modifier.size(20.dp))
                 Text(summary, style = T.body(14f, 700), color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (groups.isNotEmpty()) Icon(Icons.Filled.ChevronRight, if (expanded) "Hide" else "Show all", tint = C.inkMuted, modifier = Modifier.rotate(rot))
@@ -442,7 +444,7 @@ private fun SeasonTile(label: String, avg: Double?, selected: Boolean, onClick: 
 
 /** Household reviews and the community's, veiled until you've watched it. */
 @Composable
-fun ReviewsSection(itemType: String, itemId: Long, earned: Boolean) {
+fun ReviewsSection(itemType: String, itemId: Long, earned: Boolean, done: String = "watched") {
     val session = LocalSession.current
     val scope = session.scope
     val snackbar = LocalSnackbar.current
@@ -479,14 +481,14 @@ fun ReviewsSection(itemType: String, itemId: Long, earned: Boolean) {
                 }
                 val others = reviews.filter { !it.mine }
                 if (others.isNotEmpty()) {
-                    if (hiding) SpoilerCover(if (others.size == 1) "1 review" else "${others.size} reviews") { revealed = true }
+                    if (hiding) SpoilerCover(if (others.size == 1) "1 review" else "${others.size} reviews", done) { revealed = true }
                     else others.forEach { r -> ReviewCard(r, onReply = { replyTo = r }) }
                 }
             }
         }
         if (external.isNotEmpty()) DetailSection("From the community", "${external.size}") {
             Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (hiding) SpoilerCover(if (external.size == 1) "1 comment" else "${external.size} comments") { revealed = true }
+                if (hiding) SpoilerCover(if (external.size == 1) "1 comment" else "${external.size} comments", done) { revealed = true }
                 else {
                     external.take(if (allExternal) external.size else 5).forEach { ExternalReviewCard(it) }
                     if (external.size > 5 && !allExternal) ChipButton("Show all ${external.size}") { allExternal = true }
@@ -519,11 +521,11 @@ fun ReviewsSection(itemType: String, itemId: Long, earned: Boolean) {
 
 /** Stands in for something that gives the story away: what it is, and a way to see it anyhow. */
 @Composable
-fun SpoilerCover(what: String, onReveal: () -> Unit) {
+fun SpoilerCover(what: String, done: String = "watched", onReveal: () -> Unit) {
     Row(Modifier.fillMaxWidth().mqPanel().padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Filled.VisibilityOff, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
-        Text("$what hidden until you've watched it", style = T.sub, color = C.inkSoft, modifier = Modifier.weight(1f))
-        ChipButton("Show", onClick = onReveal)
+        Text("$what hidden until you've $done it", style = T.sub, color = C.inkSoft, modifier = Modifier.weight(1f))
+        ChipButton("Show", modifier = Modifier.named("Show ${what.replaceFirstChar { it.lowercase() }}"), onClick = onReveal)
     }
 }
 
