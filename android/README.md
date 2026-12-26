@@ -63,7 +63,7 @@ update themselves from the server they're paired with. To ship a new build, bump
 android/publish.sh "One line about what's new"
 ```
 
-It builds on dev CT 129 (JDK 21, `/opt/android-sdk`, release keystore in
+It builds on the dev box (JDK 21, `/opt/android-sdk`, release keystore in
 `/root/.marquee-signing/`), refuses an APK not signed with the pinned release
 certificate or not newer than the live one, and drops `marquee.apk` + `latest.json` into
 `/opt/marquee/data/android/` on the server. The server serves them at
