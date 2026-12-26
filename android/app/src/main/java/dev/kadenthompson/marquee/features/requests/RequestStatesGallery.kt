@@ -52,7 +52,7 @@ fun RequestStatesGallery() {
     ScreenScaffold("Request states", { nav.popBackStack() }) { pad ->
         if (!BuildConfig.DEBUG) return@ScreenScaffold
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = pad.calculateTopPadding()).padding(MQ.gutter), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Label("Films and TV (Overseerr)")
+            Label("Movies and TV (Overseerr)")
             samples.forEach { (label, s) -> Text(label, style = T.caption, color = C.inkMuted); RequestButton(s) { sheet = true } }
             Label("Books (Shelfmark)")
             BookRequestPhase.entries.forEach { PhasePill(it) }

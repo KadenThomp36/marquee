@@ -14,6 +14,7 @@ import dev.kadenthompson.marquee.model.Celebration
 import dev.kadenthompson.marquee.model.CelebrationsResponse
 import dev.kadenthompson.marquee.model.ListMembership
 import dev.kadenthompson.marquee.model.MeResponse
+import dev.kadenthompson.marquee.model.OverseerrAccount
 import dev.kadenthompson.marquee.model.Person
 import dev.kadenthompson.marquee.model.RequestConfig
 import dev.kadenthompson.marquee.model.UserFeatures
@@ -58,6 +59,8 @@ class Session(private val context: Context) {
     private var checkedCelebrations = -5_000L
     var listMembership by mutableStateOf<Map<String, Int>>(emptyMap()); private set
     var requestConfig by mutableStateOf<RequestConfig?>(null); private set
+    /** The Overseerr account requests are made with, or why there isn't one. */
+    var requestAccount by mutableStateOf<OverseerrAccount?>(null); private set
     var bookRequestConfig by mutableStateOf<BookRequestConfig?>(null); private set
     /** Bumped whenever an episode is marked somewhere Home can't see, so it refetches. */
     var watchRevision by mutableIntStateOf(0); private set
@@ -146,6 +149,7 @@ class Session(private val context: Context) {
         me = null
         listMembership = emptyMap()
         requestConfig = null
+        requestAccount = null
         bookRequestConfig = null
         celebrationQueue.clear()
         celebrated.clear()
@@ -170,6 +174,12 @@ class Session(private val context: Context) {
         val c = client ?: return
         if (requestConfig != null) return
         requestConfig = runCatching { c.get<RequestConfig>("request/config") }.getOrNull()
+    }
+
+    suspend fun loadRequestAccount() {
+        val c = client ?: return
+        if (requestConfig?.enabled != true) return
+        runCatching { c.get<OverseerrAccount>("overseerr/me") }.onSuccess { requestAccount = it }
     }
 
     suspend fun loadBookRequestConfig(force: Boolean = false) {

@@ -95,6 +95,7 @@ import dev.kadenthompson.marquee.model.RequestDownload
 import dev.kadenthompson.marquee.model.RequestState
 import dev.kadenthompson.marquee.model.RequestStatus
 import dev.kadenthompson.marquee.model.SeasonRequestState
+import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
@@ -167,7 +168,12 @@ fun rememberRequestTracker(itemType: String, itemId: Int): RequestTracker {
     val session = LocalSession.current
     val scope = rememberCoroutineScope()
     val tracker = remember(itemType, itemId) { RequestTracker(session, scope, itemType, itemId) }
-    LaunchedEffect(tracker) { session.loadRequestConfig(); tracker.refresh() }
+    LaunchedEffect(tracker) {
+        session.loadRequestConfig()
+        // Known before the request sheet opens, so it doesn't show a form that would be refused.
+        launch { if (session.requestAccount?.linked != true) session.loadRequestAccount() }
+        tracker.refresh()
+    }
     // Keyed on isBusy so a request made from the sheet starts the polling too.
     LaunchedEffect(tracker, tracker.status?.isBusy) { while (tracker.status?.isBusy == true) { delay(8000); tracker.refresh() } }
     return tracker
@@ -295,6 +301,12 @@ private fun SeasonStrip(seasons: List<SeasonRequestState>) {
     }
 }
 
+/** What to say when a request fails. If it's because of the person's account, the sheet explains that itself. */
+private suspend fun refusal(session: Session, e: Exception): String? {
+    if (e is ApiError.Http) session.loadRequestAccount()
+    return e.friendly.takeIf { session.requestAccount?.isBlocked != true }
+}
+
 /** Season picker + request details for a show. Delete lives in the details panel. With a [sample], nothing reaches the server. */
 @Composable
 fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit, sample: RequestDetail? = null, onDone: suspend () -> Unit) {
@@ -304,6 +316,9 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
     val seasons = status.seasons ?: emptyList()
     val selectable = seasons.filter { it.isSelectable }
     var selected by remember { mutableStateOf(setOf<Int>()) }
+    val account = session.requestAccount
+    val blocked = sample == null && account?.isBlocked == true
+    LaunchedEffect(Unit) { if (sample == null) session.loadRequestAccount() }
     var busy by remember { mutableStateOf(false) }
     var confirmed by remember { mutableStateOf<List<Int>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -319,7 +334,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
             if (sample == null) c.send("request", body("item_type" to "show", "item_id" to showId, "seasons" to nums))
             selected = emptySet(); confirmed = nums
             onDone(); scope.launch { delay(1600); sheet.hide(); onDismiss() }
-        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+        } catch (e: Exception) { failure = refusal(session, e) } finally { busy = false }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
@@ -348,8 +363,9 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                         if (counts.isNotEmpty()) Text(counts.joinToString(", "), style = T.caption, color = C.inkMuted)
                     }
                     RequestDetailsPanel("show", showId, sample, onChanged = onDone)
+                    if (blocked && selectable.isNotEmpty()) RequestBlocked(account!!)
                     if (seasons.isNotEmpty()) Label("Seasons")
-                    if (selectable.isNotEmpty()) Row(
+                    if (selectable.isNotEmpty() && !blocked) Row(
                         Modifier.fillMaxWidth().mqPanel(16.dp).toggleable(all, role = Role.Checkbox) { selected = if (all) emptySet() else selectable.map { it.number }.toSet(); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
                             .padding(horizontal = 15.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -360,28 +376,30 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                     }
                     if (seasons.isNotEmpty()) Column(Modifier.fillMaxWidth().mqPanel(16.dp)) {
                         seasons.forEachIndexed { i, s ->
-                            val isSel = s.number in selected
+                            val canPick = s.isSelectable && !blocked
+                            val isSel = canPick && s.number in selected
                             Row(
                                 Modifier.fillMaxWidth().background(if (isSel) C.brassSoft else Color.Transparent)
-                                    .toggleable(isSel, enabled = s.isSelectable, role = Role.Checkbox) { selected = if (isSel) selected - s.number else selected + s.number; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+                                    .then(if (!canPick) Modifier else Modifier.toggleable(isSel, role = Role.Checkbox) { selected = if (isSel) selected - s.number else selected + s.number; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) })
                                     .padding(horizontal = 15.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                if (s.isSelectable) Icon(if (isSel) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, null, tint = if (isSel) C.brass else C.hairlineBold, modifier = Modifier.size(22.dp))
+                                if (canPick) Icon(if (isSel) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, null, tint = if (isSel) C.brass else C.hairlineBold, modifier = Modifier.size(22.dp))
                                 else Icon(s.state.icon, null, tint = s.state.tone.color(), modifier = Modifier.size(22.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("Season ${s.number}", style = T.body(15f, 700), color = C.ink)
                                     Text(listOfNotNull("${s.episodes} episode${if (s.episodes == 1) "" else "s"}",
                                         if (s.state == RequestState.DOWNLOADING) RequestEta.readable(s.eta) else null).joinToString(", "), style = T.caption, color = C.inkMuted)
                                 }
-                                if (!s.isSelectable) SeasonRequestPill(s)
+                                if (!canPick) SeasonRequestPill(s)
                             }
                             if (i < seasons.lastIndex) HorizontalDivider(Modifier.padding(start = 50.dp), color = C.hairline)
                         }
                     }
-                    failure?.let { ErrorLine(it) }
                 }
-                if (selectable.isNotEmpty()) PrimaryButton(
+                // Outside the scrolling part, so it's seen next to the button that failed.
+                failure?.let { Box(Modifier.padding(horizontal = MQ.gutter).padding(top = 6.dp)) { ErrorLine(it) } }
+                if (selectable.isNotEmpty() && !blocked) PrimaryButton(
                     when { selected.isEmpty() -> "Pick seasons to request"; selected.size == 1 -> "Request season ${selected.first()}"; else -> "Request ${selected.size} seasons" },
                     { request() }, Modifier.padding(horizontal = MQ.gutter, vertical = 10.dp), enabled = selected.isNotEmpty(), busy = busy,
                 )
@@ -404,13 +422,16 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
     var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shown = status.shownState
+    val account = session.requestAccount
+    val blocked = account?.isBlocked == true
+    LaunchedEffect(Unit) { session.loadRequestAccount() }
     fun request() = session.scope.launch {
         val c = session.client ?: return@launch
         busy = true; failure = null
         try {
             c.send("request", body("item_type" to "movie", "item_id" to movieId))
             sent = true; onDone(); scope.launch { delay(1600); sheet.hide(); onDismiss() }
-        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+        } catch (e: Exception) { failure = refusal(session, e) } finally { busy = false }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Box {
@@ -429,10 +450,12 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
                         RequestState.UNKNOWN -> "Try again in a bit."
                         else -> null
                     }?.let { Text(it, style = T.sub, color = C.inkSoft) }
+                    if (blocked && status.state == RequestState.NONE) RequestBlocked(account!!)
                     RequestDetailsPanel("movie", movieId, onChanged = onDone)
-                    failure?.let { ErrorLine(it) }
                 }
-                if (status.state == RequestState.NONE) PrimaryButton("Request this film", { request() }, Modifier.padding(horizontal = MQ.gutter, vertical = 10.dp), busy = busy)
+                // Outside the scrolling part, so it's seen next to the button that failed.
+                failure?.let { Box(Modifier.padding(horizontal = MQ.gutter).padding(top = 6.dp)) { ErrorLine(it) } }
+                if (status.state == RequestState.NONE && !blocked) PrimaryButton("Request this movie", { request() }, Modifier.padding(horizontal = MQ.gutter, vertical = 10.dp), busy = busy)
             }
             if (sent) Box(Modifier.matchParentSize()) { RequestConfirmation("Requested", "Overseerr will fetch it and put it on Plex.") }
         }

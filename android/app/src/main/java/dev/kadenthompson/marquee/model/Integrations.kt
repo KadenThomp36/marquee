@@ -13,8 +13,17 @@ data class OverseerrAccount(
     val enabled: Boolean = false,
     val linked: FlexBool = null,
     val account: String? = null,
+    /** Why there's no account to request with: newer servers send one of these as well as the words. */
+    val problem: String? = null,
     val reason: String? = null,
-)
+) {
+    /** The server refuses requests from this person. */
+    val isBlocked get() = enabled && linked == false
+    /** Linking Plex would help. Older servers don't say, so it's offered. */
+    val canLink get() = isBlocked && (problem == null || problem == NOT_LINKED)
+
+    companion object { const val NOT_LINKED = "plex_not_linked"; const val NOT_IN_OVERSEERR = "not_in_overseerr"; const val UNAVAILABLE = "unavailable" }
+}
 
 enum class RequestState(val key: String, val pillLabel: String) {
     NONE("none", "Not on Plex"),
