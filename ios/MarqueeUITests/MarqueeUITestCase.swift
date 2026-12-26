@@ -60,11 +60,18 @@ class MarqueeUITestCase: XCTestCase {
             for host in [app, springboard] {
                 for label in ["Not Now", "Not now", "Never for This Website"] {
                     let button = host!.buttons[label]
-                    if button.waitForExistence(timeout: 2), button.isHittable {
+                    guard button.waitForExistence(timeout: 2) else { continue }
+                    if host!.sheets["Save Password?"].exists {
+                        // Near its top: at large text sizes the rest is cut off, and a tap
+                        // in the middle lands on the prompt's edge and does nothing.
+                        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+                    } else if button.isHittable {
                         button.tap()
-                        sleep(1)
-                        return
+                    } else {
+                        continue
                     }
+                    sleep(1)
+                    return
                 }
             }
         }
