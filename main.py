@@ -811,16 +811,17 @@ def _hc_dedupe(rows, by_position=False):
 def openlibrary(path, **params):
     """The JSON answer, {} when Open Library has no such record, None when it is unreachable."""
     def fetch():
-        for attempt in range(3):
+        attempts, timeout = (1, 8) if _in_request.get() else (3, 20)
+        for attempt in range(attempts):
             try:
                 r = httpx.get(f"https://openlibrary.org{path}", params=params,
-                              timeout=20, headers=OL_UA, follow_redirects=True)
+                              timeout=timeout, headers=OL_UA, follow_redirects=True)
                 if r.status_code == 404:
                     return {}
                 r.raise_for_status()
                 return r.json()
             except (httpx.HTTPError, ValueError):
-                if attempt == 2:
+                if attempt + 1 == attempts:
                     return None
                 time.sleep(1 + attempt)
     return _cached_get(f"ol:{path}:{sorted(params.items())}", fetch)
@@ -4529,11 +4530,11 @@ def _fanout(core, fetch, thin=5, extra=2):
     first = [core]
     if len(words) > 1 and len(words[-1]) <= 3:
         first.append(" ".join(words[:-1]))
-    batches = list(_search_pool.map(lambda iv: fetch(iv[1], iv[0] == 0), enumerate(first)))
+    batches = _parallel(lambda iv: fetch(iv[1], iv[0] == 0), list(enumerate(first)), _search_pool)
     if sum(len(b) for b in batches) < thin:
         asked = {v.lower() for v in first}
         more = [v for v in _q_variants(core) if v.lower() not in asked][:extra]
-        batches += list(_search_pool.map(lambda v: fetch(v, False), more))
+        batches += _parallel(lambda v: fetch(v, False), more, _search_pool)
     return batches
 
 
@@ -4553,7 +4554,7 @@ def _search_score(q, titles, pop, year=None):
     # that merely shares one word ("Thief: The Dark Project" for "project hail") must not
     # outrank the thing typed
     s = m + (800 if m >= 300 else 300) * pop
-    raw =re.sub(r"[^a-z0-9]+", " ", core.lower()).strip()
+    raw = re.sub(r"[^a-z0-9]+", " ", core.lower()).strip()
     if raw and any(re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip() == raw for t in titles):
         # word for word as typed; worth a lot when they bothered to type "The" (The Room,
         # not Room), little otherwise (Breaking Bad still beats a film called Breaking)
@@ -5236,11 +5237,14 @@ def _ol_chapters_for(b):
     if "toc" in det or time.time() - _toc_tried.get(b["id"], 0) < 600:
         return det.get("toc") or [], det
     olid = b["olid"]
-    if not olid:                          # Hardcover book — find an OL work by title+author
-        doc = _ol_match(b["title"] or "", b["author"] or "")
-        olid = doc["key"].rsplit("/", 1)[-1] if doc else None
-    toc = _ol_toc(olid) if olid else []
-    if toc is None or (not olid and openlibrary("/search.json", limit=1, fields="key", q="dune") is None):
+    try:
+        if not olid:                      # Hardcover book — find an OL work by title+author
+            doc = _ol_match(b["title"] or "", b["author"] or "")
+            olid = doc["key"].rsplit("/", 1)[-1] if doc else None
+        toc = _ol_toc(olid) if olid else []
+    except httpx.HTTPError:
+        toc = None
+    if toc is None:
         _toc_tried[b["id"]] = time.time()
         return [], det
     det["toc"] = toc
@@ -5378,9 +5382,11 @@ def manga_detail(manga_id: int, user=Depends(current_user)):
         if st and not det.get("chlist"):   # lazy chapter-list fetch; retry while empty
             det["chlist"] = mangadex_chlist(manga_id, m["title"] or "", m["chapters"])
             new_total = max([n for n, _ in det["chlist"]], default=None)
-            with db() as con:
-                con.execute("UPDATE manga SET details=?, chapters=COALESCE(chapters,?) WHERE id=?",
-                            (json.dumps(det), new_total, manga_id))
+            if det["chlist"]:
+                with db() as con:
+                    con.execute("""UPDATE manga SET details=json_set(COALESCE(details,'{}'),'$.chlist',json(?)),
+                        chapters=COALESCE(chapters,?) WHERE id=?""",
+                        (json.dumps(det["chlist"]), new_total, manga_id))
             if not m["chapters"] and new_total:
                 m = dict(m); m["chapters"] = new_total
         item = {k: m[k] for k in m.keys() if k != "details"}
@@ -6948,7 +6954,7 @@ def fetch_person(person_id):
 
 @app.get("/api/discover")
 def discover(user=Depends(current_user)):
-    return _cached_get(f"discover:{user['id']}", lambda: build_discover(user["id"]))
+    return build_discover(user["id"])
 
 
 def build_discover(uid):
@@ -6982,21 +6988,32 @@ def build_discover(uid):
                  "poster": img(r.get("poster_path")), "vote": round(r.get("vote_average") or 0, 1)}
                 for r in (res or {}).get("results", []) if r["id"] not in have_movies][:14]
 
-    sections = []
-    sections.append({"title": "Trending shows this week", "items": tv_items(tmdb("/trending/tv/week"))})
-    for s in seeds:
-        recs = tv_items(tmdb(f"/tv/{s['id']}/recommendations"))
-        if recs:
-            sections.append({"title": f"Because you watched {s['title']}", "items": recs})
-    sections.append({"title": "Popular right now", "items": movie_items(tmdb("/movie/popular"))})
-    sections.append({"title": "Trending films", "items": movie_items(tmdb("/trending/movie/week"))})
-    # vote_count threshold keeps these to recognizable, widely-rated titles
-    sections.append({"title": "Acclaimed television", "items": tv_items(tmdb(
-        "/discover/tv", sort_by="vote_average.desc", **{"vote_count.gte": 800},
-        without_genres="10767,10763"))})
-    sections.append({"title": "Critically adored films", "items": movie_items(tmdb(
-        "/discover/movie", sort_by="vote_average.desc", **{"vote_count.gte": 4000}))})
-    return {"sections": [s for s in sections if s["items"]]}
+    # TMDB's answers are the same for everyone and cached; what each member already has is
+    # taken out afterwards, so something just added stops being suggested straight away
+    rails = [("Trending shows this week", tv_items, "/trending/tv/week", {})]
+    rails += [(f"Because you watched {s['title']}", tv_items, f"/tv/{s['id']}/recommendations", {}) for s in seeds]
+    rails += [("Popular right now", movie_items, "/movie/popular", {}),
+              ("Trending films", movie_items, "/trending/movie/week", {}),
+              # vote_count threshold keeps these to recognizable, widely-rated titles
+              ("Acclaimed television", tv_items, "/discover/tv",
+               {"sort_by": "vote_average.desc", "vote_count.gte": 800, "without_genres": "10767,10763"}),
+              ("Critically adored films", movie_items, "/discover/movie",
+               {"sort_by": "vote_average.desc", "vote_count.gte": 4000})]
+    down = []
+
+    def ask(rail):
+        _, _, path, params = rail
+        try:
+            return _cached_get(f"disc:{path}", lambda: tmdb(path, **params))
+        except httpx.HTTPError as e:
+            down.append(e)
+            return None
+    sections = [{"title": title, "items": items(res)}
+                for (title, items, _, _), res in zip(rails, _parallel(ask, rails))]
+    sections = [s for s in sections if s["items"]]
+    if down and not sections:
+        raise down[0]
+    return {"sections": sections}
 
 
 # ---------------------------------------------------------------- stats
@@ -7076,11 +7093,11 @@ def compute_stats(uid):
         shows_n = con.execute("SELECT COUNT(*) c FROM follows WHERE user_id=?", (uid,)).fetchone()["c"]
         monthly = con.execute("""
           SELECT substr(watched_at,1,7) ym, COUNT(*) c FROM watches WHERE user_id=?
-            AND watched_at >= date('now','-23 months','start of month') GROUP BY ym
+            AND watched_at >= date('now','localtime','start of month','-23 months') GROUP BY ym
           UNION ALL
           SELECT substr(watched_at,1,7) ym, COUNT(*) c FROM movie_states WHERE user_id=?
             AND state='watched' AND watched_at IS NOT NULL
-            AND watched_at >= date('now','-23 months','start of month') GROUP BY ym""",
+            AND watched_at >= date('now','localtime','start of month','-23 months') GROUP BY ym""",
           (uid, uid)).fetchall()
         agg = {}
         for r in monthly:
@@ -7635,6 +7652,8 @@ def _recap_payload(con, uid, year, preview):
 
 @app.get("/api/recap/{year}")
 def recap(year: int, preview: int = 0, user=Depends(current_user)):
+    if not 1 <= year <= 9998:
+        raise HTTPException(404, "no recap for that year")
     with db() as con:
         return _recap_payload(con, user["id"], year, bool(preview and user["is_admin"]))
 
@@ -7650,6 +7669,8 @@ def recap_seen_mark(year: int, user=Depends(current_user)):
 
 @app.get("/api/profile/{username}/recap/{year}")
 def recap_public(username: str, year: int, user=Depends(current_user)):
+    if not 1 <= year <= 9998:
+        raise HTTPException(404, "no recap for that year")
     with db() as con:
         u = resolve_member(con, username)
         d = _recap_payload(con, u["id"], year, False)
@@ -7923,6 +7944,7 @@ def _ol_match(title, author):
         attempts.append({"title": t.split(":")[0].strip(), "author": surname}
                         if surname else {"q": t.split(":")[0].strip()})
     attempts.append({"q": f"{t} {author}".strip()})
+    unanswered = False
     for params in attempts:
         d = openlibrary("/search.json", limit=1,
                         fields="key,title,author_name,first_publish_year,cover_i,number_of_pages_median",
@@ -7930,6 +7952,9 @@ def _ol_match(title, author):
         docs = (d or {}).get("docs") or []
         if docs:
             return docs[0]
+        unanswered = unanswered or d is None
+    if unanswered:
+        raise httpx.ConnectError("Open Library isn't answering")
     return None
 
 
@@ -7961,12 +7986,16 @@ def _import_goodreads(uid, raw):
                     item["pages"] = int(r["Number of Pages"])
                 gr_rating = int(r["My Rating"]) * 2 if (r.get("My Rating") or "").strip().isdigit() \
                     and int(r["My Rating"]) > 0 else None
-                date_read = (r.get("Date Read") or "").strip().replace("/", "-") or None  # plain date, no tz shift
+                try:                 # plain date, no tz shift
+                    date_read = date_or_none((r.get("Date Read") or "").strip().replace("/", "-"))
+                except HTTPException:
+                    date_read = None
                 with db() as con:
                     bid = upsert_book(con, item)
                     con.execute("""INSERT INTO book_states(user_id,book_id,state,progress,rating,
                         started_at,finished_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
                         ON CONFLICT(user_id,book_id) DO UPDATE SET state=excluded.state,
+                          progress=MAX(COALESCE(book_states.progress,0), COALESCE(excluded.progress,0)),
                           rating=COALESCE(excluded.rating, book_states.rating),
                           finished_at=COALESCE(excluded.finished_at, book_states.finished_at),
                           updated_at=excluded.updated_at""",
@@ -8071,8 +8100,9 @@ _plex_accounts = {"at": 0, "map": {}}
 
 
 def plex_get(path, token, **params):
-    r = httpx.get(f"{PLEX_URL}{path}", params={**params, "X-Plex-Token": token},
-                  headers={"Accept": "application/json"}, timeout=20)
+    # the token goes in a header: in the URL it would end up in every error message
+    r = httpx.get(f"{PLEX_URL}{path}", params=params,
+                  headers={"Accept": "application/json", "X-Plex-Token": token}, timeout=20)
     r.raise_for_status()
     return r.json()
 
@@ -8083,27 +8113,30 @@ def plex_owner_token(con):
     return r["plex_token"] if r else None
 
 
-def plex_account_map(token):
-    """plex accountID -> plex username (owner id 1 + real id + friends). cached 12h."""
-    if time.time() - _plex_accounts["at"] < 43200 and _plex_accounts["map"]:
+def plex_account_map(token, refresh=False):
+    """plex accountID -> plex username (owner id 1 + real id + friends). Cached 12h, or ten
+    minutes when `refresh` asks again. Raises httpx.HTTPError when plex.tv can't say and
+    nothing is cached: a partial map would pass someone's plays over for good."""
+    age = time.time() - _plex_accounts["at"]
+    if _plex_accounts["map"] and age < (600 if refresh else 43200):
         return _plex_accounts["map"]
-    m = {}
     with db() as con:
-        cid = plex_client_id(con)
+        headers = {**plex_headers(plex_client_id(con)), "X-Plex-Token": token}
     try:
-        me = httpx.get("https://plex.tv/api/v2/user",
-                       headers={**plex_headers(cid), "X-Plex-Token": token}, timeout=20).json()
-        m[1] = me.get("username")
-        m[me.get("id")] = me.get("username")
-        fr = httpx.get("https://plex.tv/api/v2/friends",
-                       headers={**plex_headers(cid), "X-Plex-Token": token}, timeout=20)
-        if fr.status_code == 200:
-            for f in fr.json():
-                m[f.get("id")] = f.get("username") or f.get("title")
-    except httpx.HTTPError:
-        log.exception("plex account map fetch failed")
-    if m:
-        _plex_accounts.update({"at": time.time(), "map": m})
+        got = []
+        for what in ("user", "friends"):
+            r = httpx.get(f"https://plex.tv/api/v2/{what}", headers=headers, timeout=20)
+            r.raise_for_status()
+            got.append(r.json())
+        me, friends = got
+        m = {f.get("id"): f.get("username") or f.get("title") for f in friends}
+        m[1] = m[me.get("id")] = me.get("username")
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        log.warning("plex account map: %s", _err_text(e))
+        if _plex_accounts["map"] and not refresh:
+            return _plex_accounts["map"]
+        raise httpx.ConnectError("plex.tv isn't answering")
+    _plex_accounts.update({"at": time.time(), "map": m})
     return m
 
 
@@ -8139,12 +8172,25 @@ def show_alias(con, tmdb_id):
     return int(aliases.get(str(tmdb_id)) or tmdb_id)
 
 
+def catalogue_plex_item(mtype, tmdb_id):
+    """Make sure what was played is in the catalogue. Kept apart from recording the play,
+    so the TMDB calls happen before anything holds the write lock."""
+    if not tmdb_id:
+        return
+    with db() as con:
+        if mtype == "movie":
+            if not con.execute("SELECT 1 FROM movies WHERE id=?", (tmdb_id,)).fetchone():
+                upsert_movie(con, tmdb_id)
+        else:
+            tmdb_id = show_alias(con, tmdb_id)
+            if not con.execute("SELECT 1 FROM shows WHERE id=?", (tmdb_id,)).fetchone():
+                upsert_show(con, tmdb_id)
+
+
 def record_plex_watch(con, uid, mtype, tmdb_id, season, number, watched_at=None):
     """Returns True only when this creates a *genuinely new* watch (so callers can notify)."""
     now = watched_at or datetime.now().isoformat()
     if mtype == "movie" and tmdb_id:
-        if not con.execute("SELECT 1 FROM movies WHERE id=?", (tmdb_id,)).fetchone():
-            upsert_movie(con, tmdb_id)
         prev = con.execute("SELECT state FROM movie_states WHERE user_id=? AND movie_id=?",
                            (uid, tmdb_id)).fetchone()
         con.execute("""INSERT INTO movie_states(user_id,movie_id,state,watched_at)
@@ -8156,8 +8202,6 @@ def record_plex_watch(con, uid, mtype, tmdb_id, season, number, watched_at=None)
         return not (prev and prev["state"] == "watched")
     if mtype == "episode" and tmdb_id and number:
         tmdb_id = show_alias(con, tmdb_id)
-        if not con.execute("SELECT 1 FROM shows WHERE id=?", (tmdb_id,)).fetchone():
-            upsert_show(con, tmdb_id)
         con.execute("INSERT OR IGNORE INTO follows(user_id,show_id,added_at) VALUES(?,?,?)",
                     (uid, tmdb_id, now))
         cur = con.execute("""INSERT OR IGNORE INTO watches(user_id,show_id,season,number,watched_at)
@@ -8204,36 +8248,39 @@ def plex_poll_once():
     d = plex_get("/status/sessions/history/all", token, sort="viewedAt:asc",
                  **{"viewedAt>": cursor, "X-Plex-Container-Size": 100})
     entries = d.get("MediaContainer", {}).get("Metadata", []) or []
-    marked = 0
+    if any(e.get("accountID") not in amap for e in entries):
+        amap = plex_account_map(token, refresh=True)      # a friend added since it was cached
     newest = cursor
-    new_watches = []
-    with db() as con:
-        for e in entries:
-            uname = (amap.get(e.get("accountID")) or "").lower()
-            uid = users_by_plex.get(uname)
-            if not uid:
-                newest = max(newest, int(e.get("viewedAt") or 0))
-                continue
-            when = datetime.fromtimestamp(int(e["viewedAt"])).isoformat() if e.get("viewedAt") else None
+    # first everything that asks Plex or TMDB, then the writes in one go: SQLite has a
+    # single write lock, and nobody's tap should wait for TMDB behind it
+    plays = []
+    for e in entries:
+        uid = users_by_plex.get((amap.get(e.get("accountID")) or "").lower())
+        mtype = e.get("type")
+        if uid and mtype in ("movie", "episode"):
             # history entries carry grandparentKey (a path) but NOT grandparentRatingKey,
             # so derive the show's ratingKey from the path when the field is absent
-            key = e.get("ratingKey") if e.get("type") == "movie" else (
+            key = e.get("ratingKey") if mtype == "movie" else (
                 e.get("grandparentRatingKey") or (e.get("grandparentKey") or "").rsplit("/", 1)[-1])
-            if key and e.get("type") in ("movie", "episode") \
-                    and plex_tmdb_id(key, token) is None and key not in _plex_meta_cache:
+            tid = plex_tmdb_id(key, token) if key else None
+            if key and tid is None and key not in _plex_meta_cache:
                 break     # Plex didn't answer for this one — stop here, retry it next poll
-            newest = max(newest, int(e.get("viewedAt") or 0))
-            if e.get("type") == "movie":
-                tid = plex_tmdb_id(key, token)
-                if record_plex_watch(con, uid, "movie", tid, None, None, when):
-                    marked += 1
-                    new_watches.append((uid, "movie", tid, None, None))
-            elif e.get("type") == "episode":
-                tid = show_alias(con, plex_tmdb_id(key, token))
-                s, n = int(e.get("parentIndex") or 0), int(e.get("index") or 0)
-                if record_plex_watch(con, uid, "episode", tid, s, n, when):
-                    marked += 1
-                    new_watches.append((uid, "episode", tid, s, n))
+            try:
+                catalogue_plex_item(mtype, tid)
+            except httpx.HTTPError as ex:
+                log.warning("plex poll: %s", _err_text(ex))
+                break     # same for TMDB
+            when = datetime.fromtimestamp(int(e["viewedAt"])).isoformat() if e.get("viewedAt") else None
+            plays.append((uid, mtype, tid, int(e.get("parentIndex") or 0), int(e.get("index") or 0), when))
+        newest = max(newest, int(e.get("viewedAt") or 0))
+    marked, new_watches = 0, []
+    with db(write=True) as con:
+        for uid, mtype, tid, s, n, when in plays:
+            if mtype == "episode":
+                tid = show_alias(con, tid)
+            if record_plex_watch(con, uid, mtype, tid, s, n, when):
+                marked += 1
+                new_watches.append((uid, mtype, tid, s, n))
         if new_watches:
             notify_auto_tracked(con, new_watches)
             # Plex can finish a season for you while the app is closed — bank the
@@ -8262,37 +8309,57 @@ async def plex_native_webhook(request: Request):
     form = await request.form()
     try:
         p = json.loads(form.get("payload", "{}"))
-    except json.JSONDecodeError:
+    except (ValueError, TypeError):
+        p = None
+    if not isinstance(p, dict):
         raise HTTPException(400, "bad payload")
     if p.get("event") != "media.scrobble":
         return {"ok": True, "ignored": p.get("event")}
+    return await run_in_threadpool(_plex_scrobble, p)
+
+
+def _webhook_play(account, mtype, tmdb_id, season=None, number=None):
+    """Record one play a webhook reported. True when it was a new watch."""
+    catalogue_plex_item(mtype, tmdb_id)
+    with db(write=True) as con:
+        u = con.execute("SELECT id FROM users WHERE plex_username=? COLLATE NOCASE", (account,)).fetchone()
+        if mtype == "episode":
+            tmdb_id = show_alias(con, tmdb_id)
+        return bool(u) and record_webhook_watch(con, u["id"], mtype, tmdb_id, season, number)
+
+
+def _webhook_user(account):
+    """Whether this Plex account is someone here. Notes that Plex got in touch, if so."""
+    with db() as con:
+        u = con.execute("SELECT id FROM users WHERE plex_username=? COLLATE NOCASE", (account,)).fetchone()
+        if u:
+            mark_webhook(con, account)
+    return bool(u)
+
+
+def _plex_scrobble(p):
     account = ((p.get("Account") or {}).get("title") or "").strip()
     md = p.get("Metadata") or {}
+    if not _webhook_user(account):
+        return {"ok": False, "reason": f"no user mapped to plex account {account}"}
     with db() as con:
-        u = con.execute("SELECT id FROM users WHERE plex_username=? COLLATE NOCASE",
-                        (account,)).fetchone()
-        if not u:
-            return {"ok": False, "reason": f"no user mapped to plex account {account}"}
         token = plex_owner_token(con)
-        mark_webhook(con, account)
-        if md.get("type") == "movie":
-            tid = None
-            for g in (md.get("Guid") or []):
-                mm = re.match(r"tmdb://(\d+)", g.get("id", ""))
-                if mm:
-                    tid = int(mm.group(1))
-            if not tid and token:
-                tid = plex_tmdb_id(md.get("ratingKey"), token)
-            ok = record_webhook_watch(con, u["id"], "movie", tid)
-            return {"ok": ok}
-        if md.get("type") == "episode":
-            tid = plex_tmdb_id(md.get("grandparentRatingKey"), token) if token else None
-            if not tid:
-                r = tmdb("/search/tv", query=md.get("grandparentTitle", ""))
-                tid = r["results"][0]["id"] if r and r.get("results") else None
-            ok = record_webhook_watch(con, u["id"], "episode", show_alias(con, tid),
-                                      int(md.get("parentIndex") or 0), int(md.get("index") or 0))
-            return {"ok": ok}
+    if md.get("type") == "movie":
+        tid = None
+        for g in (md.get("Guid") or []):
+            mm = re.match(r"tmdb://(\d+)", g.get("id", ""))
+            if mm:
+                tid = int(mm.group(1))
+        if not tid and token:
+            tid = plex_tmdb_id(md.get("ratingKey"), token)
+        return {"ok": _webhook_play(account, "movie", tid)}
+    if md.get("type") == "episode":
+        tid = plex_tmdb_id(md.get("grandparentRatingKey"), token) if token else None
+        if not tid:
+            r = tmdb("/search/tv", query=md.get("grandparentTitle", ""))
+            tid = r["results"][0]["id"] if r and r.get("results") else None
+        return {"ok": _webhook_play(account, "episode", tid, int(md.get("parentIndex") or 0),
+                                    int(md.get("index") or 0))}
     return {"ok": False, "reason": "unhandled type"}
 
 
@@ -8301,36 +8368,33 @@ async def plex_native_webhook(request: Request):
 @app.post("/api/webhook/tautulli")
 def tautulli(request: Request, body=Depends(json_body)):
     check_webhook_secret(request)
-    account = (body.get("user") or "").strip()
+    account = str(body.get("user") or "").strip()
     mtype = body.get("media_type")
-    with db() as con:
-        mark_webhook(con, account)
-    guids = " ".join(str(body.get(k) or "") for k in ("guids", "guid", "grandparent_guid", "grandparent_guids"))
-    m = re.search(r"tmdb://(\d+)", guids)
+    if not _webhook_user(account):
+        return {"ok": False, "reason": f"no user mapped to plex account {account}"}
+    # an episode's own guid can carry the episode's TMDB id; the show's is the one that counts
+    keys = ("grandparent_guid", "grandparent_guids", "guids", "guid") if mtype == "episode" else ("guids", "guid")
+    m = re.search(r"tmdb://(\d+)", " ".join(str(body.get(k) or "") for k in keys))
     tmdb_id = int(m.group(1)) if m else None
-    with db() as con:
-        u = con.execute("SELECT id FROM users WHERE plex_username=? COLLATE NOCASE", (account,)).fetchone()
-        if not u:
-            return {"ok": False, "reason": f"no user mapped to plex account {account}"}
-        uid = u["id"]
-        if mtype == "movie":
-            if not tmdb_id:
-                r = tmdb("/search/movie", query=body.get("title", ""), year=body.get("year"))
-                tmdb_id = r["results"][0]["id"] if r and r.get("results") else None
-            if not tmdb_id:
-                return {"ok": False, "reason": "movie not matched"}
-            record_webhook_watch(con, uid, "movie", tmdb_id)
-            return {"ok": True, "marked": f"movie {tmdb_id}"}
-        if mtype == "episode":
-            season, number = int(body.get("season") or 0), int(body.get("episode") or 0)
-            if not tmdb_id:
-                r = tmdb("/search/tv", query=body.get("grandparent_title", ""))
-                tmdb_id = r["results"][0]["id"] if r and r.get("results") else None
-            if not tmdb_id or not number:
-                return {"ok": False, "reason": "episode not matched"}
+    if mtype == "movie":
+        if not tmdb_id:
+            r = tmdb("/search/movie", query=body.get("title", ""), year=body.get("year"))
+            tmdb_id = r["results"][0]["id"] if r and r.get("results") else None
+        if not tmdb_id:
+            return {"ok": False, "reason": "movie not matched"}
+        _webhook_play(account, "movie", tmdb_id)
+        return {"ok": True, "marked": f"movie {tmdb_id}"}
+    if mtype == "episode":
+        season, number = int_or_400(body.get("season") or 0, "season"), int_or_400(body.get("episode") or 0, "episode")
+        if not tmdb_id:
+            r = tmdb("/search/tv", query=body.get("grandparent_title", ""))
+            tmdb_id = r["results"][0]["id"] if r and r.get("results") else None
+        if not tmdb_id or not number:
+            return {"ok": False, "reason": "episode not matched"}
+        _webhook_play(account, "episode", tmdb_id, season, number)
+        with db() as con:
             tmdb_id = show_alias(con, tmdb_id)
-            record_webhook_watch(con, uid, "episode", tmdb_id, season, number)
-            return {"ok": True, "marked": f"s{season}e{number} of {tmdb_id}"}
+        return {"ok": True, "marked": f"s{season}e{number} of {tmdb_id}"}
     return {"ok": False, "reason": f"unhandled media_type {mtype}"}
 
 
@@ -8356,7 +8420,7 @@ def overseerr_user_id(url, key, plex_username):
             _ov_user_cache["map"] = {(u.get("plexUsername") or "").lower(): u["id"]
                                      for u in r.json().get("results", [])}
             _ov_user_cache["at"] = time.time()
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             return None
     return _ov_user_cache["map"].get(plex_username.lower())
 
@@ -8370,10 +8434,10 @@ def overseerr_me(user=Depends(current_user)):
     if not url or not key:
         return {"enabled": False}
     if not u or not u["plex_username"]:
-        return {"enabled": True, "linked": False, "reason": "link Plex first"}
+        return {"enabled": True, "linked": False, "reason": "Link your Plex account first."}
     oid = overseerr_user_id(url, key, u["plex_username"])
     if not oid:
-        return {"enabled": True, "linked": False, "reason": "your Plex account isn't on the Overseerr server"}
+        return {"enabled": True, "linked": False, "reason": "Overseerr doesn't know your Plex account."}
     return {"enabled": True, "linked": True, "account": u["plex_username"]}
 
 
@@ -8446,13 +8510,31 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
                 seasons.append(row)
             out["seasons"] = seasons
         return out
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError):
         return {"enabled": True, "status": "unknown"}
+
+
+def _overseerr_failed(e):
+    """What to tell whoever asked. Overseerr's own words when it refused (a request limit,
+    say), as a 400 because the web app replaces the text of a 5xx with its own."""
+    log.warning("overseerr: %s", _err_text(e))
+    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+        try:
+            why = str(e.response.json().get("message") or "")[:200]
+        except (ValueError, AttributeError):
+            why = ""
+        return HTTPException(400, f"Overseerr refused: {why}" if why else "Overseerr refused the request.")
+    return HTTPException(504, "Overseerr isn't answering. Try again in a minute.")
 
 
 @app.post("/api/request")
 def make_request(request: Request, user=Depends(current_user), body=Depends(json_body)):
-    item_type, tmdb_id = body["item_type"], int(body["item_id"])
+    item_type, tmdb_id = body.get("item_type"), int_or_400(body.get("item_id"), "item_id")
+    if item_type not in ("show", "movie"):
+        raise HTTPException(400, "item_type must be show or movie")
+    seasons = body.get("seasons")
+    if seasons == []:        # nothing ticked must never mean every season
+        raise HTTPException(400, "Pick at least one season.")
     with db() as con:
         url, key = overseerr_cfg(con)
         u = con.execute("SELECT plex_username FROM users WHERE id=?", (user["id"],)).fetchone()
@@ -8460,17 +8542,17 @@ def make_request(request: Request, user=Depends(current_user), body=Depends(json
         raise HTTPException(400, "Overseerr isn't configured")
     payload = {"mediaType": "movie" if item_type == "movie" else "tv", "mediaId": tmdb_id}
     if item_type == "show":
-        payload["seasons"] = body.get("seasons") or "all"     # list of season numbers or "all"
+        payload["seasons"] = seasons or "all"     # list of season numbers or "all"
     oid = overseerr_user_id(url, key, u["plex_username"] if u else None)
     if oid:
         payload["userId"] = oid                                # attribute to the requesting user
     try:
         r = httpx.post(f"{url}/api/v1/request", json=payload, headers={"X-Api-Key": key}, timeout=20)
-        if r.status_code == 409:
+        if r.status_code in (202, 409):      # 202: every season asked for is already in
             return {"ok": True, "status": "already requested"}
         r.raise_for_status()
     except httpx.HTTPError as e:
-        raise HTTPException(502, f"Overseerr request failed: {e}")
+        raise _overseerr_failed(e)
     return {"ok": True, "status": "requested"}
 
 
@@ -8555,7 +8637,7 @@ def request_detail(item_type: str, tmdb_id: int, user=Depends(current_user)):
         r = httpx.get(f"{url}/api/v1/{kind}/{tmdb_id}", headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         d = r.json()
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError):
         return {"enabled": True, "unavailable": True}
     info = d.get("mediaInfo") or {}
     mine = ((me["plex_username"] if me else "") or "").lower()
@@ -8597,7 +8679,7 @@ def request_delete(request_id: int, user=Depends(current_user)):
         r = httpx.delete(f"{url}/api/v1/request/{request_id}", headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
     except httpx.HTTPError as e:
-        raise HTTPException(502, f"Overseerr didn't delete it: {e}")
+        raise _overseerr_failed(e)
     return {"ok": True}
 
 
