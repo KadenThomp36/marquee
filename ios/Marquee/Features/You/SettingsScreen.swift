@@ -18,8 +18,7 @@ struct SettingsScreen: View {
     @State private var devices: [DeviceSession] = []
     @State private var hiddenDevices = 0
     @State private var pendingWrites = 0
-    @State private var plexPin: PlexPin?
-    @State private var plexWaiting = false
+    @State private var plexLinker = PlexLinker()
     @State private var confirmingUnpair = false
     @State private var revoking: DeviceSession?
     @State private var confirmingOthers = false
@@ -242,7 +241,7 @@ struct SettingsScreen: View {
                     notLoaded
                 }
 
-                if plexWaiting {
+                if plexLinker.waiting {
                     Text("Waiting for you to approve it in Plex…")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqBrass)
@@ -568,43 +567,12 @@ struct SettingsScreen: View {
     }
 
     private func startPlexLink() async {
-        guard let client = session.client else { return }
         failure = nil
-        let pin: PlexPin
-        do {
-            pin = try await client.post("plex/pin")
-        } catch {
-            failure = error.localizedDescription
-            return
+        if await plexLinker.link(session.client) {
+            await loadAll()
+        } else if let why = plexLinker.failure {
+            failure = why
         }
-        plexPin = pin
-        plexWaiting = true
-        if let url = URL(string: pin.url) {
-            await UIApplication.shared.open(url)
-        }
-        // Poll until Plex says the PIN was approved, or two and a half minutes pass.
-        for _ in 0..<50 {
-            try? await Task.sleep(for: .seconds(3))
-            // A second tap asked for a new PIN, and is waiting on that one instead.
-            guard plexPin?.id == pin.id else { return }
-            do {
-                let poll: PlexPinPoll = try await client.get("plex/pin/\(pin.id)")
-                if poll.linked {
-                    plexWaiting = false
-                    await loadAll()
-                    return
-                }
-            } catch let refusal as APIError where !refusal.isTransient {
-                // The PIN expired; asking again can't bring it back.
-                plexWaiting = false
-                failure = refusal.localizedDescription
-                return
-            } catch {
-                // Approving happens in another app, so a request is easily cut off here.
-            }
-        }
-        plexWaiting = false
-        failure = "Plex didn't confirm the link in time. Try again."
     }
 
     private func unlinkPlex() async {

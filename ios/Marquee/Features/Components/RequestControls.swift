@@ -352,6 +352,81 @@ private struct SeasonStrip: View {
     }
 }
 
+/// The foot of a movie or show request sheet: the button that sends it, or, for someone who
+/// can't request yet, why and what to do about it. A refusal shows here too, where the tap was.
+private struct RequestBar<Action: View>: View {
+    @Binding var failure: String?
+    @ViewBuilder let action: Action
+
+    @Environment(Session.self) private var session
+    @State private var linker = PlexLinker()
+    @State private var checking = false
+
+    private var blocked: OverseerrAccount? {
+        session.requestAccount.flatMap { $0.isBlocked ? $0 : nil }
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.mqSub)
+                    .foregroundStyle(Color.mqVelvet)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let blocked {
+                Text(linker.waiting ? "Approve it in Plex, then come back here." : explanation(blocked))
+                    .font(.mqSub)
+                    .foregroundStyle(Color.mqInkSoft)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let blocked {
+                if blocked.needsPlexLink {
+                    Button { Task { await link() } } label: {
+                        Text(linker.waiting ? "Open Plex again" : "Link with Plex")
+                    }
+                    .buttonStyle(.mqPrimary)
+                } else {
+                    Button { Task { await check() } } label: {
+                        if checking { ProgressView().tint(Color.mqBrassOnFill) } else { Text("Check again") }
+                    }
+                    .buttonStyle(.mqPrimary)
+                    .disabled(checking)
+                }
+            } else {
+                action
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, MQ.gutter)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .background(Color.mqGround)
+        .task { await session.loadRequestAccount() }
+    }
+
+    private func explanation(_ account: OverseerrAccount) -> String {
+        account.needsPlexLink ? "Link your Plex account to request this."
+            : account.reason ?? "Your Plex account can\u{2019}t make requests yet."
+    }
+
+    private func link() async {
+        failure = nil
+        if await linker.link(session.client) {
+            await session.loadRequestAccount()
+        } else if let why = linker.failure {
+            failure = why
+        }
+    }
+
+    private func check() async {
+        checking = true
+        failure = nil
+        await session.loadRequestAccount()
+        checking = false
+    }
+}
+
 /// Per-season request picker, the shape Overseerr itself uses: a verdict and a strip
 /// up top, then one row per season with its own state — and a check only on the
 /// seasons nobody has asked for yet.
@@ -371,6 +446,8 @@ struct SeasonRequestSheet: View {
 
     private var seasons: [SeasonRequestState] { status.seasons ?? [] }
     private var selectable: [SeasonRequestState] { seasons.filter(\.isSelectable) }
+    /// Seasons can be picked only by someone whose request would go through.
+    private var canPick: Bool { !selectable.isEmpty && session.requestAccount?.isBlocked != true }
     private var allSelected: Bool { !selectable.isEmpty && selected.count == selectable.count }
 
     var body: some View {
@@ -386,11 +463,11 @@ struct SeasonRequestSheet: View {
                                             sample: sampleDetail, onChanged: onDone)
 
                         if !seasons.isEmpty {
-                            Text(selectable.isEmpty ? "Seasons" : "Request more").mqLabelStyle()
+                            Text(canPick ? "Request more" : "Seasons").mqLabelStyle()
                                 .padding(.bottom, -8)
                         }
 
-                        if !selectable.isEmpty { selectAll }
+                        if canPick { selectAll }
 
                         VStack(spacing: 0) {
                             ForEach(seasons) { season in
@@ -401,12 +478,6 @@ struct SeasonRequestSheet: View {
                             }
                         }
                         .mqPanel(radius: MQ.radius)
-
-                        if let failure {
-                            Label(failure, systemImage: "exclamationmark.triangle")
-                                .font(.mqCaption)
-                                .foregroundStyle(Color.mqVelvet)
-                        }
                     }
                     .padding(MQ.gutter)
                 }
@@ -518,7 +589,7 @@ struct SeasonRequestSheet: View {
         let isSelected = selected.contains(season.number)
         return HStack(spacing: 14) {
             Group {
-                if season.isSelectable {
+                if canPick, season.isSelectable {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(isSelected ? Color.mqBrass : Color.mqHairlineBold)
                         .contentTransition(.symbolEffect(.replace))
@@ -541,21 +612,21 @@ struct SeasonRequestSheet: View {
             }
             Spacer(minLength: 6)
 
-            if !season.isSelectable { season.pill }
+            if !canPick || !season.isSelectable { season.pill }
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
-        .background(isSelected ? Color.mqBrassSoft : .clear)
+        .background(canPick && isSelected ? Color.mqBrassSoft : .clear)
         .contentShape(.rect)
         .onTapGesture {
-            guard season.isSelectable else { return }
+            guard canPick, season.isSelectable else { return }
             withAnimation(.snappy(duration: 0.18)) {
                 if isSelected { selected.remove(season.number) } else { selected.insert(season.number) }
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(season.isSelectable ? .isButton : [])
-        .accessibilityValue(season.isSelectable ? (isSelected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(canPick && season.isSelectable ? .isButton : [])
+        .accessibilityValue(canPick && season.isSelectable ? (isSelected ? "Selected" : "Not selected")
                                                 : season.state.pillLabel)
     }
 
@@ -566,23 +637,21 @@ struct SeasonRequestSheet: View {
     }
 
     private var requestBar: some View {
-        Button {
-            Task { await request() }
-        } label: {
-            if busy {
-                ProgressView().tint(Color.mqBrassOnFill)
-            } else {
-                Text(selected.isEmpty ? "Pick seasons to request"
-                     : selected.count == 1 ? "Request season \(selected.first ?? 0)"
-                     : "Request \(selected.count) seasons")
+        RequestBar(failure: $failure) {
+            Button {
+                Task { await request() }
+            } label: {
+                if busy {
+                    ProgressView().tint(Color.mqBrassOnFill)
+                } else {
+                    Text(selected.isEmpty ? "Pick seasons to request"
+                         : selected.count == 1 ? "Request season \(selected.first ?? 0)"
+                         : "Request \(selected.count) seasons")
+                }
             }
+            .buttonStyle(.mqPrimary)
+            .disabled(selected.isEmpty || busy)
         }
-        .buttonStyle(.mqPrimary)
-        .disabled(selected.isEmpty || busy)
-        .padding(.horizontal, MQ.gutter)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-        .background(Color.mqGround.opacity(0.96))
     }
 
     private func request() async {
@@ -606,6 +675,8 @@ struct SeasonRequestSheet: View {
             await onDone()
         } catch {
             failure = error.localizedDescription
+            // It may be the account: if so, the way to fix it takes the button's place.
+            await session.loadRequestAccount()
         }
     }
 }
@@ -653,29 +724,21 @@ struct MovieRequestSheet: View {
 
                         RequestDetailsPanel(itemType: "movie", itemID: movieID,
                                             sample: sampleDetail, onChanged: onDone)
-
-                        if let failure {
-                            Label(failure, systemImage: "exclamationmark.triangle")
-                                .font(.mqCaption)
-                                .foregroundStyle(Color.mqVelvet)
-                        }
                     }
                     .padding(MQ.gutter)
                     .padding(.top, 8)
                 }
                 .safeAreaInset(edge: .bottom) {
                     if status.state == .none {
-                        Button {
-                            Task { await request() }
-                        } label: {
-                            if busy { ProgressView().tint(Color.mqBrassOnFill) } else { Text("Request this film") }
+                        RequestBar(failure: $failure) {
+                            Button {
+                                Task { await request() }
+                            } label: {
+                                if busy { ProgressView().tint(Color.mqBrassOnFill) } else { Text("Request this movie") }
+                            }
+                            .buttonStyle(.mqPrimary)
+                            .disabled(busy)
                         }
-                        .buttonStyle(.mqPrimary)
-                        .disabled(busy)
-                        .padding(.horizontal, MQ.gutter)
-                        .padding(.top, 10)
-                        .padding(.bottom, 6)
-                        .background(Color.mqGround.opacity(0.96))
                     }
                 }
             }
@@ -735,6 +798,8 @@ struct MovieRequestSheet: View {
             await onDone()
         } catch {
             failure = error.localizedDescription
+            // It may be the account: if so, the way to fix it takes the button's place.
+            await session.loadRequestAccount()
         }
     }
 }

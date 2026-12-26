@@ -14,7 +14,14 @@ public struct OverseerrAccount: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var linked: Bool?
     public var account: String?
+    /// Why there's no account, in the server's words.
     public var reason: String?
+    /// Which reason it is. Set only by servers that refuse a request without an account.
+    public var problem: String?
+
+    /// This person can't request movies or shows as things stand.
+    public var isBlocked: Bool { enabled && problem?.isEmpty == false }
+    public var needsPlexLink: Bool { problem == "plex_not_linked" }
 }
 
 public enum RequestState: String, Sendable {

@@ -32,6 +32,8 @@ public final class Session {
     public private(set) var listMembership: [String: Int] = [:]
     /// Overseerr availability, fetched once per launch.
     public private(set) var requestConfig: RequestConfig?
+    /// Who movie and TV requests are made as, or why they can't be.
+    public private(set) var requestAccount: OverseerrAccount?
     /// Whether the server has a book downloader (Shelfmark) wired up.
     public private(set) var bookRequestConfig: BookRequestConfig?
     /// Bumped whenever an episode is marked somewhere Watch Next can't see — the
@@ -153,6 +155,7 @@ public final class Session {
         me = nil
         listMembership = [:]
         requestConfig = nil
+        requestAccount = nil
         bookRequestConfig = nil
         celebrationQueue = []
         Navigator.shared.reset()
@@ -227,9 +230,19 @@ public final class Session {
         listMembership["\(type):\(id)"] ?? 0
     }
 
+    /// Asked again whenever a request sheet opens: linking Plex changes the answer, and so
+    /// does the server's owner. A failed ask keeps the last one.
+    public func loadRequestAccount() async {
+        guard let client,
+              let fresh = try? await client.get("overseerr/me", as: OverseerrAccount.self) else { return }
+        requestAccount = fresh
+    }
+
     public func loadRequestConfig() async {
         guard requestConfig == nil, let client else { return }
         requestConfig = try? await client.get("request/config", as: RequestConfig.self)
+        // Not waited for: the page only needs it once someone goes to request.
+        if requestConfig?.enabled == true { Task { await loadRequestAccount() } }
     }
 
     /// Asked again on `force` — an admin can switch the downloader on mid-session.
