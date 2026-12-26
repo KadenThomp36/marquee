@@ -39,6 +39,7 @@ struct MarqueeApp: App {
                     } else {
                         switch url.host {
                         case "next": Navigator.shared.selected = .next
+                        case "upcoming": Navigator.shared.selected = .upcoming
                         case "library": Navigator.shared.selected = .library
                         case "search": Navigator.shared.selected = .search
                         case "you": Navigator.shared.selected = .you

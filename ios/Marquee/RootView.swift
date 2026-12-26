@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 
 /// Decides which of the app's three states you're in, and hosts the one overlay that
@@ -9,6 +10,9 @@ struct RootView: View {
     @State private var premiere: RecapPremiere?
     /// A recap that's due but hasn't gone up yet.
     @State private var duePremiere: RecapPremiere?
+
+    /// The app has been in the background since it was last active.
+    @State private var wentAway = false
 
     /// The due recap, once no finish-line fanfare is playing: the cover would hide the
     /// fanfare, which still counts as seen when its time runs out.
@@ -39,11 +43,21 @@ struct RootView: View {
         .task { await session.start() }
         .task(id: session.phase) {
             guard session.phase == .ready else { return }
-            await session.refreshListMembership()
-            await session.loadRequestConfig()
-            await session.checkCelebrations()
-            await SyncCoordinator.shared.replayPending(session: session)
-            await checkPremiere()
+            LiveDownloads.shared.resume(session: session)
+            async let membership: Void = session.refreshListMembership()
+            async let finished: Void = catchUp()
+            _ = await (membership, finished)
+        }
+        .task(id: session.phase) {
+            // Back on a network with the app open: send what was waiting for one.
+            guard session.phase == .ready else { return }
+            var wasCut = false
+            for await path in NWPathMonitor() {
+                if path.status != .satisfied { wasCut = true; continue }
+                guard wasCut else { continue }
+                wasCut = false
+                await SyncCoordinator.shared.replayPending(session: session)
+            }
         }
         .task(id: curtainCall) {
             guard let curtainCall else { return }
@@ -54,20 +68,31 @@ struct RootView: View {
             if session.phase == .ready { premiere = curtainCall }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, session.phase == .ready else { return }
+            if phase == .background { wentAway = true }
+            // Only on the way back in: a launch and a glance at Control Center become
+            // active too, with nothing new to ask about.
+            guard phase == .active, wentAway, session.phase == .ready else { return }
+            wentAway = false
             // Plex may have finished a season for you while you were away, or a feature
             // been switched on from another device.
             Task {
-                await session.refreshMe()
-                await session.checkCelebrations()
-                await SyncCoordinator.shared.replayPending(session: session)
-                await checkPremiere()
+                async let me: Void = session.refreshMe()
+                async let finished: Void = catchUp()
+                _ = await (me, finished)
             }
         }
     }
 }
 
 extension RootView {
+    /// What happened while the app was away, and what it couldn't send. Sent first: a mark
+    /// made offline can finish a season.
+    fileprivate func catchUp() async {
+        await SyncCoordinator.shared.replayPending(session: session)
+        await session.checkCelebrations()
+        await checkPremiere()
+    }
+
     /// The server says which recap (if any) is still unseen and fresh — from release
     /// day to the end of January. Opening it marks it seen, so it shows once across
     /// every device: whichever one you open first.

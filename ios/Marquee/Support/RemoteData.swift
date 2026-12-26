@@ -11,65 +11,142 @@ import SwiftUI
 @Observable
 public final class RemoteData<Value: Codable & Sendable & Equatable> {
 
+    public typealias Fetch = @Sendable () async throws -> Value
+
     public private(set) var value: Value?
+    /// Why there's nothing to show. Only set while there's no value.
     public private(set) var error: String?
-    public private(set) var isLoading = false
-    /// True when what's on screen came from disk and the network hasn't answered yet.
-    public private(set) var isStale = false
+    /// The last load failed, so what's on screen is an earlier copy. The caller says so in
+    /// a footer rather than a red banner.
+    public private(set) var isOffline = false
     public private(set) var cachedAt: Date?
 
     private let cacheKey: String?
+    private let generation = OfflineStore.shared.generation
+    /// The load in progress. It outlives the screen that asked, so leaving halfway through
+    /// doesn't throw the answer away.
+    @ObservationIgnored private var running: Task<Void, Never>?
+    /// A forced reload asked for while another load was out.
+    @ObservationIgnored private var queued: Fetch?
+    /// Counts edits made on screen, so an answer that predates one is asked for again
+    /// instead of undoing it.
+    @ObservationIgnored private var edits = 0
+    /// When the value came from the server, and `WriteClock` at the time.
+    @ObservationIgnored private var loaded: (at: Date, clock: Int)?
+
+    /// How long an answer is good for when nothing here has changed: another device, Plex
+    /// or a housemate can move things too.
+    private static var shelfLife: TimeInterval { 300 }
 
     public init(cacheKey: String? = nil) {
         self.cacheKey = cacheKey
         if let cacheKey, let cached = OfflineStore.shared.cached(Value.self, for: cacheKey) {
             value = cached
-            isStale = true
             cachedAt = OfflineStore.shared.cacheDate(for: cacheKey)
         }
     }
 
-    /// Nothing to show and nothing tried yet — the only state that deserves a skeleton.
+    /// Nothing to show and nothing gone wrong yet: the only state that deserves a skeleton.
     public var isEmpty: Bool { value == nil && error == nil }
 
-    public func load(force: Bool = false,
-                     _ fetch: @Sendable () async throws -> Value) async {
-        if isLoading { return }
-        if !force, value != nil, !isStale { return }
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            let fresh = try await fetch()
-            error = nil
-            isStale = false
-            cachedAt = Date()
-            if fresh != value {
-                value = fresh
+    private var isFresh: Bool {
+        guard let loaded, value != nil, !isOffline else { return false }
+        return loaded.clock == WriteClock.now && Date().timeIntervalSince(loaded.at) < Self.shelfLife
+    }
+
+    /// Fetches unless what's here is still good. Cheap to call every time a screen appears.
+    public func load(force: Bool = false, _ fetch: @escaping Fetch) async {
+        if let running {
+            if force { queued = fetch }
+            await running.value
+            return
+        }
+        guard force || !isFresh else { return }
+        let task = Task { await run(fetch) }
+        running = task
+        await task.value
+    }
+
+    private func run(_ first: @escaping Fetch) async {
+        defer { running = nil }
+        var fetch = first
+        // Bounded, so editing without a pause can't keep it asking.
+        for _ in 0..<4 {
+            let editsBefore = edits
+            let clock = WriteClock.now
+            do {
+                let fresh = try await fetch()
+                if edits != editsBefore { continue }
+                accept(fresh, clock: clock)
+            } catch {
+                if value == nil { self.error = error.localizedDescription } else { isOffline = true }
             }
-            if let cacheKey {
-                OfflineStore.shared.cache(fresh, for: cacheKey)
-            }
-        } catch {
-            // Offline with something cached isn't an error state — it's yesterday's
-            // paper, and the caller says so in a footer rather than a red banner.
-            // Leaving the screen mid-request isn't one either: it loads again on return.
-            if value == nil, !Task.isCancelled { self.error = error.localizedDescription }
+            guard let next = queued else { return }
+            queued = nil
+            fetch = next
         }
     }
 
-    /// Patch what's on screen without a refetch — used after a punch, a rating, a
-    /// list edit, so the card advances in place.
+    private func accept(_ fresh: Value, clock: Int) {
+        error = nil
+        if isOffline { isOffline = false }
+        cachedAt = Date()
+        loaded = (Date(), clock)
+        guard fresh != value else {
+            if let cacheKey { OfflineStore.shared.touchCache(for: cacheKey, generation: generation) }
+            return
+        }
+        value = fresh
+        store(fresh)
+    }
+
+    /// Patch what's on screen without a refetch: used after a punch, a rating or a list
+    /// edit, so the card advances in place.
     public func mutate(_ change: (inout Value) -> Void) {
         guard var current = value else { return }
         change(&current)
+        edits += 1
+        guard current != value else { return }
         value = current
-        if let cacheKey { OfflineStore.shared.cache(current, for: cacheKey) }
+        store(current)
     }
 
-    public func replace(_ new: Value) {
-        value = new
-        isStale = false
-        if let cacheKey { OfflineStore.shared.cache(new, for: cacheKey) }
+    /// Encoded and written off the main thread: a dashboard is a few hundred kilobytes.
+    private func store(_ value: Value) {
+        guard let cacheKey else { return }
+        OfflineStore.shared.cacheLater(value, for: cacheKey, generation: generation)
+    }
+}
+
+// MARK: - Loading on appearance
+
+/// Loads when the screen appears, and again when the app comes back from the background
+/// with that screen showing. Without the second half, a screen left open overnight still
+/// shows yesterday.
+private struct LoadsOnAppear: ViewModifier {
+    let action: () async -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isShowing = false
+    @State private var wentAway = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { isShowing = true }
+            .onDisappear { isShowing = false }
+            .task { await action() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { wentAway = true }
+                guard phase == .active, wentAway else { return }
+                wentAway = false
+                if isShowing { Task { await action() } }
+            }
+    }
+}
+
+extension View {
+    func loads(_ action: @escaping () async -> Void) -> some View {
+        modifier(LoadsOnAppear(action: action))
     }
 }
 
@@ -112,7 +189,8 @@ extension EnvironmentValues {
     }
 }
 
-/// `SECTION ─────────── All ›` — the rule that separates one rail from the next.
+/// The heading over a section of a page, with how many there are beside it when that's
+/// worth knowing.
 struct SectionHeader<Trailing: View>: View {
     let title: String
     var count: String?
@@ -125,24 +203,24 @@ struct SectionHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).mqEyebrowStyle()
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-            Rectangle()
-                .fill(Color.mqHairline)
-                .frame(height: 1)
-                .accessibilityHidden(true)
-            if let count {
-                Text(count)
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkMuted)
-                    .monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.mqSection)
+                    .foregroundStyle(Color.mqInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let count {
+                    Text(count)
+                        .font(.mqSub)
+                        .foregroundStyle(Color.mqInkMuted)
+                        .monospacedDigit()
+                }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
             trailing
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -152,30 +230,40 @@ extension SectionHeader where Trailing == EmptyView {
     }
 }
 
-/// A rail title with a "See all" affordance — bigger than a section eyebrow, because
-/// these head the content you actually came for.
-struct RailHeader<Destination: View>: View {
+/// A rail's title, and the way to everything in it.
+struct RailHeader: View {
+    enum Destination {
+        case route(Navigator.Route)
+        /// A tab of its own. Pushing a second copy of it here would leave no way back, since
+        /// a tab's own screen has no navigation bar.
+        case tab(Navigator.Destination)
+    }
+
     let title: String
-    @ViewBuilder var destination: Destination
+    let destination: Destination
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
-                .foregroundStyle(Color.mqInk)
-            Spacer(minLength: 12)
-            NavigationLink {
-                destination
-            } label: {
-                HStack(spacing: 2) {
-                    Text("All")
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
-                }
-                .font(.mqCaption)
-                .foregroundStyle(Color.mqBrass)
+        SectionHeader(title) {
+            switch destination {
+            case .route(let route):
+                NavigationLink(value: route) { all }
+            case .tab(let tab):
+                Button { Navigator.shared.selected = tab } label: { all }.buttonStyle(.plain)
             }
         }
         .padding(.horizontal, MQ.gutter)
+    }
+
+    private var all: some View {
+        HStack(spacing: 2) {
+            Text("All")
+            Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+        }
+        .font(.mqCaption)
+        .foregroundStyle(Color.mqBrass)
+        .padding(.vertical, 6)
+        .contentShape(.rect)
+        .accessibilityLabel("All, \(title)")
     }
 }
 
@@ -183,12 +271,7 @@ struct PlainRailHeader: View {
     let title: String
 
     var body: some View {
-        Text(title)
-            .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
-            .foregroundStyle(Color.mqInk)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, MQ.gutter)
-            .accessibilityAddTraits(.isHeader)
+        SectionHeader(title).padding(.horizontal, MQ.gutter)
     }
 }
 
@@ -196,6 +279,7 @@ struct PlainRailHeader: View {
 struct SkeletonBlock: View {
     var height: CGFloat = 64
     var radius: CGFloat = MQ.radiusSmall
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shift = false
 
     var body: some View {
@@ -209,6 +293,7 @@ struct SkeletonBlock: View {
                     .clipShape(.rect(cornerRadius: radius))
             }
             .task {
+                guard !reduceMotion else { return }
                 withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
                     shift = true
                 }
@@ -224,7 +309,7 @@ struct StaleFooter: View {
     var body: some View {
         if let cachedAt {
             Label {
-                Text("Showing your last sync · \(cachedAt.formatted(.relative(presentation: .named)))")
+                Text("Can\u{2019}t reach your server. Last synced \(cachedAt.formatted(.relative(presentation: .named))).")
             } icon: {
                 Image(systemName: "wifi.slash")
             }

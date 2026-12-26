@@ -53,18 +53,18 @@ public extension Font {
     static let mqSub = MarqueeFont.body(13, .medium, relativeTo: .subheadline)
     /// Metadata, timestamps, counts.
     static let mqCaption = MarqueeFont.body(12, .medium, relativeTo: .caption)
-    /// The small-caps rule that heads a section.
-    static let mqEyebrow = MarqueeFont.body(11, .bold, relativeTo: .caption2)
+    /// The heading over a section or a rail.
+    static let mqSection = MarqueeFont.body(17, .bold, relativeTo: .title3)
+    /// What names a field, a fact or a small group.
+    static let mqLabel = MarqueeFont.body(13, .semibold, relativeTo: .footnote)
     /// Numbers that want to line up in a column.
     static let mqNumeric = MarqueeFont.body(13, .bold, relativeTo: .footnote)
 }
 
 public extension View {
-    /// A section eyebrow: uppercase, letterspaced, muted — `SECTION ─────────`.
-    func mqEyebrowStyle() -> some View {
-        self.font(.mqEyebrow)
-            .textCase(.uppercase)
-            .tracking(1.6)
-            .foregroundStyle(Color.mqInkMuted)
+    /// The quiet words that name a field, a fact or a small group inside a section.
+    func mqLabelStyle() -> some View {
+        self.font(.mqLabel)
+            .foregroundStyle(Color.mqInkSoft)
     }
 }

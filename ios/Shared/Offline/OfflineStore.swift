@@ -22,6 +22,9 @@ public final class OfflineStore: @unchecked Sendable {
     private let cacheDir: URL
     private let queueURL: URL
     private let ownerURL: URL
+    private let writer = DispatchQueue(label: "dev.kadenthompson.marquee.cache", qos: .utility)
+    /// How many times everything has been wiped.
+    private var clears = 0
     private let logger = Logger(subsystem: "dev.kadenthompson.marquee", category: "offline")
 
     private init() {
@@ -51,6 +54,34 @@ public final class OfflineStore: @unchecked Sendable {
         guard let data = try? JSONEncoder().encode(value) else { return }
         lock.lock(); defer { lock.unlock() }
         try? data.write(to: url(for: key), options: .atomic)
+    }
+
+    public func forget(_ key: String) {
+        writer.async { [self] in
+            try? FileManager.default.removeItem(at: url(for: key))
+        }
+    }
+
+    /// Which pairing the cache belongs to: it moves on each time everything is wiped.
+    public var generation: Int { lock.withLock { clears } }
+
+    /// The same, without holding up the caller. Writes run one at a time in the order they
+    /// were asked for, so the newest copy is the one that's kept. One that belongs to a
+    /// pairing that's since been forgotten is dropped.
+    public func cacheLater(_ value: some Encodable & Sendable, for key: String, generation: Int) {
+        writer.async { [self] in
+            guard self.generation == generation else { return }
+            cache(value, for: key)
+        }
+    }
+
+    /// Dates a cached copy as good as of now: the server was asked, and nothing had changed.
+    public func touchCache(for key: String, generation: Int) {
+        writer.async { [self] in
+            guard self.generation == generation else { return }
+            try? FileManager.default.setAttributes([.modificationDate: Date()],
+                                                   ofItemAtPath: url(for: key).path)
+        }
     }
 
     public func cached<T: Decodable>(_ type: T.Type, for key: String) -> T? {
@@ -93,6 +124,22 @@ public final class OfflineStore: @unchecked Sendable {
         }
     }
 
+    /// A change just reached the server directly, so anything older still waiting for the
+    /// same thing is out of date. Left queued, it would replay later and undo this one.
+    public func settle(_ kind: PendingWrite.Kind) {
+        let landed = PendingWrite(kind)
+        lock.lock(); defer { lock.unlock() }
+        guard FileManager.default.fileExists(atPath: queueURL.path) else { return }
+        do {
+            let queue = try storedQueue()
+            let left = queue.filter { !$0.supersededBy(landed) }
+            guard left.count != queue.count else { return }
+            try JSONEncoder().encode(left).write(to: queueURL, options: .atomic)
+        } catch {
+            logger.error("couldn't settle the queue: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     public func remove(_ id: UUID) {
         lock.lock(); defer { lock.unlock() }
         do {
@@ -125,6 +172,7 @@ public final class OfflineStore: @unchecked Sendable {
     /// from the household, and none of it should outlive the pairing.
     public func clearAll() {
         lock.lock(); defer { lock.unlock() }
+        clears += 1
         try? FileManager.default.removeItem(at: cacheDir)
         try? FileManager.default.removeItem(at: queueURL)
         try? FileManager.default.removeItem(at: ownerURL)
@@ -208,6 +256,11 @@ public struct PendingWrite: Codable, Sendable, Identifiable, Hashable {
             // "Everything up to here" also covers the episodes before this one, which a
             // plain mark or unmark of it doesn't.
             return a == d && b == e && c == f && (!markedEarlier || (marksEarlier && !unwatch))
+        case let (.markEpisode(a, b, _, _, markedEarlier), .markSeason(c, d, _)):
+            // "Everything up to here" reaches into earlier seasons; a plain mark doesn't.
+            return a == c && b == d && !markedEarlier
+        case let (.markSeason(a, b, _), .markSeason(c, d, _)):
+            return a == c && b == d
         case let (.rateShow(a, _), .rateShow(b, _)):
             return a == b
         case let (.archiveShow(a, _), .archiveShow(b, _)):
@@ -273,6 +326,12 @@ public struct WidgetSnapshot: Codable, Sendable {
         self.reading = reading
         self.episodesWaiting = episodesWaiting
         self.isPaired = isPaired
+    }
+
+    /// Whether the widgets would draw this one the same way.
+    public func showsTheSame(as other: WidgetSnapshot) -> Bool {
+        upNext == other.upNext && reading == other.reading
+            && episodesWaiting == other.episodesWaiting && isPaired == other.isPaired
     }
 
     public static let empty = WidgetSnapshot(updatedAt: .distantPast, upNext: [],

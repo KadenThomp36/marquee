@@ -11,12 +11,19 @@ import WidgetKit
 enum WidgetBridge {
 
     static func publish(dashboard: Dashboard, session: Session) {
+        let before = OfflineStore.shared.readWidgetSnapshot()
         let snapshot = writeSnapshot(dashboard: dashboard, isPaired: session.isPaired)
-        WidgetCenter.shared.reloadAllTimelines()
+        refresh(from: before, to: snapshot, art: snapshot.upNext.map(\.poster))
+    }
+
+    /// Redraw the widgets only when they'd look different. The system budgets redraws, and
+    /// Home publishes every time it loads.
+    private static func refresh(from before: WidgetSnapshot?, to snapshot: WidgetSnapshot, art: [String?]) {
+        if before?.showsTheSame(as: snapshot) != true { WidgetCenter.shared.reloadAllTimelines() }
         // The extension can't download anything itself, so the posters it will need
         // are fetched here and left in the shared container.
         Task.detached(priority: .utility) {
-            await ArtCache.shared.warm(snapshot.upNext.map(\.poster))
+            guard await ArtCache.shared.warm(art) else { return }
             await MainActor.run { WidgetCenter.shared.reloadAllTimelines() }
         }
     }
@@ -62,11 +69,7 @@ enum WidgetBridge {
                                       episodesWaiting: existing?.episodesWaiting ?? 0,
                                       isPaired: session.isPaired)
         OfflineStore.shared.writeWidgetSnapshot(snapshot)
-        WidgetCenter.shared.reloadAllTimelines()
-        Task.detached(priority: .utility) {
-            await ArtCache.shared.warm(snapshot.reading.map(\.cover))
-            await MainActor.run { WidgetCenter.shared.reloadAllTimelines() }
-        }
+        refresh(from: existing, to: snapshot, art: snapshot.reading.map(\.cover))
     }
 
     /// Unpairing has to clear the widgets too, or a poster from the household stays

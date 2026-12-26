@@ -51,11 +51,12 @@ public struct WatchEntry: Codable, Sendable, Hashable, Identifiable {
     /// Present only in the household feed — who watched it.
     public var by: Person?
 
-    public var id: String { "\(showID):\(watchedAt):\(season ?? -1):\(number ?? -1)" }
+    /// Whose it was counts too: two people watching together are logged at the same second.
+    public var id: String { "\(showID):\(watchedAt):\(season ?? -1):\(number ?? -1):\(by?.username ?? "")" }
     public var displayTitle: String { title ?? "Untitled" }
     public var code: String? {
         guard let season, let number else { return nil }
-        return "S\(season) · E\(number)"
+        return "S\(season) E\(number)"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -124,7 +125,7 @@ public struct UpcomingEpisode: Codable, Sendable, Hashable, Identifiable {
     public var airDate: String
 
     public var id: String { "\(showID):\(season):\(number)" }
-    public var code: String { "S\(season) · E\(number)" }
+    public var code: String { "S\(season) E\(number)" }
 
     enum CodingKeys: String, CodingKey {
         case season, number, title, poster

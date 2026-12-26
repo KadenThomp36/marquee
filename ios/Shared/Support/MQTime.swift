@@ -10,9 +10,14 @@ import Foundation
 /// server compares them too.
 public enum MQTime {
 
+    /// The server's stamps are Gregorian whatever calendar the phone is set to. Reading
+    /// them with `Calendar.current` on a Buddhist or Japanese calendar puts every date
+    /// centuries out, in both directions.
+    private static let gregorian = Calendar(identifier: .gregorian)
+
     /// `YYYY-MM-DDTHH:MM:SS` for right now, in local time. The format the API expects.
     public static func stamp(_ date: Date = Date()) -> String {
-        let parts = Calendar.current.dateComponents(
+        let parts = gregorian.dateComponents(
             [.year, .month, .day, .hour, .minute, .second], from: date)
         return String(format: "%04d-%02d-%02dT%02d:%02d:%02d",
                       parts.year ?? 2000, parts.month ?? 1, parts.day ?? 1,
@@ -36,7 +41,7 @@ public enum MQTime {
             components.minute = Int(stamp.dropFirst(14).prefix(2))
             components.second = Int(stamp.dropFirst(17).prefix(2))
         }
-        return Calendar.current.date(from: components)
+        return gregorian.date(from: components)
     }
 
     /// "14 Mar 2026" — the app's standard date, localised.

@@ -13,7 +13,9 @@ struct RemoteImage: View {
     var placeholderSymbol: String?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var fetched: UIImage?
+    /// The art, and what it's art of: a view handed a new url mustn't go on showing the old
+    /// title's poster while the new one downloads.
+    @State private var fetched: (url: URL, image: UIImage)?
 
     private var parsed: URL? {
         guard let url, !url.isEmpty else { return nil }
@@ -24,8 +26,9 @@ struct RemoteImage: View {
     /// frame of placeholder even for art already on screen, which is what made a
     /// second copy of a card flash grey the instant it appeared.
     private var image: UIImage? {
-        if let fetched { return fetched }
-        return parsed.flatMap { ArtLoader.shared.cached($0) }
+        guard let parsed else { return nil }
+        if let fetched, fetched.url == parsed { return fetched.image }
+        return ArtLoader.shared.cached(parsed)
     }
 
     var body: some View {
@@ -45,14 +48,12 @@ struct RemoteImage: View {
             }
             .clipped()
         .task(id: url) {
-            // `fetched` outranks the cache in `image`, so it has to follow the url even
-            // when there's nothing to download.
-            guard let parsed else { fetched = nil; return }
-            if let hit = ArtLoader.shared.cached(parsed) { fetched = hit; return }
-            let loaded = await ArtLoader.shared.load(parsed)
-            guard !Task.isCancelled else { return }
+            guard let parsed else { return }
+            // Held here too, so art on screen survives the cache being emptied under it.
+            if let hit = ArtLoader.shared.cached(parsed) { fetched = (parsed, hit); return }
+            guard let loaded = await ArtLoader.shared.load(parsed), !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                fetched = loaded
+                fetched = (parsed, loaded)
             }
         }
     }

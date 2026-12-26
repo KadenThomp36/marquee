@@ -111,9 +111,9 @@ struct WhatsUpNextIntent: AppIntent {
         let dashboard: Dashboard = try await client.get("dashboard")
 
         guard let first = dashboard.upNext.first else {
-            return .result(dialog: "Nothing in the queue — everything is crossed off.")
+            return .result(dialog: "You're caught up on every show.")
         }
-        let episode = first.nextEp.map { " — \($0.code)" } ?? ""
+        let episode = first.nextEp.map { ", \($0.code)" } ?? ""
         if dashboard.upNext.count == 1 {
             return .result(dialog: "\(first.displayTitle)\(episode).")
         }
@@ -163,7 +163,7 @@ struct EndReadingSessionIntent: AppIntent {
     static let openAppWhenRun = false
 
     @Parameter(title: "Where you got to",
-               description: "A page, chapter or percentage — whichever you track this title in.")
+               description: "A page, chapter or percentage, whichever you track this title in.")
     var position: Int
 
     @Parameter(title: "Book or series",

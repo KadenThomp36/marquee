@@ -222,11 +222,14 @@ public struct ReadingItem: Codable, Sendable, Identifiable, Hashable {
             return "\(Int((Double(progress ?? 0) / Double(total) * 100).rounded()))%"
         }
         if kind == .book, mode == ProgressMode.chapters.rawValue, let chapters, chapters > 0 {
-            return "ch \(chapterPosition)/\(chapters)"
+            return "Chapter \(chapterPosition) of \(chapters)"
         }
-        let suffix = total.map { "/\($0)" } ?? ""
-        return "\(progress ?? 0)\(suffix) \(kind.unitShort)"
+        let suffix = total.map { " of \($0)" } ?? ""
+        return "\(kind == .book ? "Page" : "Chapter") \(progress ?? 0)\(suffix)"
     }
+
+    /// The readout is already a percentage, so a bar beside it needn't repeat it.
+    public var readsAsPercent: Bool { mode == ProgressMode.pct.rawValue }
 
     /// A "+1" button only makes sense where a chapter is the unit.
     public func supportsIncrement(for kind: ReadingKind) -> Bool {
@@ -719,6 +722,8 @@ public struct AddedResponse: Codable, Sendable, Equatable {
 public struct BookMatchesResponse: Codable, Sendable, Equatable {
     public var current: Int?
     public var results: [BookSearchResult]
+    /// Hardcover didn't answer, so an empty `results` isn't "no other editions".
+    public var unavailable: Bool?
 }
 
 public struct RematchRequest: Codable, Sendable, Equatable {
@@ -735,6 +740,8 @@ public struct BrowseResponse: Codable, Sendable, Equatable {
     public var header: BrowseHeader?
     public var shelf: [ReadingItem]
     public var more: [BookSearchResult]
+    /// Hardcover didn't answer, so an empty `more` isn't "you have them all".
+    public var unavailable: Bool?
 }
 
 public struct BrowseHeader: Codable, Sendable, Equatable {

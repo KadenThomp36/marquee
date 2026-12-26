@@ -35,6 +35,9 @@ public final class Navigator {
         case recap(year: Int, username: String?)
         /// Everything watched, as a grid. `username` nil means "me".
         case watched(username: String?, kind: String)
+        /// Your shows, opened on the watchlist.
+        case watchlist
+        case lists
         case history
         case notifications
         case settings
@@ -70,7 +73,7 @@ public final class Navigator {
 
     private func tab(for route: Route) -> Destination {
         switch route {
-        case .show, .episode: .next
+        case .show, .episode, .watchlist: .next
         case .movie, .game, .book, .bookPreview, .bookStats, .bookBrowse, .manga: .library
         case .bookRequests: .you
         #if DEBUG
@@ -79,7 +82,7 @@ public final class Navigator {
         #endif
         case .search: .search
         case .person: .search
-        case .list, .profile, .history, .notifications, .settings, .recap, .watched: .you
+        case .list, .lists, .profile, .history, .notifications, .settings, .recap, .watched: .you
         }
     }
 
@@ -127,6 +130,8 @@ public final class Navigator {
             return parts.count > 1 ? .profile(parts[1]) : nil
         case "history":
             return .history
+        case "lists":
+            return .lists
         case "inbox":
             return .notifications
         case "settings":

@@ -39,6 +39,8 @@ public final class Session {
     public private(set) var watchRevision = 0
 
     private let logger = Logger(subsystem: "dev.kadenthompson.marquee", category: "session")
+    private static let meKey = "me"
+    private static let membershipKey = "list-membership"
 
     public var client: MarqueeClient? { server.map { MarqueeClient(server: $0) } }
     public var isPaired: Bool { server != nil }
@@ -67,8 +69,13 @@ public final class Session {
             return
         }
         server = stored
-        me = Person(id: nil, username: stored.username, displayName: stored.displayName,
-                    avatar: nil, banner: nil, features: nil, isAdmin: stored.isAdmin, isMe: true)
+        // The cached copy carries the feature flags, without which the Library has no Reading
+        // or Games until the server answers, and none at all offline.
+        let cached = OfflineStore.shared.cached(MeResponse.self, for: Self.meKey)
+        me = cached.flatMap { $0.username == stored.username ? $0.person : nil }
+            ?? Person(id: nil, username: stored.username, displayName: stored.displayName,
+                      avatar: nil, banner: nil, features: nil, isAdmin: stored.isAdmin, isMe: true)
+        listMembership = OfflineStore.shared.cached(ListMembership.self, for: Self.membershipKey)?.members ?? [:]
         // MainTabView re-reads /api/me as soon as it appears.
         phase = .ready
     }
@@ -79,13 +86,18 @@ public final class Session {
         guard let client else { return }
         do {
             let response: MeResponse = try await client.get("me")
-            me = response.person
+            // Unpaired while it was out: this answer is about someone who has left.
+            guard client.server.token == server?.token else { return }
+            if me != response.person { me = response.person }
+            OfflineStore.shared.cache(response, for: Self.meKey)
             if var server {
                 server.username = response.username
                 server.displayName = response.person.name
                 server.isAdmin = response.isAdmin ?? false
-                self.server = server
-                Vault.save(server)
+                if server != self.server {
+                    self.server = server
+                    Vault.save(server)
+                }
             }
         } catch APIError.unauthorized {
             OfflineStore.shared.keep(for: client.server.username)
@@ -110,6 +122,14 @@ public final class Session {
         self.me = person
         signedOutReason = nil
         phase = .ready
+    }
+
+    /// What unpairing costs, counting changes that would never reach the server.
+    public static var unpairWarning: String {
+        let waiting = OfflineStore.shared.pending().count
+        let cost = "Marquee forgets your server address and signs this device out."
+        guard waiting > 0 else { return cost }
+        return cost + " \(waiting) change\(waiting == 1 ? " that hasn\u{2019}t" : "s that haven\u{2019}t") synced will be lost."
     }
 
     /// Unpair: revoke server-side first so the token dies even if the app is deleted
@@ -139,6 +159,51 @@ public final class Session {
         phase = .unpaired
     }
 
+    // MARK: - Changes
+
+    /// How a change went.
+    public enum Delivery {
+        /// The server has it. The answer is only there for an episode or season mark.
+        case sent(MarkResponse?)
+        /// The server couldn't be reached, so it's waiting on this device.
+        case queued(PendingWrite)
+        /// The server said no, and would again. Put the screen back and say why.
+        case refused(String)
+
+        public var refusal: String? {
+            if case .refused(let why) = self { why } else { nil }
+        }
+    }
+
+    /// Send one change, or hold on to it until the server is back. Anything a mark earns is
+    /// celebrated from here, so no screen has to remember to.
+    @discardableResult
+    public func deliver(_ kind: PendingWrite.Kind) async -> Delivery {
+        guard let client else { return .refused("This device isn't paired.") }
+        do {
+            let answer = try await SyncCoordinator.perform(kind, with: client)
+            OfflineStore.shared.settle(kind)
+            if let earned = answer?.celebrate, !earned.isEmpty { enqueue(earned) }
+            // The server is answering again, so anything still waiting can go too.
+            if !OfflineStore.shared.pending().isEmpty {
+                Task { await SyncCoordinator.shared.replayPending(session: self) }
+            }
+            return .sent(answer)
+        } catch APIError.decoding {
+            // It went through; only the reply was unreadable.
+            OfflineStore.shared.settle(kind)
+            return .sent(nil)
+        } catch let error as APIError where !error.isTransient && error != .unauthorized {
+            return .refused(error.localizedDescription)
+        } catch {
+            let write = PendingWrite(kind)
+            OfflineStore.shared.enqueue(write)
+            // Finds out whether the session is really over, and says so if it is.
+            if case APIError.unauthorized = error { await refreshMe() }
+            return .queued(write)
+        }
+    }
+
     // MARK: - Shared lookups
 
     /// A page of the web client, for sharing. A plain path, which the web client turns
@@ -151,7 +216,9 @@ public final class Session {
     public func refreshListMembership() async {
         guard let client else { return }
         if let response: ListMembership = try? await client.get("lists/members") {
-            listMembership = response.members
+            if listMembership != response.members { listMembership = response.members }
+            OfflineStore.shared.cacheLater(response, for: Self.membershipKey,
+                                           generation: OfflineStore.shared.generation)
         }
     }
 
@@ -192,6 +259,7 @@ public final class Session {
     }
 
     public func enqueue(_ celebrations: [Celebration]) {
+        guard !celebrations.isEmpty else { return }
         let known = Set(celebrationQueue.map(\.id))
         celebrationQueue.append(contentsOf: celebrations.filter { !known.contains($0.id) })
     }

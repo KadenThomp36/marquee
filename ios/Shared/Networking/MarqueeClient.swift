@@ -119,7 +119,9 @@ public struct MarqueeClient: Sendable {
 
     private func send<T: Decodable & Sendable>(_ req: URLRequest, as type: T.Type) async throws -> T {
         do {
-            return try await Self.perform(req, on: session)
+            let answer: T = try await Self.perform(req, on: session)
+            if req.httpMethod != "GET" { WriteClock.tick(after: req.url?.path ?? "") }
+            return answer
         } catch APIError.http(401, _) {
             throw APIError.unauthorized
         }
@@ -186,6 +188,25 @@ public struct MarqueeClient: Sendable {
             "iOS blocked a plain http:// connection to that address."
         default: "Couldn't reach your Marquee server."
         }
+    }
+}
+
+/// Counts the changes this app has made on the server.
+///
+/// A screen remembers the count it loaded at. When you come back to it and the count has
+/// moved, what it shows may be out of date (a film marked watched on its own page is still
+/// on the shelf behind it), so it asks again.
+public enum WriteClock {
+    private static let count = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Bookkeeping that changes nothing any screen shows.
+    private static let quiet = ["/seen", "/read", "/logout", "/pair/start"]
+
+    public static var now: Int { count.withLock { $0 } }
+
+    static func tick(after path: String) {
+        guard !quiet.contains(where: path.hasSuffix) else { return }
+        count.withLock { $0 += 1 }
     }
 }
 

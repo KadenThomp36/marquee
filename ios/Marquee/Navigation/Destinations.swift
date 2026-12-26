@@ -37,6 +37,10 @@ extension View {
                 RecapScreen(year: year, username: username)
             case .watched(let username, let kind):
                 WatchedGridScreen(username: username, kind: kind)
+            case .watchlist:
+                ShowsShelfScreen()
+            case .lists:
+                ListsScreen()
             case .history:
                 HistoryScreen()
             case .notifications:

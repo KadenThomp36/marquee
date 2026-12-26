@@ -37,14 +37,16 @@ public actor SyncCoordinator {
         logger.info("replaying \(queue.count) queued write(s)")
 
         var celebrations: [Celebration] = []
+        var landed = 0
         for write in queue {
             // An undo or a newer write may have taken this one off the queue since the replay began.
             guard OfflineStore.shared.pending().contains(where: { $0.id == write.id }) else { continue }
             do {
-                if let earned = try await perform(write, with: client) {
-                    celebrations.append(contentsOf: earned)
-                }
+                let answer = try await Self.perform(write.kind, with: client,
+                                                    markedAt: MQTime.stamp(write.createdAt))
+                celebrations.append(contentsOf: answer?.celebrate ?? [])
                 OfflineStore.shared.remove(write.id)
+                landed += 1
             } catch let error as APIError where error.isTransient {
                 // Still offline, or the server is unhappy in a way that might pass.
                 logger.info("replay paused: \(error.localizedDescription, privacy: .public)")
@@ -60,28 +62,38 @@ public actor SyncCoordinator {
             }
         }
 
-        if !celebrations.isEmpty {
-            let earned = celebrations
-            await MainActor.run { session.enqueue(earned) }
+        guard landed > 0 else { return }
+        let earned = celebrations
+        await MainActor.run {
+            session.enqueue(earned)
+            // What's on screen was drawn before these reached the server.
+            session.noteWatched()
         }
     }
 
-    /// Returns any celebration the write earned on its way in.
-    private func perform(_ write: PendingWrite, with client: MarqueeClient) async throws -> [Celebration]? {
-        switch write.kind {
+    /// Sends one change. The answer is only there for a mark, which can earn a celebration.
+    ///
+    /// `markedAt` is when a queued mark was really made. The server dates a plain mark at the
+    /// moment it arrives, so an episode watched on a flight would otherwise be logged for
+    /// whenever the phone next found the server.
+    static func perform(_ kind: PendingWrite.Kind, with client: MarqueeClient,
+                        markedAt: String? = nil) async throws -> MarkResponse? {
+        switch kind {
         case let .markEpisode(showID, season, number, unwatch, previous):
-            let response: MarkResponse = try await client.post(
+            let date = unwatch || previous ? nil : markedAt
+            return try await client.post(
                 "show/\(showID)/watch",
                 body: MarkEpisodeRequest(season: season, number: number,
                                          unwatch: unwatch ? true : nil,
-                                         previous: previous ? true : nil))
-            return response.celebrate
+                                         previous: previous ? true : nil,
+                                         setDate: date),
+                as: MarkResponse.self)
 
         case let .markSeason(showID, season, unwatch):
-            let response: MarkResponse = try await client.post(
+            return try await client.post(
                 "show/\(showID)/season/\(season)/watch",
-                body: MarkSeasonRequest(unwatch: unwatch ? true : nil))
-            return response.celebrate
+                body: MarkSeasonRequest(unwatch: unwatch ? true : nil),
+                as: MarkResponse.self)
 
         case let .rateShow(showID, rating):
             let request = rating.map { FollowRequest(rating: $0) } ?? FollowRequest.clearRating

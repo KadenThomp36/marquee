@@ -54,8 +54,11 @@ public final class ArtCache: @unchecked Sendable {
     }
 
     /// Download and store, unless it's already there. Small and idempotent so the app
-    /// can call it after every dashboard refresh without thinking about it.
-    public func warm(_ urls: [String?], session: URLSession = .marqueeShared) async {
+    /// can call it after every dashboard refresh without thinking about it. True when
+    /// something new was stored, which is when the widgets need drawing again.
+    @discardableResult
+    public func warm(_ urls: [String?], session: URLSession = .marqueeShared) async -> Bool {
+        var stored = false
         for case let url? in urls where !url.isEmpty {
             let destination = location(for: url)
             if touch(destination) { continue }
@@ -68,8 +71,10 @@ public final class ArtCache: @unchecked Sendable {
                   let jpeg = image.jpegData(compressionQuality: 0.8)
             else { continue }
             write(jpeg, to: destination)
+            stored = true
         }
         prune()
+        return stored
     }
 
     /// Keep the cache to a sensible size — oldest out first.

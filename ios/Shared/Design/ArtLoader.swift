@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -51,8 +52,7 @@ final class ArtLoader {
         // the swipe that revealed it. That is what made the artwork gallery stutter.
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let (data, _) = try? await Self.session.data(from: url) else { return nil }
-            guard let image = UIImage(data: data) else { return nil }
-            return image.preparingForDisplay() ?? image
+            return Self.decode(data)
         }
         inFlight[url] = task
         let image = await task.value
@@ -63,6 +63,25 @@ final class ArtLoader {
             memory.setObject(image, forKey: url as NSURL, cost: cost)
         }
         return image
+    }
+
+    /// The longest side worth keeping. TMDB's originals run to 3840 pixels, 33MB decoded,
+    /// and no screen this runs on shows more than this at once.
+    private nonisolated static let longestSide = 2048
+
+    /// Decoded straight to the size it's kept at, so an oversized original never exists in
+    /// memory at full size, and never decodes lazily on the main thread at draw time.
+    private nonisolated static func decode(_ data: Data) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: longestSide,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: image)
     }
 
     /// Called when a pairing is dropped, so no art outlives the server it came from.

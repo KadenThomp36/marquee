@@ -76,7 +76,7 @@ public struct BookRequestCopy: Codable, Sendable, Hashable {
         if let format, !format.isEmpty { parts.append(format.uppercased()) }
         if let size = size?.text { parts.append(size) }
         if let seeders = seeders?.value { parts.append("\(seeders) seeder\(seeders == 1 ? "" : "s")") }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -177,7 +177,7 @@ public struct CalibreCopy: Codable, Sendable, Hashable {
         var parts: [String] = []
         if let formats, !formats.isEmpty { parts.append(formats.map { $0.uppercased() }.joined(separator: ", ")) }
         if let size = size?.text { parts.append(size) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 }
 
