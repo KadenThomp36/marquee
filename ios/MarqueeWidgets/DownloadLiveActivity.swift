@@ -55,7 +55,8 @@ struct DownloadLiveActivity: Widget {
                     .foregroundStyle(Color.mqBrass)
                     .monospacedDigit()
             } minimal: {
-                Image(systemName: "arrow.down.circle")
+                Image(systemName: context.state.finished ? "checkmark.circle.fill"
+                                                         : "arrow.down.circle")
                     .foregroundStyle(Color.mqBrass)
             }
             .widgetURL(URL(string: "marquee://\(context.attributes.itemType)/\(context.attributes.itemID)"))
@@ -69,10 +70,6 @@ struct DownloadLiveActivity: Widget {
                 .clipShape(.rect(cornerRadius: 7))
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(context.state.finished ? "Ready to watch" : "Downloading")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(1.2)
-                    .foregroundStyle(Color.mqBrass)
                 Text(context.attributes.title)
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.mqInk)
@@ -84,10 +81,15 @@ struct DownloadLiveActivity: Widget {
                     .foregroundStyle(Color.mqInkMuted)
             }
 
-            Text(context.state.finished ? "✓" : "\(context.state.progress)%")
-                .font(.system(size: 19, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.mqBrass)
-                .monospacedDigit()
+            Group {
+                if context.state.finished {
+                    Image(systemName: "checkmark")
+                } else {
+                    Text("\(context.state.progress)%").monospacedDigit()
+                }
+            }
+            .font(.system(size: 19, weight: .bold, design: .rounded))
+            .foregroundStyle(Color.mqBrass)
         }
         .padding(14)
         .accessibilityElement(children: .combine)
@@ -95,10 +97,10 @@ struct DownloadLiveActivity: Widget {
     }
 
     private func statusLine(_ state: DownloadAttributes.ContentState) -> String {
-        if state.finished { return "On your Plex" }
+        if state.finished { return "Ready to watch on Plex" }
         var parts: [String] = []
         if state.active > 1 { parts.append("\(state.active) files") }
         if let eta = state.eta, !eta.isEmpty { parts.append("\(eta) left") }
-        return parts.isEmpty ? "In progress" : parts.joined(separator: " · ")
+        return parts.isEmpty ? "Downloading" : "Downloading, " + parts.joined(separator: ", ")
     }
 }

@@ -92,11 +92,9 @@ struct UpNextWidgetView: View {
 
     private func rectangular(_ show: WidgetShow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("UP NEXT")
-                .font(.system(size: 10, weight: .bold))
-                .widgetAccentable()
             Text(show.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-            Text(show.episodeTitle ?? show.episodeCode ?? "")
+                .widgetAccentable()
+            Text([show.episodeCode, show.episodeTitle].compactMap { $0 }.joined(separator: " "))
                 .font(.system(size: 12))
                 .lineLimit(1)
         }
@@ -130,15 +128,11 @@ struct UpNextWidgetView: View {
                 .clipShape(.rect(cornerRadius: 8))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("UP NEXT")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(1.2)
-                    .foregroundStyle(Color.mqInkMuted)
                 Text(show.title)
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Color.mqInk)
                     .lineLimit(1)
-                Text([show.episodeCode, show.episodeTitle].compactMap { $0 }.joined(separator: " · "))
+                Text([show.episodeCode, show.episodeTitle].compactMap { $0 }.joined(separator: " "))
                     .font(.system(size: 12))
                     .foregroundStyle(Color.mqBrassBright)
                     .lineLimit(2)
@@ -153,25 +147,29 @@ struct UpNextWidgetView: View {
 
     private var large: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("UP NEXT")
-                .font(.system(size: 9, weight: .bold))
-                .tracking(1.2)
-                .foregroundStyle(Color.mqInkMuted)
+            Text("Up Next")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color.mqInkSoft)
             ForEach(shows.prefix(4)) { show in
                 HStack(spacing: 10) {
-                    WidgetPoster(url: show.poster)
-                        .frame(width: 40)
-                        .clipShape(.rect(cornerRadius: 6))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(show.title)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.mqInk)
-                            .lineLimit(1)
-                        Text(show.episodeCode ?? "")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.mqBrassBright)
+                    // Four shows in one widget, so each row opens its own.
+                    Link(destination: deepLink(show)) {
+                        HStack(spacing: 10) {
+                            WidgetPoster(url: show.poster)
+                                .frame(width: 40)
+                                .clipShape(.rect(cornerRadius: 6))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(show.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color.mqInk)
+                                    .lineLimit(1)
+                                Text(show.episodeCode ?? "")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.mqBrassBright)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
-                    Spacer(minLength: 0)
                     punchButton(show)
                 }
             }
@@ -195,8 +193,8 @@ struct UpNextWidgetView: View {
         .accessibilityLabel("Mark \(show.episodeCode ?? "next episode") of \(show.title) watched")
     }
 
-    private func deepLink(_ show: WidgetShow) -> URL? {
-        URL(string: "marquee://show/\(show.id)")
+    private func deepLink(_ show: WidgetShow) -> URL {
+        URL(string: "marquee://show/\(show.id)")!
     }
 }
 
@@ -210,7 +208,7 @@ struct EpisodesWaitingWidget: Widget {
                 .containerBackground(Color.mqGround, for: .widget)
         }
         .configurationDisplayName("Episodes Waiting")
-        .description("How much is stacked up across everything you follow.")
+        .description("How many episodes are waiting across the shows you follow.")
         .supportedFamilies([.systemSmall, .accessoryCircular, .accessoryInline])
     }
 }
@@ -279,7 +277,7 @@ struct ReadingWidgetView: View {
                 Image(systemName: "book.closed")
                     .font(.system(size: 22))
                     .foregroundStyle(Color.mqInkMuted)
-                Text("Nothing on the go")
+                Text("Nothing in progress")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.mqInkSoft)
             }
@@ -292,7 +290,7 @@ struct ReadingWidgetView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(reads.prefix(family == .systemMedium ? 3 : 1)) { read in
                     HStack(spacing: 10) {
-                        WidgetPoster(url: read.cover)
+                        WidgetPoster(url: read.cover, symbol: "book.closed")
                             .frame(width: family == .systemSmall ? 44 : 38)
                             .clipShape(.rect(cornerRadius: 5))
                         VStack(alignment: .leading, spacing: 3) {
@@ -302,7 +300,7 @@ struct ReadingWidgetView: View {
                                 .lineLimit(2)
                             WidgetProgress(fraction: read.fraction)
                             if let total = read.total {
-                                Text("\(read.progress) / \(total)")
+                                Text("\(read.progress) of \(total)")
                                     .font(.system(size: 10))
                                     .foregroundStyle(Color.mqInkMuted)
                             }
@@ -320,6 +318,7 @@ struct ReadingWidgetView: View {
 
 struct WidgetPoster: View {
     let url: String?
+    var symbol = "film"
 
     var body: some View {
         // A widget timeline can't await a download, so art comes from the small cache
@@ -329,7 +328,7 @@ struct WidgetPoster: View {
             if let image = ArtCache.shared.image(for: url) {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
-                Image(systemName: "film")
+                Image(systemName: symbol)
                     .font(.system(size: 16))
                     .foregroundStyle(Color.mqInkMuted.opacity(0.6))
             }
@@ -387,7 +386,7 @@ extension WidgetSnapshot {
     static let preview = WidgetSnapshot(
         updatedAt: .now,
         upNext: [WidgetShow(id: 1, title: "The Long Weekend", poster: nil,
-                            episodeCode: "S4 · E7", episodeTitle: "Small Hours",
+                            episodeCode: "S4 E7", episodeTitle: "Small Hours",
                             season: 4, number: 7, watched: 31, aired: 36)],
         reading: [WidgetRead(id: 1, kind: "book", title: "The Glasshouse Year",
                              cover: nil, progress: 184, total: 452)],
