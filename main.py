@@ -1268,7 +1268,7 @@ def pair_start(user=Depends(current_user)):
             except sqlite3.IntegrityError:
                 continue
         else:
-            raise HTTPException(503, "couldn't allocate a code — try again")
+            raise HTTPException(503, "Couldn't make a code. Try again.")
     return {"code": code, "expires_at": expires.isoformat(),
             "expires_in": PAIR_TTL_SECONDS}
 
@@ -1290,11 +1290,11 @@ def pair_claim(body=Depends(json_body)):
         if not r:
             # 410, not 404: the SPA fallback rewrites every /api 404 body to "not found",
             # which would swallow the one message the pairing screen needs to show
-            raise HTTPException(410, "that code isn't valid any more — generate a new one")
+            raise HTTPException(410, "That code has expired or been used. Make a new one.")
         # claim atomically: two phones racing the same code can't both win
         if con.execute("UPDATE pair_codes SET used_at=? WHERE code=? AND used_at IS NULL",
                        (now.isoformat(), code)).rowcount != 1:
-            raise HTTPException(410, "that code isn't valid any more — generate a new one")
+            raise HTTPException(410, "That code has expired or been used. Make a new one.")
         u = con.execute("SELECT * FROM users WHERE id=?", (r["user_id"],)).fetchone()
         if not u:
             raise HTTPException(410, "that account no longer exists")
@@ -7447,7 +7447,7 @@ def recap_persona(d, rhythm):
     watch_min = d["minutes"] or 0
     cands = []
     if R.get("minutes") and R["minutes"] > watch_min:
-        cands.append((3.0, "bookworm", "The Bookworm", "More hours with a book than with the telly."))
+        cands.append((3.0, "bookworm", "The Bookworm", "More hours with a book than with the TV."))
     if total >= 10:
         late = sum(hours[h] for h in (22, 23, 0, 1, 2, 3)) / total
         early = sum(hours[h] for h in range(5, 11)) / total
@@ -8054,7 +8054,7 @@ def plex_pin_poll(pin_id: int, user=Depends(current_user)):
         cid = plex_client_id(con)
     r = httpx.get(f"https://plex.tv/api/v2/pins/{pin_id}", headers=plex_headers(cid), timeout=30)
     if r.status_code == 404:
-        raise HTTPException(410, "pin expired — start over")
+        raise HTTPException(410, "That sign-in expired. Start again.")
     r.raise_for_status()
     tok = r.json().get("authToken")
     if not tok:
@@ -9726,7 +9726,7 @@ def igdb(endpoint, query, creds=None, raise_errors=False):
     creds = creds or igdb_creds()
     if not creds:
         if raise_errors:
-            raise HTTPException(503, "IGDB isn't set up — an admin adds it in Settings › Household")
+            raise HTTPException(503, "Game search isn't set up. An admin adds the IGDB key in Settings › Household.")
         return None
     cid, secret = creds
     for attempt in (0, 1):
@@ -9750,7 +9750,7 @@ def igdb(endpoint, query, creds=None, raise_errors=False):
             if attempt == 1 or not isinstance(e, httpx.HTTPStatusError):
                 log.warning("igdb %s failed: %s", endpoint, e)
                 if raise_errors:
-                    raise HTTPException(502, "IGDB didn't answer — try again in a moment")
+                    raise HTTPException(502, "IGDB isn't answering. Try again in a minute.")
                 return None
 
 
@@ -9880,7 +9880,7 @@ def _gm_last_sessions(con, uid, ids):
 
 def _gm_require(user):
     if not user_feats(user).get("games"):
-        raise HTTPException(403, "game tracking is off — switch it on in Settings")
+        raise HTTPException(403, "Game tracking is off. Turn it on in Settings.")
 
 
 @app.get("/api/games/search")
@@ -10471,7 +10471,7 @@ class RiotForbidden(RiotError):
     only gets them just for TFT, so the sync decides which it is."""
 
 
-RIOT_REFUSED = "the Riot API key was refused — development keys expire after 24 hours"
+RIOT_REFUSED = "The Riot API key was refused. Development keys expire after 24 hours."
 
 
 def riot_get(path, region="americas", params=None, key=None):
@@ -10829,7 +10829,7 @@ def _riot_sync(uid):
     except (RiotError, HTTPException, httpx.HTTPError) as e:
         err = _sync_error(e, "Riot")
         if err == "decrypt":
-            err = "Riot couldn't read the saved account — unlink and link it again"
+            err = "Riot couldn't read the saved account. Unlink it and link it again."
         log.warning("riot sync for user %s: %s", uid, err)
     _record_sync(uid, "riot", err)
     return {"added": added, "error": err}
@@ -10926,7 +10926,7 @@ def steam_get(path, **params):
     with db() as con:
         key = setting(con, "steam_api_key")
     if not key:
-        raise HTTPException(503, "Steam isn't set up — an admin adds the key in Settings › Household")
+        raise HTTPException(503, "Steam isn't set up. An admin adds the key in Settings › Household.")
     r = httpx.get(f"{STEAM_API}{path}", params={"key": key, "format": "json", **params}, timeout=20)
     if r.status_code in (401, 403):
         raise HTTPException(502, "Steam refused the API key")
@@ -10943,7 +10943,7 @@ def steam_resolve(text):
         vanity = re.sub(r"^.*steamcommunity\.com/id/", "", t)
         d = steam_get("/ISteamUser/ResolveVanityURL/v1/", vanityurl=vanity).get("response") or {}
         if d.get("success") != 1:
-            raise HTTPException(404, "Steam doesn't know that profile — paste the profile link")
+            raise HTTPException(404, "Steam doesn't know that profile. Paste the profile link.")
         sid = d["steamid"]
     p = ((steam_get("/ISteamUser/GetPlayerSummaries/v2/", steamids=sid).get("response") or {}).get("players") or [{}])[0]
     if not p:
@@ -11049,7 +11049,7 @@ def _steam_sync(uid):
     try:
         owned = steam_owned(a["account_id"])
         if owned is None:
-            raise HTTPException(400, "your Steam game details are private — set them to Public in Steam's privacy settings")
+            raise HTTPException(400, "Your Steam game details are private. Set them to Public in Steam's privacy settings.")
         now = datetime.now()
         with db() as con:
             snap = {r["appid"]: r for r in con.execute("SELECT * FROM steam_playtime WHERE user_id=?", (uid,))}
@@ -11268,7 +11268,7 @@ PSN_UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) PlayStationApp"}
 def _psn_token_call(form):
     r = httpx.post(f"{PSN_AUTH}/token", data=form, timeout=20, headers={**PSN_UA, "Authorization": f"Basic {PSN_BASIC}"})
     if r.status_code != 200:
-        raise LinkError("PlayStation sign-in has expired — paste a new npsso in Settings › Game accounts")
+        raise LinkError("PlayStation sign-in has expired. Paste a new npsso in Settings › Game accounts.")
     d = r.json()
     return {"access": d["access_token"], "access_exp": time.time() + int(d.get("expires_in") or 3600) - 60,
             "refresh": d.get("refresh_token"),
@@ -11282,7 +11282,7 @@ def psn_sign_in(npsso):
                           "response_type": "code", "scope": "psn:mobile.v2.core psn:clientapp"})
     code = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers.get("location") or "").query).get("code", [None])[0]
     if not code:
-        raise LinkError("Sony didn't accept that npsso — sign in at playstation.com and copy a fresh one")
+        raise LinkError("Sony didn't accept that npsso. Sign in at playstation.com and copy a fresh one.")
     return _psn_token_call({"code": code, "redirect_uri": PSN_REDIRECT, "grant_type": "authorization_code", "token_format": "jwt"})
 
 
@@ -11290,7 +11290,7 @@ def _psn_access(uid, tok):
     if tok.get("access") and tok.get("access_exp", 0) > time.time():
         return tok["access"]
     if not tok.get("refresh") or tok.get("refresh_exp", 0) < time.time():
-        raise LinkError("PlayStation sign-in has expired — paste a new npsso in Settings › Game accounts")
+        raise LinkError("PlayStation sign-in has expired. Paste a new npsso in Settings › Game accounts.")
     new = _psn_token_call({"refresh_token": tok["refresh"], "grant_type": "refresh_token", "token_format": "jwt",
                            "scope": "psn:mobile.v2.core psn:clientapp"})
     if not new.get("refresh"):
@@ -11304,7 +11304,7 @@ def _psn_access(uid, tok):
 def psn_get(access, path):
     r = httpx.get(f"https://m.np.playstation.com/api{path}", timeout=30, headers={**PSN_UA, "Authorization": f"Bearer {access}"})
     if r.status_code in (401, 403):
-        raise LinkError("PlayStation refused the saved sign-in — paste a new npsso in Settings › Game accounts")
+        raise LinkError("PlayStation refused the saved sign-in. Paste a new npsso in Settings › Game accounts.")
     r.raise_for_status()
     return r.json()
 
@@ -11362,14 +11362,14 @@ def nintendo_auth_url(uid):
 def nintendo_sign_in(uid, link):
     p = _ns_pending.get(uid)
     if not p or p["exp"] < time.time():
-        raise LinkError("that sign-in has timed out — press Open Nintendo sign-in again")
+        raise LinkError("That sign-in has timed out. Press Open Nintendo sign-in again.")
     frag = urllib.parse.parse_qs(link.split("#", 1)[1]) if "#" in (link or "") else {}
     if frag.get("state", [None])[0] != p["s"] or not frag.get("session_token_code"):
-        raise LinkError(f"that isn't the link from the button — it starts with {NS_REDIRECT}#")
+        raise LinkError(f"That isn't the link from the button. It starts with {NS_REDIRECT}#")
     r = httpx.post(f"{NS_ACCOUNTS}/api/session_token", timeout=20, headers=NS_HEADERS, data={
         "client_id": NS_CLIENT, "session_token_code": frag["session_token_code"][0], "session_token_code_verifier": p["v"]})
     if r.status_code != 200:
-        raise LinkError("Nintendo didn't accept that link — links work once, for a few minutes")
+        raise LinkError("Nintendo didn't accept that link. Links work once, for a few minutes.")
     _ns_pending.pop(uid, None)
     return {"session": r.json()["session_token"]}
 
@@ -11381,7 +11381,7 @@ def _ns_access(tok):
         "client_id": NS_CLIENT, "session_token": tok["session"],
         "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token"})
     if r.status_code != 200:
-        raise LinkError("Nintendo sign-in has expired — link it again in Settings › Game accounts")
+        raise LinkError("Nintendo sign-in has expired. Link it again in Settings › Game accounts.")
     d = r.json()
     tok.update(access=d["access_token"], access_exp=time.time() + int(d.get("expires_in") or 900) - 60)
     return tok["access"]
@@ -11391,7 +11391,7 @@ def nintendo_titles(access):
     r = httpx.get("https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories", timeout=30,
                   headers={**NS_HEADERS, "Authorization": f"Bearer {access}", "gentry-locale": "en-US"})
     if r.status_code in (401, 403):
-        raise LinkError("Nintendo refused the saved sign-in — link it again in Settings › Game accounts")
+        raise LinkError("Nintendo refused the saved sign-in. Link it again in Settings › Game accounts.")
     r.raise_for_status()
     return [{"ext": g["titleId"], "name": g.get("titleName"), "total": g.get("totalPlayedMinutes") or 0,
              "first": _utc_local(g.get("firstPlayedAt")), "last": _utc_local(g.get("lastPlayedAt")),
@@ -11504,7 +11504,7 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
         with db() as con:
             key = setting(con, "riot_api_key")
         if not key:
-            raise HTTPException(503, "Riot isn't set up — an admin adds the key in Settings › Household")
+            raise HTTPException(503, "Riot isn't set up. An admin adds the key in Settings › Household.")
         puuid, disp = riot_resolve((body.get("riot_id") or "").strip(), region)
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
@@ -11514,7 +11514,7 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
     if provider == "steam":
         sid, persona, public = steam_resolve(body.get("profile") or "")
         if not public:
-            raise HTTPException(400, f"{persona}'s Steam profile is private — set it to Public first")
+            raise HTTPException(400, f"{persona}'s Steam profile is private. Set it to Public first.")
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
                 linked_at) VALUES(?,?,?,?,NULL,NULL,?)""", (uid, "steam", sid, persona, now))
@@ -11537,8 +11537,8 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
         except httpx.HTTPError as e:
             log.warning("%s link for user %s: %r", provider, uid, e)
             # a 4xx, so the app shows this rather than its generic "restarting" message
-            raise HTTPException(400, f"the {'PlayStation' if provider == 'psn' else 'Nintendo'} sign-in "
-                                     f"didn't go through ({e.__class__.__name__}) — try again in a moment")
+            raise HTTPException(400, f"The {'PlayStation' if provider == 'psn' else 'Nintendo'} sign-in "
+                                     "didn't go through. Try again in a minute.")
         with db() as con:
             # keeps game_playtime: a relink carries on from the last totals rather than re-importing
             con.execute("""INSERT INTO game_accounts(user_id,provider,account_id,display,linked_at,token)
