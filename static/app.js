@@ -2408,11 +2408,12 @@ function libGestures(grid, onHold, onAct) {
     row.style.transition = "none";
     row.style.transform = `translateX(${Math.max(dx, -150)}px)`;
   };
-  const up = () => {
+  const up = e => {
     clearTimeout(lp);
     if (row && swiping) {
       const w = row.closest(".lrow-wrap");
-      if (dx < -140) { reset(row); onAct(+w.dataset.id, $(".lr-del", w)); }
+      if (e.type === "pointercancel") reset(row);     // the system took the touch: nobody let go to remove it
+      else if (dx < -140) { reset(row); onAct(+w.dataset.id, $(".lr-del", w)); }
       else reset(row, dx < -48);
     }
     row = null;
@@ -2577,24 +2578,24 @@ function libMovieAction(d, shelf, id, b) {
   }
   libRedraw("movies", d, shelf);
 }
-/* Taking a show off deletes every watch of it, for good, so only a show with nothing watched
-   goes without a question. "Nothing" means no watch at all: `watched` counts aired regular
-   episodes, so a show where only a special was seen reads 0. The answer comes from the server
-   at that moment, not from the page, which may be older than a play Plex has just recorded.
-   Resolves to null (kept), or { undo } where undo is null once there was history to lose. */
+/* Taking a show off takes every watch of it too, so only a show with nothing watched goes
+   without a question. The server decides that as it removes: the page may be older than a play
+   Plex has just recorded, and `watched` leaves specials out. It answers 409 when there's
+   history, and then we ask. Resolves to null (kept), or { undo } where undo is null once
+   someone agreed to lose the history. */
 async function removeShow(id, title) {
-  const shelves = await api("/shows", { quiet: true }).catch(() => null);
-  if (!shelves) { toast("Couldn’t check its watch history. Nothing was removed."); return null; }
-  const now = Object.values(shelves).filter(Array.isArray).flat().find(x => x.id === +id);
-  const untouched = !!now && !now.watched && !now.last_watched;
-  if (!untouched && await ask(`Remove ${esc(title)} and all its watch history?`, "Remove", null) !== "primary") return null;
-  if (!await api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => null)) return null;
-  ["/dashboard", "/shows", "/upcoming", "/profile", "/stats"].forEach(k => delete CACHE[k]);
-  return { undo: !untouched ? null : async () => {
-    await api(`/show/${id}/follow`, { body: { added_at: now.added_at || undefined } });
-    if (now.rating) await api(`/show/${id}/follow`, { body: { rating: now.rating } });
-    if (shelves.stopped.includes(now)) await api(`/show/${id}/follow`, { body: { archived: true } });
-  } };
+  const remove = extra => api(`/show/${id}/follow`, { body: { unfollow: true, ...extra }, quiet: true })
+    .catch(e => { if (e.status && e.status !== 409) toast(e.message); return e.status === 409 ? "ask" : null; });
+  let gone = await remove({ if_unwatched: true });
+  const asked = gone === "ask";
+  if (asked) {
+    if (await ask(`Remove ${esc(title)} and all its watch history?`, "Remove", null) !== "primary") return null;
+    gone = await remove();
+  }
+  if (!gone) return null;
+  const forget = () => ["/dashboard", "/shows", "/upcoming", "/profile", "/stats"].forEach(k => delete CACHE[k]);
+  forget();
+  return { undo: asked ? null : () => api(`/show/${id}/restore`, { method: "POST" }).then(forget) };
 }
 async function libShowAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
