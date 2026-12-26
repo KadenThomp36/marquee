@@ -3,8 +3,11 @@
 import base64
 import hashlib
 import hmac
+import contextvars
 import csv
+import functools
 import gzip
+import inspect
 import io
 import json
 import logging
@@ -30,6 +33,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFi
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
 log = logging.getLogger("marquee")
@@ -213,12 +217,21 @@ def ensure_default_list(con, uid):
 
 
 @contextmanager
-def db():
+def db(write=False):
+    """A connection for one unit of work, committed at the end unless something raised.
+
+    write=True takes the write lock up front, for handlers that read something and then
+    decide what to write from it: two taps landing together otherwise both read the old row.
+    Never call another service while holding it, or every other write waits on that service."""
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
+    # with WAL this can't corrupt the file; it skips an fsync per commit
+    con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
     try:
+        if write:
+            con.execute("BEGIN IMMEDIATE")
         yield con
         con.commit()
     finally:
@@ -258,33 +271,55 @@ _http = httpx.Client(timeout=30, limits=httpx.Limits(max_connections=48,
                                                      max_keepalive_connections=24))
 
 
+# True while answering a request (set by the middleware, copied into worker threads by
+# anyio). Background jobs can afford to wait out an outage; someone looking at a spinner can't.
+_in_request = contextvars.ContextVar("in_request", default=False)
+TMDB_BREAKER_SECONDS = 30
+_tmdb_breaker = {"down_until": 0.0}
+
+
 def tmdb(path, **params):
+    """TMDB's answer, or None when it has none (unknown id, no token). Raises httpx.HTTPError
+    when it can't be reached. A request tries twice, briefly, and after that requests skip
+    TMDB for half a minute, so an outage can't tie up every worker thread on timeouts."""
+    live = _in_request.get()
+    if live and time.time() < _tmdb_breaker["down_until"]:
+        raise httpx.ConnectError("TMDB isn't answering")
+    attempts, timeout = (2, httpx.Timeout(8, connect=4)) if live else (4, 30)
     with db() as con:
         token = (setting(con, "tmdb_token") or os.environ.get("TMDB_TOKEN", "")).strip()
     if not token:
         return None        # not configured yet: "no data", not a 500 on every page
     with _tmdb_lock:
         time.sleep(0.02)
-    for attempt in range(4):
+    for attempt in range(attempts):
         try:
-            r = _http.get(f"{TMDB}{path}", params=params, timeout=30,
+            r = _http.get(f"{TMDB}{path}", params=params, timeout=timeout,
                           headers={"Authorization": f"Bearer {token}"})
             if r.status_code == 404:
                 return None
-            if r.status_code == 429:
-                time.sleep(2 + attempt * 2)
+            if r.status_code == 429 and attempt + 1 < attempts:
+                time.sleep(1 if live else 2 + attempt * 2)
                 continue
+            if r.status_code == 429:         # still busy: no answer, which isn't "no such title"
+                r.raise_for_status()
             if 400 <= r.status_code < 500:
                 # a bad/missing token or a bad request won't fix itself on retry —
                 # answer "nothing" now instead of 500ing the page after 6 seconds
                 log.warning("tmdb %s -> %s", path, r.status_code)
                 return None
             r.raise_for_status()
-            return r.json()
-        except httpx.HTTPError:
-            if attempt == 3:
+            data = r.json()
+            _tmdb_breaker["down_until"] = 0.0
+            return data
+        except (httpx.HTTPError, ValueError) as e:      # ValueError: an error page, not JSON
+            if attempt + 1 == attempts:
+                if live and not isinstance(e, httpx.HTTPStatusError):
+                    _tmdb_breaker["down_until"] = time.time() + TMDB_BREAKER_SECONDS
+                if isinstance(e, ValueError):
+                    raise httpx.DecodingError("TMDB didn't send JSON") from e
                 raise
-            time.sleep(1 + attempt)
+            time.sleep(0.3 if live else 1 + attempt)
     return None
 
 
@@ -940,12 +975,75 @@ def backfill_movie_details(con, ids, cap=8):
 
 # ---------------------------------------------------------------- app + auth
 
+class MarqueeRoute(APIRoute):
+    """Turns a plain handler's answer into JSON on the handler's own worker thread. FastAPI
+    otherwise walks every value of it on the event loop first, which for a full library is
+    slower than the queries behind it and stalls everyone else's requests meanwhile."""
+
+    def __init__(self, path, endpoint, **kw):
+        sig = inspect.signature(endpoint)
+        # a handler that takes `response` sets cookies on it, which only works through FastAPI
+        if not inspect.iscoroutinefunction(endpoint) and "response" not in sig.parameters:
+            inner = endpoint
+
+            @functools.wraps(inner)
+            def endpoint(*a, **k):
+                out = inner(*a, **k)
+                return JSONResponse(out) if isinstance(out, (dict, list)) else out
+        super().__init__(path, endpoint, **kw)
+
+
 app = FastAPI(title="Marquee", docs_url=None, redoc_url=None)
-app.add_middleware(GZipMiddleware, minimum_size=500)
+app.router.route_class = MarqueeRoute
+# level 9 (the default) takes several times as long for a couple of percent
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
+
+JSON_BODY_MAX = 32 * 1_000_000        # a full Folio batch is the biggest thing anyone sends
+
+
+async def json_body(request: Request):
+    """The request's JSON object ({} for an empty body). A dependency, so handlers can be plain
+    functions: those run on worker threads, where waiting on SQLite, scrypt or another
+    service doesn't hold up every other request the way it does on the event loop."""
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > JSON_BODY_MAX:
+            raise HTTPException(413, "that's too much to send at once")
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "expected a JSON body")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected a JSON object")
+    return body
+
+
+@app.exception_handler(httpx.HTTPError)
+async def upstream_down(request: Request, exc):
+    # 504, not 503: the web app reads 502 and 503 as "Marquee is restarting"
+    log.warning("%s %s: %s", request.method, request.url.path, _err_text(exc))
+    return JSONResponse({"detail": "A service Marquee gets this from isn't answering. Try again in a minute."},
+                        status_code=504)
+
+
+@app.exception_handler(OverflowError)
+async def number_too_big(request: Request, exc):
+    return JSONResponse({"detail": "that number is too large"}, status_code=400)
+
+
+def _err_text(e):
+    """An httpx error without its URL, which can carry a key or a LAN address."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code} from {e.request.url.host}"
+    return re.sub(r"https?://\S+", "", str(e)).strip() or e.__class__.__name__
 
 
 @app.middleware("http")
 async def no_cache_assets(request: Request, call_next):
+    _in_request.set(True)
     resp = await call_next(request)
     p = request.url.path
     if p.endswith((".js", ".css")) or p == "/" or p.endswith(".html"):
@@ -976,11 +1074,13 @@ def touch_session(con, tok):
     if now - _last_touch.get(tok, 0) < 60:
         return
     _last_touch[tok] = now
+    con.execute("PRAGMA busy_timeout=200")        # not worth holding the request up for
     try:
         con.execute("UPDATE sessions SET last_seen=? WHERE token=?",
                     (datetime.now().isoformat(), tok))
+        con.commit()
     except sqlite3.OperationalError:
-        pass
+        _last_touch.pop(tok, None)
 
 
 def current_user(request: Request):
@@ -1020,12 +1120,13 @@ def new_session(con, user_id, device_name=None):
     tok = secrets.token_urlsafe(32)
     now = datetime.now().isoformat()
     con.execute("""INSERT INTO sessions(token,user_id,created_at,device_name,last_seen)
-        VALUES(?,?,?,?,?)""", (tok, user_id, now, (device_name or "").strip()[:60] or None, now))
+        VALUES(?,?,?,?,?)""", (tok, user_id, now, str(device_name or "").strip()[:60] or None, now))
     return tok
 
 
 LOGIN_MAX_FAILS = 10        # per client address, per 10 minutes
 _login_fails = {}
+_login_lock = threading.Lock()
 
 
 def _client_ip(request):
@@ -1036,21 +1137,23 @@ def _client_ip(request):
 
 
 @app.post("/api/login")
-async def login(request: Request, response: Response):
-    body = await request.json()
+def login(request: Request, response: Response, body=Depends(json_body)):
     ip, now = _client_ip(request), time.time()
-    fails = [t for t in _login_fails.get(ip, []) if now - t < 600]
-    if len(fails) >= LOGIN_MAX_FAILS:
-        raise HTTPException(429, "too many attempts — wait a few minutes")
+    # counted before the password is checked, so a burst sent at once can't all slip under the limit
+    with _login_lock:
+        for k in [k for k, ts in _login_fails.items() if now - ts[-1] >= 600]:
+            del _login_fails[k]
+        fails = [t for t in _login_fails.get(ip, []) if now - t < 600]
+        if len(fails) >= LOGIN_MAX_FAILS:
+            raise HTTPException(429, "Too many attempts. Wait a few minutes.")
+        _login_fails[ip] = fails + [now]
     with db() as con:
         u = con.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE",
                         (str(body.get("username") or "").strip(),)).fetchone()
         if not u or not check_pw(str(body.get("password") or ""), u["pass"]):
-            for k in [k for k, ts in _login_fails.items() if now - ts[-1] >= 600]:
-                del _login_fails[k]
-            _login_fails[ip] = fails + [now]
             raise HTTPException(401, "wrong username or password")
-        _login_fails.pop(ip, None)
+        with _login_lock:
+            _login_fails.pop(ip, None)
         # A browser re-logging in overwrites its sid cookie, so whatever row the old
         # cookie pointed at can never be presented again.
         stale = request.cookies.get("sid")
@@ -1082,6 +1185,7 @@ def logout(request: Request, response: Response):
 PAIR_TTL_SECONDS = 300
 PAIR_MAX_FAILS = 12          # failed claims allowed per window before claiming pauses
 _pair_fails = {"count": 0, "since": 0.0}
+_pair_lock = threading.Lock()
 
 
 def _pair_throttled():
@@ -1089,14 +1193,15 @@ def _pair_throttled():
     are counted across the whole server; too many and claiming stops until the window
     rolls over (legitimate pairing is one attempt, typed off a screen)."""
     now = time.time()
-    if now - _pair_fails["since"] > PAIR_TTL_SECONDS:
-        _pair_fails.update({"count": 0, "since": now})
-    return _pair_fails["count"] >= PAIR_MAX_FAILS
-
-
-def _pair_failed():
-    _pair_throttled()          # rolls the window over if it has expired
-    _pair_fails["count"] += 1
+    with _pair_lock:
+        if now - _pair_fails["since"] > PAIR_TTL_SECONDS:
+            _pair_fails.update({"count": 0, "since": now})
+        if _pair_fails["count"] >= PAIR_MAX_FAILS:
+            return True
+        # counted before the code is looked up and handed back if it was right, so a burst
+        # of guesses sent at once can't all slip under the limit
+        _pair_fails["count"] += 1
+        return False
 
 
 @app.post("/api/pair/start")
@@ -1122,16 +1227,14 @@ def pair_start(user=Depends(current_user)):
 
 
 @app.post("/api/pair/claim")
-async def pair_claim(request: Request):
+def pair_claim(body=Depends(json_body)):
     """Exchange a pairing code for a session token. Unauthenticated by design — the
     code IS the credential, which is why it's single-use, short-lived and throttled."""
     if _pair_throttled():
-        raise HTTPException(429, "too many attempts — wait a few minutes")
-    body = await request.json()
+        raise HTTPException(429, "Too many attempts. Wait a few minutes.")
     code = re.sub(r"\D", "", str(body.get("code") or ""))
-    device = (body.get("device_name") or "").strip()[:60]
+    device = str(body.get("device_name") or "").strip()[:60]
     if len(code) != 6:
-        _pair_failed()
         raise HTTPException(400, "a pairing code is six digits")
     now = datetime.now()
     with db() as con:
@@ -1140,7 +1243,6 @@ async def pair_claim(request: Request):
         if not r:
             # 410, not 404: the SPA fallback rewrites every /api 404 body to "not found",
             # which would swallow the one message the pairing screen needs to show
-            _pair_failed()
             raise HTTPException(410, "that code isn't valid any more — generate a new one")
         # claim atomically: two phones racing the same code can't both win
         if con.execute("UPDATE pair_codes SET used_at=? WHERE code=? AND used_at IS NULL",
@@ -1150,6 +1252,8 @@ async def pair_claim(request: Request):
         if not u:
             raise HTTPException(410, "that account no longer exists")
         tok = new_session(con, u["id"], device or "Paired device")
+    with _pair_lock:
+        _pair_fails["count"] = max(0, _pair_fails["count"] - 1)
     return {"token": tok, "user": {**user_public(u), "is_admin": bool(u["is_admin"])}}
 
 
@@ -1232,20 +1336,21 @@ def signup_open():
 
 
 @app.post("/api/register")
-async def register(request: Request, response: Response):
-    body = await request.json()
-    username = (body.get("username") or "").strip()
-    password = body.get("password") or ""
+def register(request: Request, response: Response, body=Depends(json_body)):
+    username, password = str(body.get("username") or "").strip(), str(body.get("password") or "")
     if len(username) < 2 or len(password) < 4:
-        raise HTTPException(400, "username (2+) and password (4+) required")
-    with db() as con:
+        raise HTTPException(400, "Use at least 2 characters for the username and 4 for the password.")
+    if signup_open()["open"] is False:       # before the costly hash, which anyone could ask for
+        raise HTTPException(403, "Sign-ups are closed. Ask the owner for an account.")
+    hashed = hash_pw(password)
+    with db(write=True) as con:              # one "first user" (the admin), however many arrive at once
         first = con.execute("SELECT COUNT(*) c FROM users").fetchone()["c"] == 0
         if not first and setting(con, "registration_closed") == "1":
-            raise HTTPException(403, "sign-ups are closed — ask the owner for an account")
+            raise HTTPException(403, "Sign-ups are closed. Ask the owner for an account.")
         if con.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
             raise HTTPException(409, "that username is taken")
         cur = con.execute("""INSERT INTO users(username,pass,is_admin,created_at)
-            VALUES(?,?,?,?)""", (username, hash_pw(password), 1 if first else 0,
+            VALUES(?,?,?,?)""", (username, hashed, 1 if first else 0,
                                  datetime.now().isoformat()))
         uid = cur.lastrowid
         ensure_default_list(con, uid)
@@ -1487,8 +1592,7 @@ def favorites_list(user=Depends(current_user)):
 
 
 @app.post("/api/favorites")
-async def favorites_add(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def favorites_add(user=Depends(current_user), body=Depends(json_body)):
     it = body.get("item_type")
     if it not in ("show", "movie", "book", "manga"):
         raise HTTPException(400, "item_type must be show, movie, book or manga")
@@ -1517,8 +1621,7 @@ def favorites_remove(item_type: str, item_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/favorites/reorder")
-async def favorites_reorder(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def favorites_reorder(user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         for pos, pair in enumerate(body.get("order") or []):
             con.execute("""UPDATE favorites SET position=? WHERE user_id=? AND item_type=? AND item_id=?""",
@@ -1527,39 +1630,41 @@ async def favorites_reorder(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/profile")
-async def update_profile(request: Request, user=Depends(current_user)):
-    body = await request.json()
-    with db() as con:
+def update_profile(user=Depends(current_user), body=Depends(json_body)):
+    password = str(body.get("password") or "")
+    if password and len(password) < 4:
+        raise HTTPException(400, "password too short")
+    hashed = hash_pw(password) if password else None
+    with db(write=True) as con:
         if body.get("display_name") is not None:
             con.execute("UPDATE users SET display_name=? WHERE id=?",
-                        (body["display_name"].strip() or None, user["id"]))
+                        (str(body["display_name"]).strip() or None, user["id"]))
         if body.get("username"):
-            un = body["username"].strip()
+            un = str(body["username"]).strip()
             if len(un) < 2:
                 raise HTTPException(400, "username must be at least 2 characters")
             if con.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id<>?",
                            (un, user["id"])).fetchone():
                 raise HTTPException(409, "that username is taken")
             con.execute("UPDATE users SET username=? WHERE id=?", (un, user["id"]))
-        if body.get("password"):
-            if len(body["password"]) < 4:
-                raise HTTPException(400, "password too short")
-            con.execute("UPDATE users SET pass=? WHERE id=?",
-                        (hash_pw(body["password"]), user["id"]))
+        if hashed:
+            con.execute("UPDATE users SET pass=? WHERE id=?", (hashed, user["id"]))
     return {"ok": True}
 
 
-async def _save_user_image(kind, prefix, max_mb, file, user):
+def _save_user_image(kind, prefix, max_mb, file, user):
     """Store an uploaded "avatar" or "banner": the users column, and the folder's singular."""
-    data = await file.read()
+    data = file.file.read(max_mb * 1_000_000 + 1)
     if len(data) > max_mb * 1_000_000:
         raise HTTPException(413, f"image too large (max {max_mb}MB)")
     ext = {"image/jpeg": ".jpg", "image/webp": ".webp", "image/png": ".png"}.get(file.content_type)
     if not ext:
         raise HTTPException(400, "png, jpg or webp only")
     fn = f"{prefix}{user['id']}{ext}"
-    with open(os.path.join(DATA, f"{kind}s", fn), "wb") as f:
+    path = os.path.join(DATA, f"{kind}s", fn)
+    with open(path + ".tmp", "wb") as f:      # swapped in whole: nobody is served half a picture
         f.write(data)
+    os.replace(path + ".tmp", path)
     url = f"/{kind}s/{fn}?v={int(time.time())}"
     with db() as con:
         con.execute(f"UPDATE users SET {kind}=? WHERE id=?", (url, user["id"]))
@@ -1574,8 +1679,8 @@ def _serve_user_image(folder, fn):
 
 
 @app.post("/api/profile/avatar")
-async def upload_avatar(file: UploadFile, user=Depends(current_user)):
-    return await _save_user_image("avatar", "u", 3, file, user)
+def upload_avatar(file: UploadFile, user=Depends(current_user)):
+    return _save_user_image("avatar", "u", 3, file, user)
 
 
 @app.get("/avatars/{fn}")
@@ -1604,10 +1709,9 @@ def banner_options(user=Depends(current_user)):
 
 
 @app.post("/api/profile/banner")
-async def set_banner(request: Request, user=Depends(current_user)):
+def set_banner(user=Depends(current_user), body=Depends(json_body)):
     """Set the banner to a curated image URL, or clear it. Custom uploads use
     /api/profile/banner/upload."""
-    body = await request.json()
     if body.get("clear"):
         banner = None
     else:
@@ -1621,8 +1725,8 @@ async def set_banner(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/profile/banner/upload")
-async def upload_banner(file: UploadFile, user=Depends(current_user)):
-    return await _save_user_image("banner", "b", 6, file, user)
+def upload_banner(file: UploadFile, user=Depends(current_user)):
+    return _save_user_image("banner", "b", 6, file, user)
 
 
 @app.get("/banners/{fn}")
@@ -1833,8 +1937,7 @@ def user_lists(username: str, user=Depends(current_user)):
 
 
 @app.post("/api/lists")
-async def create_list(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def create_list(user=Depends(current_user), body=Depends(json_body)):
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "name required")
@@ -1847,8 +1950,7 @@ async def create_list(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/list/{list_id}/visibility")
-async def set_list_visibility(list_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def set_list_visibility(list_id: int, user=Depends(current_user), body=Depends(json_body)):
     visibility = norm_vis(body.get("visibility"))
     with db() as con:
         if not con.execute("SELECT 1 FROM lists WHERE id=? AND user_id=?",
@@ -1904,8 +2006,7 @@ def get_list(list_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/list/{list_id}/item")
-async def list_item_toggle(list_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def list_item_toggle(list_id: int, user=Depends(current_user), body=Depends(json_body)):
     it_type, it_id = body.get("item_type"), int_or_400(body.get("item_id"), "item_id")
     if it_type not in ("show", "movie", "book", "manga"):
         raise HTTPException(400, "item_type must be show, movie, book or manga")
@@ -2123,10 +2224,9 @@ def get_reviews(item_type: str, item_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/reviews/{item_type}/{item_id}")
-async def post_review(item_type: str, item_id: int, request: Request, user=Depends(current_user)):
+def post_review(item_type: str, item_id: int, user=Depends(current_user), body=Depends(json_body)):
     if item_type not in ("show", "movie", "episode", "book", "manga", "game"):
         raise HTTPException(400, "item_type must be show, movie, episode, book, manga or game")
-    body = await request.json()
     rating = rating_or_none(body.get("rating"))
     text = (body.get("body") or "").strip()
     if not text and not rating:
@@ -2155,8 +2255,8 @@ def delete_review(review_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/review/{review_id}/reply")
-async def post_reply(review_id: int, request: Request, user=Depends(current_user)):
-    text = ((await request.json()).get("body") or "").strip()
+def post_reply(review_id: int, user=Depends(current_user), body=Depends(json_body)):
+    text = (body.get("body") or "").strip()
     if not text:
         raise HTTPException(400, "write something")
     now = datetime.now().isoformat()
@@ -2408,8 +2508,8 @@ def list_notifications(user=Depends(current_user)):
 
 
 @app.post("/api/notifications/read")
-async def mark_notifications_read(request: Request, user=Depends(current_user)):
-    nid = (await request.json()).get("id")
+def mark_notifications_read(user=Depends(current_user), body=Depends(json_body)):
+    nid = body.get("id")
     now = datetime.now().isoformat()
     with db() as con:
         if nid:
@@ -2432,8 +2532,7 @@ def get_notif_prefs(user=Depends(current_user)):
 
 
 @app.post("/api/notifications/prefs")
-async def set_notif_prefs(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def set_notif_prefs(user=Depends(current_user), body=Depends(json_body)):
     t = body.get("type")
     if t not in NOTIF_DEFAULT:
         raise HTTPException(400, "unknown type")
@@ -2518,8 +2617,8 @@ def push_pubkey(user=Depends(current_user)):
 
 
 @app.post("/api/push/subscribe")
-async def push_subscribe(request: Request, user=Depends(current_user)):
-    sub = await request.json()
+def push_subscribe(user=Depends(current_user), body=Depends(json_body)):
+    sub = body
     ep, keys = sub.get("endpoint"), (sub.get("keys") or {})
     if not ep or not keys.get("p256dh") or not keys.get("auth"):
         raise HTTPException(400, "bad subscription")
@@ -2532,8 +2631,8 @@ async def push_subscribe(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/push/unsubscribe")
-async def push_unsubscribe(request: Request, user=Depends(current_user)):
-    ep = (await request.json()).get("endpoint")
+def push_unsubscribe(user=Depends(current_user), body=Depends(json_body)):
+    ep = body.get("endpoint")
     with db() as con:
         con.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?", (ep, user["id"]))
     return {"ok": True}
@@ -3271,8 +3370,7 @@ def celebrations(user=Depends(current_user), reading: int = 0):
 
 
 @app.post("/api/celebrations/seen")
-async def celebrations_seen(request: Request, user=Depends(current_user)):
-    body = await request.json() if await request.body() else {}
+def celebrations_seen(user=Depends(current_user), body=Depends(json_body)):
     ids = [int(i) for i in (body.get("ids") or [])]
     now = datetime.now().isoformat()
     with db() as con:
@@ -3286,10 +3384,9 @@ async def celebrations_seen(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/show/{show_id}/episodes/custom")
-async def add_custom_episodes(show_id: int, request: Request, user=Depends(admin_user)):
+def add_custom_episodes(show_id: int, user=Depends(admin_user), body=Depends(json_body)):
     """Add placeholder episodes TMDB doesn't have. If TMDB later adds the same
     season/episode numbers, its data replaces these automatically on refresh."""
-    body = await request.json()
     season = int_or_400(body.get("season"), "season")
     titles = [t.strip() for t in (body.get("titles") or "").splitlines() if t.strip()]
     count = int_or_400(body.get("count") or 0, "count") or len(titles)
@@ -3317,8 +3414,7 @@ async def add_custom_episodes(show_id: int, request: Request, user=Depends(admin
 
 
 @app.post("/api/show/{show_id}/episodes/custom/delete")
-async def delete_custom_episode(show_id: int, request: Request, user=Depends(admin_user)):
-    body = await request.json()
+def delete_custom_episode(show_id: int, user=Depends(admin_user), body=Depends(json_body)):
     season, number = int(body["season"]), int(body["number"])
     with db() as con:
         r = con.execute("""DELETE FROM episodes WHERE show_id=? AND season=? AND number=?
@@ -3330,7 +3426,7 @@ async def delete_custom_episode(show_id: int, request: Request, user=Depends(adm
 
 
 @app.post("/api/show/{show_id}/episodes/custom/sync")
-async def sync_custom_episodes(show_id: int, request: Request):
+def sync_custom_episodes(show_id: int, request: Request, body=Depends(json_body)):
     """Machine endpoint for a hand-built show whose source keeps re-cutting itself
     (One Pace). The caller sends whole seasons; each episode says which old episode
     number it came `from` (null = new). Watches follow the episode they belong to,
@@ -3348,7 +3444,6 @@ async def sync_custom_episodes(show_id: int, request: Request):
         secret = setting(con, "custom_sync_secret")
     if not secret or not hmac.compare_digest(request.headers.get("x-sync-secret") or "", secret):
         raise HTTPException(403, "bad secret")
-    body = await request.json()
     out = {}
     with db() as con:
         show = con.execute("SELECT details FROM shows WHERE id=?", (show_id,)).fetchone()
@@ -3569,8 +3664,7 @@ def episode_detail(show_id: int, season: int, number: int, user=Depends(current_
 
 
 @app.post("/api/show/{show_id}/watch")
-async def mark_episode(show_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def mark_episode(show_id: int, user=Depends(current_user), body=Depends(json_body)):
     uid = user["id"]
     season, number = int(body["season"]), int(body["number"])
     now = datetime.now().isoformat()
@@ -3613,8 +3707,7 @@ async def mark_episode(show_id: int, request: Request, user=Depends(current_user
 
 
 @app.post("/api/show/{show_id}/season/{season}/watch")
-async def mark_season(show_id: int, season: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def mark_season(show_id: int, season: int, user=Depends(current_user), body=Depends(json_body)):
     uid, now = user["id"], datetime.now().isoformat()
     with db() as con:
         if body.get("unwatch"):
@@ -3635,8 +3728,7 @@ async def mark_season(show_id: int, season: int, request: Request, user=Depends(
 
 
 @app.post("/api/show/{show_id}/follow")
-async def follow(show_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def follow(show_id: int, user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         if body.get("unfollow"):
             con.execute("DELETE FROM follows WHERE user_id=? AND show_id=?", (user["id"], show_id))
@@ -3766,8 +3858,7 @@ def watch_providers(item_type: str, item_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/movie/{movie_id}/state")
-async def movie_state(movie_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def movie_state(movie_id: int, user=Depends(current_user), body=Depends(json_body)):
     state = body.get("state")
     if state not in ("watched", "watchlist", "none"):
         raise HTTPException(400, "state must be watched, watchlist or none")
@@ -3804,8 +3895,7 @@ async def movie_state(movie_id: int, request: Request, user=Depends(current_user
 # Goodreads integration = CSV library import + link-outs). Manga/manhwa/manhua: AniList.
 
 @app.post("/api/profile/features")
-async def set_features(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def set_features(user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         feats = user_feats(con.execute("SELECT features FROM users WHERE id=?", (user["id"],)).fetchone())
         for k in ("books", "manga", "games"):
@@ -4452,8 +4542,7 @@ def _add_to_shelf(con, kind, uid, item_id, state, progress):
 
 
 @app.post("/api/books/add")
-async def books_add(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def books_add(user=Depends(current_user), body=Depends(json_body)):
     if not (body.get("hc_id") or body.get("olid")):
         raise HTTPException(400, "missing book id")
     state = body.get("state") or "want"
@@ -4524,8 +4613,7 @@ def upsert_manga(con, mid):
 
 
 @app.post("/api/manga/add")
-async def manga_add(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def manga_add(user=Depends(current_user), body=Depends(json_body)):
     mid = int_or_400(body.get("id") or 0, "id")
     if not mid:
         raise HTTPException(400, "missing id")
@@ -4619,17 +4707,16 @@ def _update_reading_state(kind, item_id, body, uid, source=None):
 
 
 @app.post("/api/book/{book_id}/state")
-async def book_state(book_id: int, request: Request, user=Depends(current_user)):
-    return {"ok": True, "celebrate": _update_reading_state("book", book_id, await request.json(), user["id"],
+def book_state(book_id: int, request: Request, user=Depends(current_user), body=Depends(json_body)):
+    return {"ok": True, "celebrate": _update_reading_state("book", book_id, body, user["id"],
                                                            client_source(request))}
 
 
 @app.post("/api/book/{book_id}/end")
-async def book_set_end(book_id: int, request: Request, user=Depends(current_user)):
+def book_set_end(book_id: int, user=Depends(current_user), body=Depends(json_body)):
     """Say where the story ends: `{"end_page": 393}`, or null to go back to Folio's
     reading (or the last page). A finish already logged on the old last page moves to
     the new end, so pages read stop counting the index."""
-    body = await request.json()
     with db() as con:
         b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
         if not b:
@@ -4641,8 +4728,8 @@ async def book_set_end(book_id: int, request: Request, user=Depends(current_user
 
 
 @app.post("/api/manga/{manga_id}/state")
-async def manga_state(manga_id: int, request: Request, user=Depends(current_user)):
-    return {"ok": True, "celebrate": _update_reading_state("manga", manga_id, await request.json(), user["id"],
+def manga_state(manga_id: int, request: Request, user=Depends(current_user), body=Depends(json_body)):
+    return {"ok": True, "celebrate": _update_reading_state("manga", manga_id, body, user["id"],
                                                            client_source(request))}
 
 
@@ -4667,9 +4754,8 @@ def _sessions_for(uid, kind, item_id):
 
 
 @app.post("/api/reading/session/{sid}")
-async def edit_session(sid: int, request: Request, user=Depends(current_user)):
+def edit_session(sid: int, user=Depends(current_user), body=Depends(json_body)):
     """Edit or delete a past session/checkpoint from the reading log."""
-    body = await request.json()
     with db() as con:
         s = con.execute("SELECT * FROM reading_sessions WHERE id=? AND user_id=?",
                         (sid, user["id"])).fetchone()
@@ -5042,10 +5128,9 @@ def book_matches(book_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/book/{book_id}/rematch")
-async def book_rematch(book_id: int, request: Request, user=Depends(current_user)):
+def book_rematch(book_id: int, user=Depends(current_user), body=Depends(json_body)):
     """Re-point a shelf book at a different Hardcover record (or re-run the matcher),
     keeping the internal book id so states, sessions and reviews stay attached."""
-    body = await request.json() if await request.body() else {}
     with db() as con:
         b = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
         mine = con.execute("SELECT 1 FROM book_states WHERE user_id=? AND book_id=?",
@@ -5139,10 +5224,9 @@ def _session_kind(kind):
 
 
 @app.post("/api/{kind}/{item_id}/restore")
-async def reading_restore(kind: str, item_id: int, request: Request, user=Depends(current_user)):
+def reading_restore(kind: str, item_id: int, user=Depends(current_user), body=Depends(json_body)):
     """Put a removed title back exactly as it was — the undo behind 'Removed Piranesi'."""
     tbl, col = _session_kind(kind)
-    body = await request.json()
     state = body.get("state")
     if state not in READING_STATES:
         raise HTTPException(400, "unknown reading state")
@@ -5184,8 +5268,7 @@ def session_start(kind: str, item_id: int, request: Request, user=Depends(curren
 
 
 @app.post("/api/{kind}/{item_id}/session/end")
-async def session_end(kind: str, item_id: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def session_end(kind: str, item_id: int, user=Depends(current_user), body=Depends(json_body)):
     tbl, col = _session_kind(kind)
     uid, now = user["id"], datetime.now().isoformat()
     with db() as con:
@@ -5434,9 +5517,8 @@ def get_reading_goal(user=Depends(current_user)):
 
 
 @app.post("/api/reading/goal")
-async def set_reading_goal(request: Request, user=Depends(current_user)):
+def set_reading_goal(user=Depends(current_user), body=Depends(json_body)):
     """{"books": n} sets this year's goal; 0 / null clears it."""
-    body = await request.json()
     raw = body.get("books")
     if raw in (None, "", 0, "0"):
         n = None
@@ -5540,16 +5622,6 @@ def _folio_register(con, uid, tok, name=None, platform=None, version=None):
     return did
 
 
-async def _json_obj(request):
-    try:
-        body = await request.json()
-    except ValueError:
-        raise HTTPException(400, "expected a JSON body")
-    if not isinstance(body, dict):
-        raise HTTPException(400, "expected a JSON object")
-    return body
-
-
 @app.get("/api/integrations/folio")
 def folio_get(user=Depends(current_user)):
     with db() as con:
@@ -5557,8 +5629,7 @@ def folio_get(user=Depends(current_user)):
 
 
 @app.post("/api/integrations/folio")
-async def folio_set(request: Request, user=Depends(current_user)):
-    body = await _json_obj(request)
+def folio_set(user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         cur = folio_prefs(con, user["id"])
         en = bool(body["enabled"]) if "enabled" in body else cur["enabled"]
@@ -5571,14 +5642,13 @@ async def folio_set(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/integrations/folio/devices")
-async def folio_device_add(request: Request, user=Depends(current_user)):
+def folio_device_add(request: Request, user=Depends(current_user), body=Depends(json_body)):
     """Folio calls this once after pairing. Only a paired device's own Bearer token
     can register — a browser cookie registering itself would make "Unpair" sign the
     browser out."""
     tok = _bearer_token(request)
     if not tok:
         return _folio_err(400, "register with the device's own Bearer token")
-    body = await _json_obj(request)
     txt = lambda k, n: (str(body.get(k)).strip()[:n] or None) if body.get(k) is not None else None
     with db() as con:
         did = _folio_register(con, user["id"], tok, txt("name", 60), txt("platform", 20),
@@ -5807,11 +5877,11 @@ def _folio_known(con, cid):
 
 
 @app.post("/api/reading/resolve")
-async def folio_resolve_ep(request: Request, user=Depends(current_user)):
+def folio_resolve_ep(user=Depends(current_user), body=Depends(json_body)):
     """Map a reader file to a Marquee book, adding it to the catalogue if needed.
     Never touches the shelf — the first session does that."""
-    ident = _folio_identity(await _json_obj(request))
-    return await run_in_threadpool(_folio_resolve_work, user["id"], ident)
+    ident = _folio_identity(body)
+    return _folio_resolve_work(user["id"], ident)
 
 
 def _folio_resolve_work(uid, ident):
@@ -6098,12 +6168,11 @@ def folio_heal_tick():
 
 
 @app.post("/api/reading/sessions/batch")
-async def folio_batch(request: Request, user=Depends(current_user)):
+def folio_batch(request: Request, user=Depends(current_user), body=Depends(json_body)):
     """Folio's outbox, emptied. Every session ends up accepted, parked (book not
     known yet), ignored (the user said so), a duplicate, or rejected — with `retry`
     saying whether resending could ever help. Hardcover being down parks; it never
     rejects and never 500s."""
-    body = await _json_obj(request)
     sessions = body.get("sessions")
     if not isinstance(sessions, list):
         return _folio_err(400, "sessions must be a list")
@@ -6112,7 +6181,7 @@ async def folio_batch(request: Request, user=Depends(current_user)):
     tok = _bearer_token(request)
     # the work blocks (SQLite, maybe Hardcover): off the event loop, so one slow
     # batch can't stall every other request
-    return await run_in_threadpool(_folio_batch_work, user["id"], tok, body, sessions)
+    return _folio_batch_work(user["id"], tok, body, sessions)
 
 
 def _folio_batch_work(uid, tok, body, sessions):
@@ -6262,12 +6331,11 @@ def _folio_waiting_identity(con, uid, key):
 
 
 @app.post("/api/integrations/folio/waiting/match")
-async def folio_waiting_match(request: Request, user=Depends(current_user)):
+def folio_waiting_match(user=Depends(current_user), body=Depends(json_body)):
     """Link a waiting identity to a book by hand — one already on the shelf
     (`book_id`) or a Hardcover search result (`hc_id`, as /api/books/add takes) —
     and import its parked sittings."""
-    body = await _json_obj(request)
-    return await run_in_threadpool(_folio_match_work, user["id"], body)
+    return _folio_match_work(user["id"], body)
 
 
 def _folio_match_work(uid, body):
@@ -6299,10 +6367,9 @@ def _folio_match_work(uid, body):
 
 
 @app.post("/api/integrations/folio/waiting/ignore")
-async def folio_waiting_ignore(request: Request, user=Depends(current_user)):
+def folio_waiting_ignore(user=Depends(current_user), body=Depends(json_body)):
     """Not a book — a personal document. Drop what's parked for it and answer
     `ignored` for it from now on."""
-    body = await _json_obj(request)
     uid, key = user["id"], str(body.get("key") or "")
     with db() as con:
         ident = _folio_waiting_identity(con, uid, key)
@@ -6322,11 +6389,10 @@ async def folio_waiting_ignore(request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/integrations/folio/waiting/retry")
-async def folio_waiting_retry(request: Request, user=Depends(current_user)):
+def folio_waiting_retry(user=Depends(current_user), body=Depends(json_body)):
     """"Look again" — ask Hardcover about one waiting book now, backoff or not."""
-    body = await _json_obj(request)
     key = str(body.get("key") or "")
-    n = await run_in_threadpool(folio_heal, user["id"], True, key)
+    n = folio_heal(user["id"], True, key)
     with db() as con:
         return {"ok": True, "imported": n, **folio_state(con, user["id"])}
 
@@ -6624,8 +6690,7 @@ def search(q: str, user=Depends(current_user)):
 
 
 @app.post("/api/add")
-async def add(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def add(user=Depends(current_user), body=Depends(json_body)):
     tmdb_id = int_or_400(body.get("id"), "id")
     if body.get("type") not in ("show", "movie"):
         raise HTTPException(400, "type must be show or movie")
@@ -7412,8 +7477,7 @@ def admin_recap_get(_=Depends(admin_user)):
 
 
 @app.post("/api/admin/recap")
-async def admin_recap_set(request: Request, _=Depends(admin_user)):
-    body = await request.json()
+def admin_recap_set(_=Depends(admin_user), body=Depends(json_body)):
     md = str(body.get("release_md") or "").strip()
     try:
         m, dd = _parse_release_md(md)
@@ -7552,6 +7616,7 @@ def history(user=Depends(current_user), type: str = "tv", cursor: str = ""):
 # ---------------------------------------------------------------- imports
 
 IMPORT_STATUS = {}
+_import_lock = threading.Lock()
 
 
 def _import_tvtime(uid, zbytes):
@@ -7639,17 +7704,19 @@ def _import_tvtime(uid, zbytes):
         st["errors"].append(str(e))
 
 
-async def _start_import(worker, file, user):
-    data = await file.read()
-    if IMPORT_STATUS.get(user["id"], {}).get("state") == "running":
-        raise HTTPException(409, "an import is already running")
+def _start_import(worker, file, user):
+    data = file.file.read()
+    with _import_lock:           # claimed here, not by the thread: a double tap would start two
+        if IMPORT_STATUS.get(user["id"], {}).get("state") == "running":
+            raise HTTPException(409, "an import is already running")
+        IMPORT_STATUS[user["id"]] = {"state": "running", "done": 0, "total": 0, "errors": []}
     threading.Thread(target=worker, args=(user["id"], data), daemon=True).start()
     return {"ok": True}
 
 
 @app.post("/api/import/tvtime")
-async def import_tvtime(file: UploadFile, user=Depends(current_user)):
-    return await _start_import(_import_tvtime, file, user)
+def import_tvtime(file: UploadFile, user=Depends(current_user)):
+    return _start_import(_import_tvtime, file, user)
 
 
 @app.get("/api/import/status")
@@ -7730,8 +7797,8 @@ def _import_goodreads(uid, raw):
 
 
 @app.post("/api/import/goodreads")
-async def import_goodreads(file: UploadFile, user=Depends(current_user)):
-    return await _start_import(_import_goodreads, file, user)
+def import_goodreads(file: UploadFile, user=Depends(current_user)):
+    return _start_import(_import_goodreads, file, user)
 
 
 # ---------------------------------------------------------------- plex account linking (PIN flow)
@@ -8042,9 +8109,8 @@ async def plex_native_webhook(request: Request):
 # ---------------------------------------------------------------- plex (tautulli webhook)
 
 @app.post("/api/webhook/tautulli")
-async def tautulli(request: Request):
+def tautulli(request: Request, body=Depends(json_body)):
     check_webhook_secret(request)
-    body = await request.json()
     account = (body.get("user") or "").strip()
     mtype = body.get("media_type")
     with db() as con:
@@ -8195,8 +8261,7 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
 
 
 @app.post("/api/request")
-async def make_request(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def make_request(request: Request, user=Depends(current_user), body=Depends(json_body)):
     item_type, tmdb_id = body["item_type"], int(body["item_id"])
     with db() as con:
         url, key = overseerr_cfg(con)
@@ -8963,8 +9028,7 @@ def _sm_match_book(con, book_id):
 
 
 @app.post("/api/book-requests")
-async def book_request_create(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def book_request_create(request: Request, user=Depends(current_user), body=Depends(json_body)):
     if not shelfmark_url():
         raise HTTPException(400, "Book requests aren't set up")
 
@@ -8992,7 +9056,7 @@ async def book_request_create(request: Request, user=Depends(current_user)):
                  "Looking for copies", now, now))
             return cur.lastrowid, False
 
-    rid, existed = await run_in_threadpool(work)
+    rid, existed = work()
     with db() as con:
         r = _sm_list(con, "r.id=?", (rid,))[0]
     return {**_sm_row(r, user["id"]), "already": existed}
@@ -9069,8 +9133,7 @@ def book_request_delete(rid: int, user=Depends(current_user)):
 
 
 @app.post("/api/book-requests/{rid}/pick")
-async def book_request_pick(rid: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def book_request_pick(rid: int, user=Depends(current_user), body=Depends(json_body)):
 
     def work():
         with db() as con:
@@ -9087,7 +9150,7 @@ async def book_request_pick(rid: int, request: Request, user=Depends(current_use
             _sm_set(con, rid, manual=1, message="Queued the copy you picked")
             return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"], with_choices=True)
 
-    return await run_in_threadpool(work)
+    return work()
 
 
 @app.get("/api/admin/shelfmark")
@@ -9099,9 +9162,8 @@ def admin_shelfmark_get(_=Depends(admin_user)):
 
 
 @app.post("/api/admin/calibre")
-async def admin_calibre_set(request: Request, _=Depends(admin_user)):
+def admin_calibre_set(_=Depends(admin_user), body=Depends(json_body)):
     """Calibre-Web's address and a view-only login, for "already in Calibre"."""
-    body = await request.json()
     url = (body.get("url") or "").strip().rstrip("/")
     if url and not re.match(r"^https?://", url):
         raise HTTPException(400, "the URL needs to start with http:// or https://")
@@ -9116,7 +9178,7 @@ async def admin_calibre_set(request: Request, _=Depends(admin_user)):
     if cfg:
         _cal_cache.clear()
         try:
-            await run_in_threadpool(_calibre_search, "a", cfg)
+            _calibre_search("a", cfg)
             ok = True
         except Exception:  # noqa: BLE001
             ok = False
@@ -9124,15 +9186,14 @@ async def admin_calibre_set(request: Request, _=Depends(admin_user)):
 
 
 @app.post("/api/admin/shelfmark")
-async def admin_shelfmark_set(request: Request, _=Depends(admin_user)):
-    body = await request.json()
+def admin_shelfmark_set(_=Depends(admin_user), body=Depends(json_body)):
     url = (body.get("url") or "").strip().rstrip("/")
     if url and not re.match(r"^https?://", url):
         raise HTTPException(400, "the URL needs to start with http:// or https://")
     ok = None
     if url:
         try:
-            await run_in_threadpool(sm_call, "GET", "/api/status", url, 10)
+            sm_call("GET", "/api/status", url, 10)
             ok = True
         except Exception:  # noqa: BLE001
             ok = False
@@ -9157,8 +9218,7 @@ def get_registration(_=Depends(admin_user)):
 
 
 @app.post("/api/admin/registration")
-async def set_registration(request: Request, _=Depends(admin_user)):
-    body = await request.json()
+def set_registration(_=Depends(admin_user), body=Depends(json_body)):
     with db() as con:
         con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('registration_closed',?)",
                     ("1" if body.get("closed") else "0",))
@@ -9166,8 +9226,7 @@ async def set_registration(request: Request, _=Depends(admin_user)):
 
 
 @app.post("/api/users")
-async def create_or_update_user(request: Request, _=Depends(admin_user)):
-    body = await request.json()
+def create_or_update_user(_=Depends(admin_user), body=Depends(json_body)):
     with db() as con:
         if body.get("id"):
             if body.get("password"):
@@ -9529,14 +9588,13 @@ def _gm_add_state(con, uid, gid, state, platform=None, minutes=0, when=None):
 
 
 @app.post("/api/games/add")
-async def games_add(request: Request, user=Depends(current_user)):
-    body = await request.json()
+def games_add(user=Depends(current_user), body=Depends(json_body)):
     gid = int_or_400(body.get("id"), "id")
     state = body.get("state") or "want"
     if state not in GAME_STATES:
         raise HTTPException(400, "unknown game state")
     platform = (body.get("platform") or "").strip()[:40] or None
-    g = await run_in_threadpool(igdb_game, gid, True)
+    g = igdb_game(gid, True)
     if not g:
         raise HTTPException(404, "IGDB doesn't know that game")
     with db() as con:
@@ -9769,8 +9827,7 @@ def _record_sync(uid, provider, err):
 
 
 @app.post("/api/game/{gid}/state")
-async def game_state(gid: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def game_state(gid: int, user=Depends(current_user), body=Depends(json_body)):
     uid, now = user["id"], datetime.now().isoformat()
     with db() as con:
         if body.get("state") == "none":
@@ -9807,9 +9864,9 @@ async def game_state(gid: int, request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/game/{gid}/undo")
-async def game_restore(gid: int, request: Request, user=Depends(current_user)):
+def game_restore(gid: int, user=Depends(current_user), body=Depends(json_body)):
     """Undo a removal: put the shelf entry back exactly as it was."""
-    s = await request.json()
+    s = body
     if not isinstance(s, dict) or (s.get("state") or "") not in GAME_STATES:
         raise HTTPException(400, "unknown game state")
     with db() as con:
@@ -9827,9 +9884,8 @@ async def game_restore(gid: int, request: Request, user=Depends(current_user)):
 
 
 @app.post("/api/game/{gid}/session")
-async def game_log_session(gid: int, request: Request, user=Depends(current_user)):
+def game_log_session(gid: int, user=Depends(current_user), body=Depends(json_body)):
     """Log a sitting by hand: a date (or start time) and how long."""
-    body = await request.json()
     minutes = int_or_400(body.get("minutes"), "minutes")
     if not 1 <= minutes <= 24 * 60:
         raise HTTPException(400, "minutes must be between 1 and 1440")
@@ -9855,8 +9911,7 @@ async def game_log_session(gid: int, request: Request, user=Depends(current_user
 
 
 @app.post("/api/game/session/{sid}")
-async def game_edit_session(sid: int, request: Request, user=Depends(current_user)):
-    body = await request.json()
+def game_edit_session(sid: int, user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         s = con.execute("SELECT * FROM game_sessions WHERE id=? AND user_id=?", (sid, user["id"])).fetchone()
         if not s:
@@ -9954,10 +10009,9 @@ def admin_games_get(_=Depends(admin_user)):
 
 
 @app.post("/api/admin/games")
-async def admin_games_set(request: Request, _=Depends(admin_user)):
+def admin_games_set(_=Depends(admin_user), body=Depends(json_body)):
     """Set any of the IGDB client id/secret, the Riot key and the Steam key, and test each
     one that changed. An empty string clears a key."""
-    body = await request.json()
     with db() as con:
         for k in ("igdb_client_id", "igdb_client_secret", "riot_api_key", "steam_api_key"):
             if k in body:
@@ -9979,7 +10033,7 @@ async def admin_games_set(request: Request, _=Depends(admin_user)):
                 return bool(igdb("games", "fields name; where id = 1942;", creds=c))
             except Exception:  # noqa: BLE001
                 return False
-        out["igdb"] = await run_in_threadpool(t_igdb)
+        out["igdb"] = t_igdb()
     if body.get("riot_api_key"):
         def t_riot():
             try:
@@ -9998,7 +10052,7 @@ async def admin_games_set(request: Request, _=Depends(admin_user)):
                     break
                 time.sleep(20)
             riot_sync_all(force=True)
-        out["riot"] = await run_in_threadpool(t_riot)
+        out["riot"] = t_riot()
         threading.Thread(target=riot_sync_all if out["riot"] is True else sync_when_live,
                          kwargs={"force": True} if out["riot"] is True else {}, daemon=True).start()
     if body.get("steam_api_key"):
@@ -10009,7 +10063,7 @@ async def admin_games_set(request: Request, _=Depends(admin_user)):
                 return r.status_code == 200 and "IPlayerService" in r.text
             except httpx.HTTPError:
                 return False
-        out["steam"] = await run_in_threadpool(t_steam)
+        out["steam"] = t_steam()
     return {"ok": True, "tested": out}
 
 
@@ -11060,9 +11114,8 @@ def games_accounts(user=Depends(current_user)):
 
 
 @app.post("/api/games/accounts/{provider}")
-async def games_link(provider: str, request: Request, user=Depends(current_user)):
+def games_link(provider: str, user=Depends(current_user), body=Depends(json_body)):
     _gm_require(user)
-    body = await request.json()
     uid, now = user["id"], datetime.now().isoformat()
     if provider == "riot":
         region = body.get("region") or "americas"
@@ -11072,14 +11125,14 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
             key = setting(con, "riot_api_key")
         if not key:
             raise HTTPException(503, "Riot isn't set up — an admin adds the key in Settings › Household")
-        puuid, disp = await run_in_threadpool(riot_resolve, (body.get("riot_id") or "").strip(), region)
+        puuid, disp = riot_resolve((body.get("riot_id") or "").strip(), region)
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
                 linked_at,cursor) VALUES(?,?,?,?,?,?,?,NULL)""", (uid, "riot", puuid, disp, region, _key_fp(key), now))
         threading.Thread(target=riot_link_job, args=(uid,), daemon=True).start()
         return {"ok": True, "display": disp}
     if provider == "steam":
-        sid, persona, public = await run_in_threadpool(steam_resolve, body.get("profile") or "")
+        sid, persona, public = steam_resolve(body.get("profile") or "")
         if not public:
             raise HTTPException(400, f"{persona}'s Steam profile is private — set it to Public first")
         with db() as con:
@@ -11094,11 +11147,11 @@ async def games_link(provider: str, request: Request, user=Depends(current_user)
                 # the Sony page shows {"npsso":"…"}: take the value whether or not the JSON came along
                 raw = body.get("npsso") or ""
                 m = re.search(r"[A-Za-z0-9]{64}", raw)
-                tok = await run_in_threadpool(psn_sign_in, m.group(0) if m else raw.strip())
-                disp = await run_in_threadpool(psn_profile, tok["access"]) or "PlayStation"
+                tok = psn_sign_in(m.group(0) if m else raw.strip())
+                disp = psn_profile(tok["access"]) or "PlayStation"
             else:
-                tok = await run_in_threadpool(nintendo_sign_in, uid, (body.get("link") or "").strip())
-                disp = await run_in_threadpool(lambda: nintendo_profile(_ns_access(tok))) or "Nintendo"
+                tok = nintendo_sign_in(uid, (body.get("link") or "").strip())
+                disp = nintendo_profile(_ns_access(tok)) or "Nintendo"
         except LinkError as e:
             raise HTTPException(400, str(e))
         except httpx.HTTPError as e:
@@ -11123,21 +11176,20 @@ def games_nintendo_start(user=Depends(current_user)):
 
 
 @app.post("/api/games/accounts/{provider}/sync")
-async def games_sync_now(provider: str, user=Depends(current_user)):
+def games_sync_now(provider: str, user=Depends(current_user)):
     _gm_require(user)
     if provider == "riot":
-        return await run_in_threadpool(riot_sync_account, user["id"])
+        return riot_sync_account(user["id"])
     if provider == "steam":
-        return await run_in_threadpool(steam_sync_account, user["id"])
+        return steam_sync_account(user["id"])
     if provider in PLAYTIME_SOURCES:
-        return await run_in_threadpool(playtime_sync_account, user["id"], provider)
+        return playtime_sync_account(user["id"], provider)
     raise HTTPException(404, "unknown provider")
 
 
 @app.post("/api/games/accounts/{provider}/unlink")
-async def games_unlink(provider: str, request: Request, user=Depends(current_user)):
+def games_unlink(provider: str, user=Depends(current_user), body=Depends(json_body)):
     """Stop syncing. Play already recorded stays unless asked to go too."""
-    body = await request.json()
     with db() as con:
         con.execute("DELETE FROM game_accounts WHERE user_id=? AND provider=?", (user["id"], provider))
         if provider == "steam":

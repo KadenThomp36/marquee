@@ -18,12 +18,10 @@ import main  # noqa: E402
 from fastapi import HTTPException, Request, Response  # noqa: E402
 
 
-def request(body=None, forwarded=(), peer="127.0.0.1"):
-    async def receive():
-        return {"type": "http.request", "body": json.dumps(body or {}).encode(), "more_body": False}
+def request(forwarded=(), peer="127.0.0.1"):
     return Request({"type": "http", "method": "POST", "path": "/", "query_string": b"",
                     "headers": [(b"x-forwarded-for", f.encode()) for f in forwarded],
-                    "client": (peer, 1234)}, receive)
+                    "client": (peer, 1234)})
 
 
 class Database(unittest.TestCase):
@@ -48,9 +46,7 @@ class Database(unittest.TestCase):
 
     def assertRefused(self, status, fn, *args, **kw):
         with self.assertRaises(HTTPException) as caught:
-            got = fn(*args, **kw)
-            if asyncio.iscoroutine(got):
-                asyncio.run(got)
+            fn(*args, **kw)
         self.assertEqual(caught.exception.status_code, status)
 
 
@@ -61,13 +57,13 @@ class LoginLimit(Database):
         self.addCleanup(main._login_fails.clear)
 
     def attempt(self, forwarded, password="wrong"):
-        return main.login(request({"username": "ann", "password": password}, forwarded), Response())
+        return main.login(request(forwarded), Response(), {"username": "ann", "password": password})
 
     def test_a_made_up_address_does_not_reset_the_count(self):
         for i in range(main.LOGIN_MAX_FAILS):
             self.assertRefused(401, self.attempt, [f"10.0.0.{i}, 203.0.113.9"])
         self.assertRefused(429, self.attempt, ["10.0.0.99, 203.0.113.9"])
-        self.assertEqual(asyncio.run(self.attempt(["203.0.113.10"], "secret"))["username"], "ann")
+        self.assertEqual(self.attempt(["203.0.113.10"], "secret")["username"], "ann")
 
     def test_address_is_the_last_hop_else_the_peer(self):
         self.assertEqual(main._client_ip(request(forwarded=["1.1.1.1", "2.2.2.2"])), "2.2.2.2")
@@ -139,24 +135,24 @@ class ClientInput(Database):
         def order():
             return [r["item_id"] for r in self.sql("SELECT item_id FROM favorites ORDER BY position, item_id")]
         self.assertRefused(400, main.favorites_reorder,
-                           request({"order": [["show", 12], ["show", 11], ["show", "x"]]}), self.user)
+                           self.user, {"order": [["show", 12], ["show", 11], ["show", "x"]]})
         self.assertEqual(order(), [11, 12])
-        asyncio.run(main.favorites_reorder(request({"order": [["show", 12], ["show", 11]]}), self.user))
+        main.favorites_reorder(self.user, {"order": [["show", 12], ["show", 11]]})
         self.assertEqual(order(), [12, 11])
 
     def test_username_needs_two_characters(self):
         for name in ("   ", " a "):
             self.assertRefused(400, main.update_profile,
-                               request({"display_name": "Changed", "username": name}), self.user)
+                               self.user, {"display_name": "Changed", "username": name})
         row = self.sql("SELECT username, display_name FROM users")[0]
         self.assertEqual(tuple(row), ("ann", None))
-        asyncio.run(main.update_profile(request({"username": " bo "}), self.user))
+        main.update_profile(self.user, {"username": " bo "})
         self.assertEqual(self.sql("SELECT username FROM users")[0]["username"], "bo")
 
     def test_review_of_an_unknown_type_is_refused(self):
-        self.assertRefused(400, main.post_review, "tv", 5, request({"rating": 8}), self.user)
+        self.assertRefused(400, main.post_review, "tv", 5, self.user, {"rating": 8})
         self.assertEqual(self.sql("SELECT * FROM reviews"), [])
-        asyncio.run(main.post_review("show", 5, request({"rating": 8}), self.user))
+        main.post_review("show", 5, self.user, {"rating": 8})
         self.assertEqual(self.sql("SELECT rating FROM reviews")[0]["rating"], 8)
 
     def test_rating_never_rounds_to_zero(self):
@@ -169,7 +165,7 @@ class ClientInput(Database):
         self.sql("INSERT INTO movies(id,title) VALUES(5,'Heat')")
 
         def rating(**body):
-            asyncio.run(main.movie_state(5, request({"state": "watched", **body}), self.user))
+            main.movie_state(5, self.user, {"state": "watched", **body})
             return self.sql("SELECT rating FROM movie_states")[0]["rating"]
         self.assertEqual(rating(rating=8), 8)
         self.assertEqual(rating(), 8)
@@ -180,27 +176,27 @@ class ClientInput(Database):
         self.sql("INSERT INTO shows(id,title) VALUES(7,'Lost')")
 
         def add(**body):
-            return main.add(request(body), self.user)
+            return main.add(self.user, body)
         for bad in ({"type": "movie", "id": 5, "state": "foo"}, {"type": "movie", "id": 5, "state": "none"},
                     {"type": "movie"}, {"type": "movie", "id": "x"}, {"id": 5}, {"type": "person", "id": 5}):
             self.assertRefused(400, add, **bad)
         self.assertEqual(self.sql("SELECT * FROM movie_states"), [])
         for sent, stored in (({}, "watchlist"), ({"state": None}, "watchlist"), ({"state": "watched"}, "watched")):
-            asyncio.run(add(type="movie", id=5, **sent))
+            add(type="movie", id=5, **sent)
             self.assertEqual(self.sql("SELECT state FROM movie_states")[0]["state"], stored)
-        asyncio.run(add(type="show", id=7, state=None))
+        add(type="show", id=7, state=None)
         self.assertEqual(self.sql("SELECT show_id FROM follows")[0]["show_id"], 7)
 
     def test_custom_episode_dates(self):
         self.sql("INSERT INTO shows(id,title) VALUES(7,'Fan Edit')")
 
         def add(**body):
-            return main.add_custom_episodes(7, request({"season": 1, "count": 1, **body}), self.user)
+            return main.add_custom_episodes(7, self.user, {"season": 1, "count": 1, **body})
         for bad in ({"air_date": "12/25"}, {"air_date": "2026-1-5"}, {"air_date": 5},
                     {"season": None}, {"season": "x"}, {"count": "x"}):
             self.assertRefused(400, add, **bad)
         for good in ("2026-01-05", "2026-01-06T20:00:00", ""):
-            asyncio.run(add(air_date=good))
+            add(air_date=good)
         self.assertEqual([r["air_date"] for r in self.sql("SELECT air_date FROM episodes ORDER BY number")],
                          ["2026-01-05", "2026-01-06", main.today()])
 
@@ -342,27 +338,27 @@ class Shelf(Database):
         for hc_id, pages, want in ((1, "lots", 0), (2, 320, 320), (3, "320", 320)):
             item = {**main._scrub_book_item({"hc_id": hc_id, "title": f"Book {hc_id}"}), "series_pos": None}
             with mock.patch.object(main, "hc_book_by_id", return_value=item):
-                bid = asyncio.run(main.books_add(
-                    request({"hc_id": hc_id, "state": "finished", "pages": pages}), self.user))["id"]
+                bid = main.books_add(
+                    self.user, {"hc_id": hc_id, "state": "finished", "pages": pages})["id"]
             self.assertEqual(self.sql("SELECT progress FROM book_states WHERE book_id=?", bid)[0][0], want)
 
     def test_an_old_open_library_book_is_added_by_its_olid(self):
         self.book(1, olid="OL1W", pages=300)
-        got = asyncio.run(main.books_add(request({"olid": "OL1W", "state": "finished"}), self.user))
+        got = main.books_add(self.user, {"olid": "OL1W", "state": "finished"})
         self.assertEqual(got["id"], 1)
         self.assertEqual(self.progress(), [300])
-        self.assertRefused(404, main.books_add, request({"olid": "OL2W"}), self.user)
-        self.assertRefused(400, main.books_add, request({"title": "Book"}), self.user)
+        self.assertRefused(404, main.books_add, self.user, {"olid": "OL2W"})
+        self.assertRefused(400, main.books_add, self.user, {"title": "Book"})
 
     def test_malformed_numbers_are_refused(self):
         self.book(1)
         self.shelve(1, 1, "reading", 0)
-        self.assertRefused(400, main.manga_add, request({"id": "abc"}), self.user)
-        self.assertRefused(400, main.book_rematch, 1, request({"hc_id": "x"}), self.user)
+        self.assertRefused(400, main.manga_add, self.user, {"id": "abc"})
+        self.assertRefused(400, main.book_rematch, 1, self.user, {"hc_id": "x"})
         self.sql("""INSERT INTO reading_sessions(id,user_id,kind,item_id,started_at,ended_at)
             VALUES(1,1,'book',1,'2026-01-01T20:00:00','2026-01-01T20:30:00')""")
-        self.assertRefused(400, main.edit_session, 1, request({"minutes": "x"}), self.user)
-        asyncio.run(main.edit_session(1, request({"minutes": 45}), self.user))
+        self.assertRefused(400, main.edit_session, 1, self.user, {"minutes": "x"})
+        main.edit_session(1, self.user, {"minutes": 45})
         self.assertEqual(self.sql("SELECT ended_at FROM reading_sessions")[0][0], "2026-01-01T20:45:00")
 
     def test_story_end_moves_everyones_finish(self):
@@ -370,7 +366,7 @@ class Shelf(Database):
         for uid, state, progress in ((1, "finished", 400), (2, "finished", 400),
                                      (3, "finished", 350), (4, "reading", 400)):
             self.shelve(uid, 1, state, progress)
-        asyncio.run(main.book_set_end(1, request({"end_page": 380}), self.user))
+        main.book_set_end(1, self.user, {"end_page": 380})
         self.assertEqual(self.progress(), [380, 380, 350, 400])
         main._update_reading_state("book", 1, {"state": "finished", "progress": 370, "end_page": 370}, 1)
         self.assertEqual(self.progress(), [370, 370, 350, 400])
@@ -457,8 +453,7 @@ class PlexWebhooks(Database):
             query_params={"secret": "s"}, form=mock.AsyncMock(return_value={"payload": json.dumps(payload)}))))
 
     def tautulli(self, **body):
-        return asyncio.run(main.tautulli(mock.Mock(
-            query_params={"secret": "s"}, json=mock.AsyncMock(return_value={"user": "ann", **body}))))
+        return main.tautulli(mock.Mock(query_params={"secret": "s"}), {"user": "ann", **body})
 
     def links(self):
         return [r["link"] for r in self.sql("SELECT link FROM notifications ORDER BY id")]

@@ -1,6 +1,5 @@
 """Games: Riot match parsing, IGDB rows and search ranking, and the play-time arithmetic
 behind sessions. Run with:  python3 -m unittest discover tests"""
-import asyncio
 import json
 import os
 import sys
@@ -395,8 +394,7 @@ class ShelfRoutes(unittest.TestCase):
             self.assertEqual(stats["totals"]["minutes_26w"], 70)
 
     def undo(self, **snapshot):
-        request = mock.Mock(json=mock.AsyncMock(return_value={"state": "playing", **snapshot}))
-        asyncio.run(main.game_restore(115, request, {"id": 7}))
+        main.game_restore(115, {"id": 7}, {"state": "playing", **snapshot})
         with main.db() as con:
             return tuple(con.execute("SELECT minutes, platform FROM game_states WHERE user_id=7 AND game_id=115").fetchone())
 
