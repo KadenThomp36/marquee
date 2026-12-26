@@ -33,6 +33,9 @@ struct ReadingDetailScreen: View {
     @State private var confirmingFinish = false
     @State private var confirmingRemove = false
     @State private var editingStoryEnd = false
+    /// Counts changes to the position made here. The last one is the one that's sent, and a
+    /// load that was out when one was made doesn't undo it.
+    @State private var steps = 0
 
     private var item: ReadingDetailItem? { detail?.item }
     private var state: ReadingStateRow? { detail?.state }
@@ -86,7 +89,7 @@ struct ReadingDetailScreen: View {
         .environment(gate)
         .failureBanner($failure)
         .onChange(of: state?.state) { _, value in gate.earned = value == ReadingState.finished.rawValue }
-        .task { await load() }
+        .loads { await load() }
         .sheet(item: $editingSession) { entry in
             SessionEditorSheet(entry: entry) {
                 await load()
@@ -140,7 +143,7 @@ struct ReadingDetailScreen: View {
                 if kind == .book, let author = item.author, !author.isEmpty {
                     AuthorLinks(author: author)
                 } else if let origin = item.origin {
-                    Text([origin, item.status].compactMap { $0 }.joined(separator: " · "))
+                    Text([origin.capitalizedFirst, item.status].compactMap { $0 }.joined(separator: ", "))
                         .font(.mqSub)
                         .foregroundStyle(Color.mqBrass)
                 }
@@ -198,7 +201,7 @@ struct ReadingDetailScreen: View {
             }
 
             HStack {
-                Text("My rating").mqEyebrowStyle()
+                Text("My rating").mqLabelStyle()
                 Spacer()
                 StarRating(rating: Binding(
                     get: { state?.rating },
@@ -257,17 +260,9 @@ struct ReadingDetailScreen: View {
             .accessibilityLabel("More shelves: Paused, Didn\u{2019}t finish")
         }
 
-        if let current, ReadingState.secondary.contains(current) {
-            HStack(spacing: 8) {
-                Label(current.label, systemImage: current == .paused ? "pause.circle" : "xmark.circle")
-                    .font(.mqSub)
-                    .foregroundStyle(Color.mqInkSoft)
-                Spacer()
-                if current == .paused {
-                    Button("Pick it back up") { requestState(.reading) }
-                        .buttonStyle(.mqChip(on: true))
-                }
-            }
+        if current == .paused {
+            Button("Pick it back up") { requestState(.reading) }
+                .buttonStyle(.mqChip(on: true))
         }
     }
 
@@ -303,12 +298,16 @@ struct ReadingDetailScreen: View {
             }
 
             HStack(spacing: 10) {
-                Text("Progress").mqEyebrowStyle()
+                Text(progressHint)
+                    .font(.mqSub)
+                    .foregroundStyle(Color.mqInkSoft)
+                    .monospacedDigit()
                 Spacer()
-                Button { Task { await step(-1) } } label: {
-                    Image(systemName: "minus").frame(width: 34, height: 34)
+                Button { step(-1) } label: {
+                    Image(systemName: "minus").frame(width: 18, height: 18)
                 }
                 .buttonStyle(.mqChip)
+                .accessibilityLabel("Back one")
 
                 // Tap the number for the full sheet: a track, jumps, exact entry.
                 Button { openProgress() } label: {
@@ -322,14 +321,12 @@ struct ReadingDetailScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Progress \(displayedProgress). Opens the progress sheet.")
 
-                Button { Task { await step(1) } } label: {
-                    Image(systemName: "plus").frame(width: 34, height: 34)
+                Button { step(1) } label: {
+                    Image(systemName: "plus").frame(width: 18, height: 18)
                 }
                 .buttonStyle(.mqChip)
+                .accessibilityLabel("Forward one")
             }
-            Text(progressHint)
-                .font(.mqCaption)
-                .foregroundStyle(Color.mqInkMuted)
             if kind == .book, let pages = item?.pages, pages > 0 {
                 StoryEndRow(pages: pages, storyEnd: item?.storyEnd, storyEndBy: item?.storyEndBy) {
                     editingStoryEnd = true
@@ -372,14 +369,13 @@ struct ReadingDetailScreen: View {
     }
 
     private var progressHint: String {
-        guard let total else { return kind.unit }
+        guard let total else { return kind.unit.capitalizedFirst }
         switch mode {
-        case .pct: return "\(state?.progress ?? 0)/\(total) \(kind.unit)"
+        case .pct: return "\(kind.unit.capitalizedFirst) \(state?.progress ?? 0) of \(total)"
         case .chapters where kind == .book:
-            return "of \(item?.chapters ?? 0) chapters · \(Int(fraction * 100))%"
+            return "Of \(item?.chapters ?? 0) chapters, \(Int((fraction * 100).rounded()))%"
         default:
-            if target?.endKnown == true { return "\(Int(fraction * 100))% · story ends on p. \(total)" }
-            return "of \(total) \(kind.unit) · \(Int(fraction * 100))%"
+            return "Of \(total) \(kind.unit), \(Int((fraction * 100).rounded()))%"
         }
     }
 
@@ -392,7 +388,7 @@ struct ReadingDetailScreen: View {
                 Circle().fill(Color.mqBrassFill).frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Reading now").mqEyebrowStyle()
+                    Text("Reading now").mqLabelStyle()
                     if let started = MQTime.date(from: live.startedAt) {
                         Text(started, style: .timer)
                             .font(MarqueeFont.body(17, .bold, relativeTo: .headline))
@@ -453,7 +449,7 @@ struct ReadingDetailScreen: View {
         var line = reading.minutes > 0
             ? "\(BookStatsFormat.duration(reading.minutes)) over \(reading.sessions) sitting\(reading.sessions == 1 ? "" : "s")"
             : "Pace, calendar and every sitting"
-        if let folio = reading.folio, folio > 0 { line += " · \(folio) from Folio" }
+        if let folio = reading.folio, folio > 0 { line += ", \(folio) from Folio" }
         return line
     }
 
@@ -476,7 +472,7 @@ struct ReadingDetailScreen: View {
     private func dateField(_ label: String, value: String?,
                            save: @escaping (String) async -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).mqEyebrowStyle()
+            Text(label).mqLabelStyle()
             if let date = MQTime.date(from: value) {
                 DatePicker(label, selection: Binding(
                     get: { date },
@@ -523,13 +519,13 @@ struct ReadingDetailScreen: View {
         if kind == .manga, detail.tracked, let chapters = item.chapters, chapters > 0 {
             ChapterList(chapters: chapters, titles: chapterTitles,
                         current: state?.progress ?? 0) { chapter in
-                await save(ReadingStateRequest(progress: chapter))
+                setProgress(chapter)
             }
         }
 
         if let desc = item.desc, !desc.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("About").mqEyebrowStyle()
+                SectionHeader("About")
                 ExpandableText(text: desc, lineLimit: 5)
             }
             .padding(.horizontal, MQ.gutter)
@@ -537,7 +533,7 @@ struct ReadingDetailScreen: View {
 
         if !detail.sessions.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Reading log").mqEyebrowStyle()
+                SectionHeader("Reading log")
                 VStack(spacing: 0) {
                     ForEach(detail.sessions) { entry in
                         Button { editingSession = entry } label: {
@@ -552,7 +548,7 @@ struct ReadingDetailScreen: View {
                                 if entry.isTimed, let label = entry.sourceLabel,
                                    let source = entry.source, source != "marquee" {
                                     Text(label)
-                                        .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                                         .foregroundStyle(SittingSource.color(source))
                                         .padding(.horizontal, 7).padding(.vertical, 2)
                                         .background(SittingSource.color(source).opacity(0.15), in: .capsule)
@@ -574,7 +570,7 @@ struct ReadingDetailScreen: View {
 
         if !detail.household.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Around the house").mqEyebrowStyle()
+                SectionHeader("Around the house")
                 FlowLayout(spacing: 10, lineSpacing: 8) {
                     ForEach(detail.household) { member in
                         HStack(spacing: 6) {
@@ -587,7 +583,7 @@ struct ReadingDetailScreen: View {
                                 .font(.mqCaption)
                                 .foregroundStyle(Color.mqInkMuted)
                             if let rating = member.rating {
-                                Text("★\(rating)")
+                                Text("\(rating)/10")
                                     .font(.mqCaption)
                                     .foregroundStyle(Color.mqBrass)
                             }
@@ -641,13 +637,13 @@ struct ReadingDetailScreen: View {
         if entry.isTimed { parts.append("\(entry.minutes) min") }
         // A book without a page count: Folio's fractions are the only positions there are.
         if total == nil, let end = entry.endFraction {
-            parts.append("\(Int(((entry.startFraction ?? 0) * 100).rounded()))% → \(Int((end * 100).rounded()))%")
-            return parts.joined(separator: " · ")
+            parts.append("\(Int(((entry.startFraction ?? 0) * 100).rounded()))% to \(Int((end * 100).rounded()))%")
+            return parts.joined(separator: ", ")
         }
         parts.append(entry.from == entry.to
                      ? "at \(entry.to)"
-                     : "\(entry.from) → \(entry.to)")
-        return parts.joined(separator: " · ")
+                     : "\(entry.from) to \(entry.to)")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Actions
@@ -655,11 +651,14 @@ struct ReadingDetailScreen: View {
     private func load() async {
         guard let client = session.client else { return }
         let path = isHardcoverPreview ? "book/hc/\(itemID)" : "\(kind.path)/\(itemID)"
+        let before = steps
         do {
-            detail = try await client.get(path, as: ReadingDetail.self)
+            let fresh = try await client.get(path, as: ReadingDetail.self)
+            guard steps == before else { return }
+            detail = fresh
             error = nil
         } catch {
-            if detail == nil { self.error = error.localizedDescription }
+            if detail == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
         await loadLive()
     }
@@ -692,22 +691,42 @@ struct ReadingDetailScreen: View {
         await save(request)
     }
 
-    private func step(_ delta: Int) async {
+    private func step(_ delta: Int) {
         let current = state?.progress ?? 0
-        let step: Int
         switch mode {
         case .pct:
-            step = max(1, (total ?? 100) / 100)
+            setProgress(current + delta * max(1, (total ?? 100) / 100))
         case .chapters where kind == .book:
             guard let target else { return }
-            await save(ReadingStateRequest(
-                progress: max(0, target.stored(target.display(current) + delta))))
-            return
+            setProgress(target.stored(target.display(current) + delta))
         default:
-            step = 1
+            setProgress(current + delta)
         }
-        let next = max(0, min(total ?? .max, current + delta * step))
-        await save(ReadingStateRequest(progress: next))
+    }
+
+    /// Moves at once and sends where it settles. Waiting for the server between taps would
+    /// drop the quick ones, because each would count from the same old number.
+    private func setProgress(_ value: Int) {
+        guard let id = item?.id, detail?.state != nil else { return }
+        let next = max(0, min(total ?? .max, value))
+        let previous = state?.progress
+        detail?.state?.progress = next
+        steps += 1
+        let mine = steps
+        failure = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard mine == steps else { return }
+            let sent = await session.deliver(
+                .readingProgress(kind: kind.path, itemID: id, progress: next))
+            guard mine == steps else { return }
+            if let refusal = sent.refusal {
+                detail?.state?.progress = previous
+                failure = refusal
+            } else if case .sent = sent {
+                await load()
+            }
+        }
     }
 
     private func startSession() async {
@@ -826,63 +845,72 @@ private struct SeriesChip: View {
 }
 
 /// Tap a chapter to say you've read up to there. Tapping the one you're on undoes it.
+///
+/// Part of the page rather than a scrolling box inside it: the few round where you are, and
+/// the rest when asked for. A lazy scroll view nested in the page's own also left SwiftUI's
+/// layout state corrupted on iOS 27, which crashed whichever page was opened next.
 private struct ChapterList: View {
     let chapters: Int
     let titles: [Int: String]
     let current: Int
-    let markTo: (Int) async -> Void
+    let markTo: (Int) -> Void
+
+    @State private var showingAll = false
+
+    /// The one before where you are, and the next few.
+    private var nearby: ClosedRange<Int> {
+        let first = min(max(1, current - 1), max(1, chapters - 6))
+        return first...min(chapters, first + 6)
+    }
+
+    private var shown: ClosedRange<Int> { showingAll ? 1...chapters : nearby }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Chapters · \(chapters)").mqEyebrowStyle()
-                Spacer()
-                Text("tap to mark read up to there")
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkMuted)
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader("Chapters", count: "\(chapters)")
+            Text("Tap a chapter to mark everything up to it read.")
+                .font(.mqCaption)
+                .foregroundStyle(Color.mqInkMuted)
+            LazyVStack(spacing: 0) {
+                ForEach(shown, id: \.self) { number in row(number) }
             }
-            .padding(.horizontal, MQ.gutter)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(1...chapters, id: \.self) { number in
-                            let read = number <= current
-                            Button {
-                                Task { await markTo(number == current ? number - 1 : number) }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Text("\(number)")
-                                        .font(.mqNumeric)
-                                        .foregroundStyle(read ? Color.mqBrass : Color.mqInkMuted)
-                                        .monospacedDigit()
-                                        .frame(width: 34, alignment: .trailing)
-                                    Text(titles[number] ?? "Chapter \(number)")
-                                        .font(.mqSub)
-                                        .foregroundStyle(read ? Color.mqInkMuted : Color.mqInk)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 6)
-                                    if read {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(Color.mqBrass)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                            }
-                            .buttonStyle(.plain)
-                            .id(number)
-                            .accessibilityLabel("Chapter \(number)\(read ? ", read" : "")")
-                        }
-                    }
-                }
-                .frame(maxHeight: 280)
-                .mqPanel()
-                .padding(.horizontal, MQ.gutter)
-                .onAppear { proxy.scrollTo(max(1, current), anchor: .center) }
+            .mqPanel()
+            if nearby != 1...chapters {
+                Button(showingAll ? "Show fewer" : "Show all \(chapters) chapters") { showingAll.toggle() }
+                    .buttonStyle(.mqChip)
             }
         }
+        .padding(.horizontal, MQ.gutter)
+    }
+
+    private func row(_ number: Int) -> some View {
+        let read = number <= current
+        return Button {
+            markTo(number == current ? number - 1 : number)
+        } label: {
+            HStack(spacing: 10) {
+                Text("\(number)")
+                    .font(.mqNumeric)
+                    .foregroundStyle(read ? Color.mqBrass : Color.mqInkMuted)
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .trailing)
+                Text(titles[number] ?? "Chapter \(number)")
+                    .font(.mqSub)
+                    .foregroundStyle(read ? Color.mqInkMuted : Color.mqInk)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if read {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Color.mqBrass)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Chapter \(number)\(read ? ", read" : "")")
     }
 }
 
@@ -897,6 +925,7 @@ private struct RematchSheet: View {
     @State private var loadError: String?
     /// Why the picked match didn't take.
     @State private var failure: String?
+    @State private var busy = false
 
     var body: some View {
         NavigationStack {
@@ -918,9 +947,9 @@ private struct RematchSheet: View {
                                             .foregroundStyle(Color.mqInk)
                                             .multilineTextAlignment(.leading)
                                         Text([candidate.author, candidate.year?.text,
-                                              candidate.pages.map { "\($0)p" }]
+                                              candidate.pages.map { "\($0) pages" }]
                                                 .compactMap { $0 }.filter { !$0.isEmpty }
-                                                .joined(separator: " · "))
+                                                .joined(separator: ", "))
                                             .font(.mqCaption)
                                             .foregroundStyle(Color.mqInkMuted)
                                     }
@@ -942,11 +971,14 @@ private struct RematchSheet: View {
                         } else if matches == nil {
                             ProgressView().tint(Color.mqBrass).padding(.top, 30)
                         } else if matches?.results.isEmpty == true {
-                            EmptyLine("No other editions found.")
+                            EmptyLine(matches?.unavailable == true
+                                      ? "Hardcover isn\u{2019}t answering. Try again in a moment."
+                                      : "No other editions found.")
                         }
                     }
                     .padding(MQ.gutter)
                 }
+                .disabled(busy)
             }
             .navigationTitle("Which book is it?")
             .navigationBarTitleDisplayMode(.inline)
@@ -970,7 +1002,9 @@ private struct RematchSheet: View {
     }
 
     private func pick(_ candidate: BookSearchResult) async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
+        busy = true
+        defer { busy = false }
         failure = nil
         do {
             try await client.post("book/\(bookID)/rematch",
@@ -979,8 +1013,8 @@ private struct RematchSheet: View {
             failure = error.localizedDescription
             return
         }
-        await onDone()
         dismiss()
+        await onDone()
     }
 }
 
@@ -996,6 +1030,8 @@ struct SessionEditorSheet: View {
     @State private var from = 0
     @State private var to = 0
     @State private var failure: String?
+    @State private var busy = false
+    @State private var confirmingDelete = false
 
     var body: some View {
         NavigationStack {
@@ -1026,9 +1062,7 @@ struct SessionEditorSheet: View {
                         .frame(width: 80)
                 }
                 Section {
-                    Button("Delete this entry", role: .destructive) {
-                        Task { await save(delete: true) }
-                    }
+                    Button("Delete this entry", role: .destructive) { confirmingDelete = true }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -1038,9 +1072,16 @@ struct SessionEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save(delete: false) } }.fontWeight(.bold)
+                    Button("Save") { Task { await save(delete: false) } }
+                        .fontWeight(.bold)
+                        .disabled(busy)
                 }
             }
+        }
+        .confirmationDialog("Delete this entry?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete entry", role: .destructive) { Task { await save(delete: true) } }
+        } message: {
+            Text("Its time and pages come out of your stats.")
         }
         .presentationBackground(Color.mqGround)
         .onAppear {
@@ -1052,7 +1093,9 @@ struct SessionEditorSheet: View {
     }
 
     private func save(delete: Bool) async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
+        busy = true
+        defer { busy = false }
         let request = delete
             ? EditSessionRequest(delete: true)
             : EditSessionRequest(date: MQTime.today(date), minutes: minutes,
@@ -1064,7 +1107,7 @@ struct SessionEditorSheet: View {
             failure = error.localizedDescription
             return
         }
-        await onDone()
         dismiss()
+        await onDone()
     }
 }

@@ -15,11 +15,10 @@ struct StoryEndRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if known, let storyEnd {
                     Text("Story ends on \(Text("p. \(storyEnd)").bold().foregroundStyle(Color.mqInk))")
-                    Text("of \(pages) · \(storyEndBy == "folio" ? "found by Folio" : "set by you")")
+                    Text("of \(pages), \(storyEndBy == "folio" ? "found by Folio" : "set by you")")
                         .foregroundStyle(Color.mqInkMuted)
                 } else {
-                    Text("Where does the story end?")
-                    Text("skip the notes and index").foregroundStyle(Color.mqInkMuted)
+                    Text("Set where the story ends")
                 }
                 Image(systemName: "pencil")
                     .font(.system(size: 11, weight: .semibold))
@@ -73,7 +72,7 @@ struct StoryEndSheet: View {
                             .frame(width: 110)
                     }
                 } footer: {
-                    Text("The last page of the story itself, before the acknowledgments, notes, index or a preview of the next book. Progress, finish forecasts and pages read count to here, not to page \(pages).")
+                    Text("Before the acknowledgments, notes and index. Your progress counts to here instead of page \(pages).")
                 }
                 if let failure {
                     Section {
@@ -84,7 +83,7 @@ struct StoryEndSheet: View {
                 }
                 if storyEndBy == "you" {
                     Section {
-                        Button("Forget it — use Folio's, or the last page") {
+                        Button("Remove my page") {
                             Task { await save(nil) }
                         }
                         .disabled(busy)
@@ -113,7 +112,7 @@ struct StoryEndSheet: View {
     }
 
     private func save(_ value: Int?) async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         defer { busy = false }
         failure = nil
@@ -121,8 +120,8 @@ struct StoryEndSheet: View {
             let response = try await client.post("book/\(bookID)/end",
                                                  body: StoryEndRequest(endPage: value),
                                                  as: StoryEndResponse.self)
-            await onSaved(response)
             dismiss()
+            await onSaved(response)
         } catch {
             failure = "Couldn't save that. Try again in a moment."
         }

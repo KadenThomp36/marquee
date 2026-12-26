@@ -53,7 +53,7 @@ private extension RequestProgressTrack {
     init(_ request: BookRequest) {
         self.init(fraction: request.phase == .importing ? 1 : request.fraction,
                   percent: request.phase == .downloading ? request.percent : nil,
-                  note: request.phase == .finding ? "Searching every indexer, about a minute"
+                  note: request.phase == .finding ? "This takes a minute or two"
                       : request.message,
                   tone: .working, indeterminate: request.phase == .finding)
     }
@@ -148,7 +148,7 @@ struct BookRequestCard: View {
     private var detail: some View {
         switch phase {
         case .finding:
-            RequestProgressTrack(note: "Looking for copies\u{2026} this takes a minute or two",
+            RequestProgressTrack(note: "This takes a minute or two",
                                  tone: .working, indeterminate: true)
         case .downloading:
             VStack(alignment: .leading, spacing: 6) {
@@ -162,16 +162,7 @@ struct BookRequestCard: View {
                 }
             }
         case .importing:
-            RequestProgressTrack(fraction: max(request.fraction, 0.99), percent: nil,
-                                 note: "Adding to Calibre")
-        case .done:
-            Label {
-                Text("In Calibre")
-            } icon: {
-                Image(systemName: "books.vertical.fill").foregroundStyle(RequestTone.ready.color)
-            }
-            .font(.mqSub)
-            .foregroundStyle(Color.mqInkSoft)
+            RequestProgressTrack(fraction: max(request.fraction, 0.99), percent: nil)
         case .pick, .failed:
             if let message = request.message, !message.isEmpty {
                 Text(message)
@@ -179,7 +170,7 @@ struct BookRequestCard: View {
                     .foregroundStyle(Color.mqInkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        case .cancelled, .unknown:
+        case .done, .cancelled, .unknown:
             EmptyView()
         }
     }
@@ -222,7 +213,7 @@ struct BookRequestCard: View {
     }
 
     private func act(_ verb: String) async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         failure = nil
         defer { busy = false }
@@ -394,7 +385,7 @@ struct BookRequestControl: View {
     }
 
     private func create() async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         failure = nil
         notFound = false
@@ -545,7 +536,7 @@ struct BookRequestsScreen: View {
     private var searchBody: some View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if trimmed.count < 2 {
-            Text("Search by title or author. A request finds an ebook and files it into Calibre, usually within a few minutes.")
+            Text("Search by title or author. The ebook lands in Calibre, usually within a few minutes.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -622,10 +613,10 @@ struct BookRequestsScreen: View {
     @ViewBuilder
     private var requestsPage: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader("Requests in the house", count: requests.map { "\($0.count)" })
+            SectionHeader("Requests", count: requests.map { "\($0.count)" })
             if let requests {
                 if requests.isEmpty {
-                    Text("Nobody has asked for a book yet. Search to request one.")
+                    Text("Books anyone asks for show here.")
                         .font(.mqSub)
                         .foregroundStyle(Color.mqInkMuted)
                         .padding(.vertical, 18)
@@ -816,7 +807,7 @@ struct CopyPickerSheet: View {
                     .foregroundStyle(Color.mqInk)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
-                Text([choice.summary, choice.indexer ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text([choice.summary, choice.indexer ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .monospacedDigit()
@@ -1024,13 +1015,13 @@ struct BookRequestDetailSheet: View {
                 RequestFactRow(symbol: "books.vertical.fill", tone: .ready,
                                headline: inCalibre.title ?? shown?.displayTitle ?? title,
                                detail: [inCalibre.authors?.joined(separator: ", ") ?? "", inCalibre.summary]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                .filter { !$0.isEmpty }.joined(separator: ", "))
             } else {
                 RequestFactRow(symbol: "books.vertical.fill", tone: .ready,
                                headline: "Filed into the library",
                                detail: [copy?.format?.uppercased() ?? "",
                                         RequestWhen.relative(shown?.finishedAt ?? shown?.updatedAt)]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                .filter { !$0.isEmpty }.joined(separator: ", "))
             }
         }
     }

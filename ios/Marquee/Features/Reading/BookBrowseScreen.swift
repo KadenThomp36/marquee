@@ -43,7 +43,7 @@ struct BookBrowseScreen: View {
         .navigationTitle(data?.name ?? name)
         .navigationBarTitleDisplayMode(.inline)
         .failureBanner($failure)
-        .task { await load() }
+        .loads { await load() }
     }
 
     // MARK: Header
@@ -78,9 +78,6 @@ struct BookBrowseScreen: View {
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(isAuthor ? "Author" : "Series")
-                        .font(.mqCaption)
-                        .foregroundStyle(Color.mqBrass)
                     Text(data.name)
                         .font(.mqTitle)
                         .foregroundStyle(Color.mqInk)
@@ -113,11 +110,10 @@ struct BookBrowseScreen: View {
 
     private func meta(_ data: BrowseResponse) -> String? {
         var parts: [String] = []
-        if !data.shelf.isEmpty { parts.append("\(data.shelf.count) on your shelf") }
         if let count = data.header?.booksCount, count > 0 {
             parts.append("\(count) \(isAuthor ? "titles" : "books") on Hardcover")
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     // MARK: Shelf
@@ -140,7 +136,7 @@ struct BookBrowseScreen: View {
                 }
             }
             .padding(.horizontal, MQ.gutter)
-        } else if data.more.isEmpty {
+        } else if data.more.isEmpty, !isDown(data) {
             EmptyLine("Nothing found for \u{201C}\(data.name)\u{201D}.")
         }
     }
@@ -166,8 +162,8 @@ struct BookBrowseScreen: View {
             SectionHeader(isAuthor ? "More by \(data.name)" : "Rest of the series",
                           count: data.more.isEmpty ? nil : "\(data.more.count)")
             if data.more.isEmpty {
-                Text(data.header == nil
-                     ? "Hardcover didn\u{2019}t answer, so only your own copies are here. Pull to try again."
+                Text(isDown(data)
+                     ? "Hardcover isn\u{2019}t answering, so only your own copies are here. Pull to try again."
                      : (isAuthor ? "You have everything Hardcover lists for \(data.name)." : "You have every book in the series."))
                     .font(.mqSub)
                     .foregroundStyle(Color.mqInkMuted)
@@ -194,9 +190,12 @@ struct BookBrowseScreen: View {
         .padding(.top, 12)
     }
 
+    /// An older server doesn't say, but it leaves the header out.
+    private func isDown(_ data: BrowseResponse) -> Bool { data.unavailable ?? (data.header == nil) }
+
     private func moreLine(_ book: BookSearchResult) -> String {
         let lead = isAuthor ? (book.series ?? "") : (book.author ?? "")
-        return [lead, book.year?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [lead, book.year?.text ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     // MARK: Data
@@ -209,7 +208,7 @@ struct BookBrowseScreen: View {
                                         as: BrowseResponse.self)
             error = nil
         } catch {
-            if data == nil { self.error = error.localizedDescription }
+            if data == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 

@@ -40,7 +40,7 @@ struct ReadingStatsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .task { await load() }
+            .loads { await load() }
         }
         .presentationBackground(Color.mqGround)
     }
@@ -48,10 +48,10 @@ struct ReadingStatsScreen: View {
     @ViewBuilder
     private func block(_ name: String, _ stats: ReadingStats, unit: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(name).mqEyebrowStyle().padding(.horizontal, MQ.gutter)
+            SectionHeader(name).padding(.horizontal, MQ.gutter)
 
             if stats.isEmpty {
-                EmptyLine("No \(unit) logged yet — start a session or punch some progress.")
+                EmptyLine("Your pace, streaks and records appear once you\u{2019}ve logged some \(unit).")
             } else {
                 StatTileGrid(tiles: tiles(stats, unit: unit))
 
@@ -79,11 +79,9 @@ struct ReadingStatsScreen: View {
                                 .foregroundStyle(LinearGradient(
                                     colors: [Color.mqBrass.opacity(0.35), Color.mqBrass.opacity(0.02)],
                                     startPoint: .top, endPoint: .bottom))
-                                .interpolationMethod(.monotone)
                             LineMark(x: .value("Month", month.key),
                                      y: .value(unit.capitalized, month.units))
                                 .foregroundStyle(Color.mqBrass)
-                                .interpolationMethod(.monotone)
                         }
                         .chartXAxis {
                             AxisMarks(values: .automatic(desiredCount: 4)) { value in
@@ -100,7 +98,7 @@ struct ReadingStatsScreen: View {
 
                 if let clock = stats.clock, clock.contains(where: { $0 > 0 }) {
                     ChartCard(title: "Reading clock", badge: nil,
-                              subtitle: "minutes in timed sessions, by hour") {
+                              subtitle: "Minutes in timed sessions, by hour") {
                         Chart(Array(clock.enumerated()), id: \.offset) { hour, minutes in
                             BarMark(x: .value("Hour", hour),
                                     y: .value("Minutes", minutes))
@@ -128,24 +126,20 @@ struct ReadingStatsScreen: View {
     private func tiles(_ stats: ReadingStats, unit: String) -> [StatTile] {
         var out: [StatTile] = [
             StatTile(value: stats.totals.month.mqGrouped, unit: unit,
-                     label: "this month", detail: "\(stats.totals.week) this week · \(stats.totals.all.mqGrouped) all time",
-                     tint: .mqChartAmber, isWide: true),
+                     label: "this month", detail: "\(stats.totals.week) this week, \(stats.totals.all.mqGrouped) all time", isWide: true),
             StatTile(value: "\(stats.finished.year)", unit: nil, label: "finished this year",
-                     detail: "\(stats.finished.all) all time · \(stats.readingNow) in progress",
-                     tint: .mqChartBlue),
-            StatTile(value: "\(stats.streak.current)", unit: "days", label: "reading streak",
-                     detail: "best \(stats.streak.longest) days", tint: .mqChartGreen),
+                     detail: "\(stats.finished.all) all time, \(stats.readingNow) in progress"),
+            StatTile(value: "\(stats.streak.current)", unit: stats.streak.current == 1 ? "day" : "days", label: "reading streak",
+                     detail: "Best \(stats.streak.longest) days"),
         ]
         if let pace = stats.pace {
             out.append(StatTile(value: String(format: "%.1f", pace), unit: "\(unit)/hr",
                                 label: "reading pace",
-                                detail: stats.avgSessionMin.map { "avg session \($0) min" },
-                                tint: .mqChartViolet))
+                                detail: stats.avgSessionMin.map { "Average session \($0) min" }))
         } else {
             out.append(StatTile(value: "\(stats.totals.sessions)", unit: nil,
                                 label: "progress updates",
-                                detail: "\(stats.totals.timedSessions) timed sessions",
-                                tint: .mqChartViolet))
+                                detail: "\(stats.totals.timedSessions) timed sessions"))
         }
         return out
     }
@@ -153,15 +147,12 @@ struct ReadingStatsScreen: View {
     @ViewBuilder
     private func records(_ stats: ReadingStats, unit: String) -> some View {
         let items: [StatTile] = [
-            stats.fastest.map { StatTile(value: "\($0.days)", unit: "days",
-                                         label: "fastest finish", detail: $0.title,
-                                         tint: .mqChartOrange) },
+            stats.fastest.map { StatTile(value: "\($0.days)", unit: $0.days == 1 ? "day" : "days",
+                                         label: "fastest finish", detail: $0.title) },
             stats.longest.map { StatTile(value: $0.units.mqGrouped, unit: unit,
-                                         label: "longest finished", detail: $0.title,
-                                         tint: .mqChartPink) },
+                                         label: "longest finished", detail: $0.title) },
             stats.bigDay.map { StatTile(value: "\($0.units)", unit: unit,
-                                        label: "biggest day", detail: MQTime.medium($0.date),
-                                        tint: .mqChartAqua) },
+                                        label: "biggest day", detail: MQTime.medium($0.date)) },
         ].compactMap { $0 }
         if !items.isEmpty { StatTileGrid(tiles: items) }
     }
@@ -181,11 +172,10 @@ struct StatTile: Identifiable {
     /// Unique within a grid: it's what keeps a tile the same tile between body passes.
     var label: String
     var detail: String?
-    var tint: Color
     var isWide = false
 }
 
-/// The jewel-box tiles: a tinted number, a label, and the context underneath.
+/// The headline numbers: what it is, a label, and the context underneath.
 struct StatTileGrid: View {
     let tiles: [StatTile]
 
@@ -200,7 +190,7 @@ struct StatTileGrid: View {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(tile.value)
                             .font(MarqueeFont.body(tile.isWide ? 27 : 22, .bold, relativeTo: .title))
-                            .foregroundStyle(tile.tint)
+                            .foregroundStyle(Color.mqInk)
                             .monospacedDigit()
                         if let unit = tile.unit {
                             Text(unit)
@@ -221,9 +211,8 @@ struct StatTileGrid: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                // Tinted all through: a coloured stripe down one edge fights the corner radius.
-                .glassEffect(.regular.tint(tile.tint.opacity(0.18)),
-                             in: .rect(cornerRadius: MQ.radius))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .mqPanel(radius: MQ.radius)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(tile.value) \(tile.unit ?? "") \(tile.label). \(tile.detail ?? "")")
             }

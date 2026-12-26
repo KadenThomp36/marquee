@@ -48,7 +48,7 @@ struct BookStatsScreen: View {
         // The hero names the book and says what this is; a bar title on top of it
         // only crowded the first page (and sat over the content as it scrolled).
         .mqUntitledNavigationBar()
-        .task { await load() }
+        .loads { await load() }
         .sheet(item: $editing) { sitting in
             SessionEditorSheet(entry: sitting.logEntry) {
                 await load()
@@ -81,7 +81,6 @@ struct BookStatsScreen: View {
             }
             if let live = stats.live, let started = MQTime.date(from: live.startedAt) {
                 HStack(spacing: 10) {
-                    Circle().fill(Color.mqChartGreen).frame(width: 8, height: 8)
                     Text("Reading now").font(.mqSub).foregroundStyle(Color.mqInkSoft)
                     Spacer()
                     Text(started, style: .timer)
@@ -109,9 +108,9 @@ struct BookStatsScreen: View {
         let pct = Int((fraction * 100).rounded())
         if let pages = stats.book.pages {
             if let end = stats.book.storyEnd, end < pages {
-                return "\(pct)% read · page \(state.progress ?? 0) · story ends on \(end)"
+                return "\(pct)% read, page \(state.progress ?? 0), story ends on \(end)"
             }
-            return "\(pct)% read · page \(state.progress ?? 0) of \(pages)"
+            return "\(pct)% read, page \(state.progress ?? 0) of \(pages)"
         }
         return "\(pct)% read"
     }
@@ -130,7 +129,7 @@ struct BookStatsScreen: View {
                                 .fill(SittingSource.color(source.source))
                                 .frame(width: 10, height: 10)
                             Text(source.label).font(.mqCaption).foregroundStyle(Color.mqInkSoft)
-                            Text("\(source.sessions) · \(BookStatsFormat.duration(source.minutes))")
+                            Text("\(source.sessions), \(BookStatsFormat.duration(source.minutes))")
                                 .font(.mqCaption).foregroundStyle(Color.mqInkMuted).monospacedDigit()
                         }
                         .accessibilityElement(children: .combine)
@@ -138,7 +137,7 @@ struct BookStatsScreen: View {
                     if stats.totals.checkpoints > 0 {
                         HStack(spacing: 6) {
                             Capsule().fill(Color.mqBrassDim).frame(width: 10, height: 4)
-                            Text("progress updates").font(.mqCaption).foregroundStyle(Color.mqInkSoft)
+                            Text("Progress updates").font(.mqCaption).foregroundStyle(Color.mqInkSoft)
                             Text("\(stats.totals.checkpoints)").font(.mqCaption)
                                 .foregroundStyle(Color.mqInkMuted)
                         }
@@ -150,7 +149,7 @@ struct BookStatsScreen: View {
             }
             if !stats.chapters.isEmpty {
                 section("Chapter by chapter") {
-                    Text("Time in each chapter, from Folio, and how fast it went — tinted when it's quicker or slower than your usual for this book.")
+                    Text("Coloured where you read faster or slower than usual.")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -167,13 +166,13 @@ struct BookStatsScreen: View {
         } else if let pct = stats.pace.pctPerHour {
             ("\(pct.formatted(.number.precision(.fractionLength(0...1))))%", "of the book an hour")
         } else {
-            ("—", "pace, after timed sittings")
+            ("None yet", "pace, after timed sittings")
         }
         let cells: [(String, String)] = [
             (BookStatsFormat.duration(stats.totals.minutes), "reading time"),
             ("\(stats.totals.sessions)", stats.totals.sessions == 1 ? "sitting" : "sittings"),
             pace,
-            (stats.totals.avgMinutes.map(BookStatsFormat.duration) ?? "—", "typical sitting"),
+            (stats.totals.avgMinutes.map(BookStatsFormat.duration) ?? "None yet", "typical sitting"),
         ]
         let columns = typeSize.isAccessibilitySize ? 1 : 2
         return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 14) {
@@ -203,21 +202,17 @@ struct BookStatsScreen: View {
     private func section<Content: View>(_ title: String, trailing: LocalizedStringKey? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text(title).mqEyebrowStyle()
-                Rectangle().fill(Color.mqHairline).frame(height: 1)
+            SectionHeader(title) {
                 if let trailing {
                     Text(trailing).font(.mqCaption).foregroundStyle(Color.mqInkMuted)
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
             content()
         }
     }
 
     private var empty: some View {
-        Text("No sittings yet. Start a session on the book’s page, or read it in Folio — every sitting lands here with its time, pages and chapters.")
+        Text("Start a session on the book’s page, or read it in Folio, and every sitting lands here with its time, pages and chapters.")
             .font(.mqBody)
             .foregroundStyle(Color.mqInkSoft)
             .fixedSize(horizontal: false, vertical: true)
@@ -346,7 +341,7 @@ struct FolioSyncedLine: View {
         if let pages = recent.pages, pages > 0 { details.append("\(pages) pages") }
         if let chapter = recent.chapter, !chapter.isEmpty { details.append("up to \(chapter)") }
         return AttributedString("\(verb) ") + device
-            + AttributedString(" \(MQTime.relative(recent.endedAt)) — \(details.joined(separator: ", "))")
+            + AttributedString(" \(MQTime.relative(recent.endedAt)): \(details.joined(separator: ", "))")
     }
 }
 
@@ -407,7 +402,7 @@ private struct MarqueeSign: View {
                 : "\((forecast.perDay ?? 0).formatted(.number.precision(.fractionLength(0...1)))) pages a day"
             var line = "\(forecast.days) day\(forecast.days == 1 ? "" : "s") at your recent \(rate)"
             if let hours = forecast.hoursLeft {
-                line += " — about \(BookStatsFormat.duration(Int((hours * 60).rounded()))) of reading left"
+                line += ", about \(BookStatsFormat.duration(Int((hours * 60).rounded()))) of reading left"
             }
             return Content(kicker: "Finishing around",
                            date: date.formatted(.dateTime.month(.abbreviated).day()), line: line)
@@ -499,14 +494,14 @@ private struct BookRibbon: View {
             GeometryReader { proxy in
                 let width = proxy.size.width
                 ZStack {
-                    scaleLabel("start").frame(maxWidth: .infinity, alignment: .leading)
+                    scaleLabel("Start").frame(maxWidth: .infinity, alignment: .leading)
                     if endFraction < 1 {
                         if here.map({ abs($0 - endFraction) > 0.12 }) ?? true {
-                            scaleLabel("story ends").foregroundStyle(Color.mqInkSoft)
+                            scaleLabel("Story ends").foregroundStyle(Color.mqInkSoft)
                                 .position(x: min(endFraction * width, width - 30), y: 7)
                         }
                     } else {
-                        scaleLabel("end").frame(maxWidth: .infinity, alignment: .trailing)
+                        scaleLabel("End").frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     ForEach([0.25, 0.5, 0.75], id: \.self) { mark in
                         // the marker's own label wins when they'd overlap
@@ -515,8 +510,8 @@ private struct BookRibbon: View {
                         }
                     }
                     if let here {
-                        Text("you’re here")
-                            .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                        Text("You’re here")
+                            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                             .foregroundStyle(Color.mqBrass)
                             .fixedSize()
                             .padding(.horizontal, 4)
@@ -533,7 +528,7 @@ private struct BookRibbon: View {
 
     private func scaleLabel(_ text: String) -> some View {
         Text(text)
-            .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+            .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
             .foregroundStyle(Color.mqInkMuted)
             .fixedSize()
     }
@@ -622,7 +617,7 @@ private struct ReadingCalendar: View {
                 // a partial first month would crowd the next label — keep only those with room
                 for (index, label) in labels.enumerated()
                 where index + 1 >= labels.count || labels[index + 1].0 - label.0 >= 3 {
-                    context.draw(Text(label.1).font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+                    context.draw(Text(label.1).font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                                     .foregroundStyle(Color.mqInkMuted),
                                  at: CGPoint(x: CGFloat(label.0) * (cell + gap), y: 0), anchor: .topLeading)
                 }
@@ -632,12 +627,12 @@ private struct ReadingCalendar: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
 
             HStack(spacing: 5) {
-                Text("less").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
+                Text("Less").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
                 ForEach([0.2, 0.45, 0.7, 1.0], id: \.self) { alpha in
                     RoundedRectangle(cornerRadius: 3).fill(Color.mqBrassFill.opacity(alpha))
                         .frame(width: 12, height: 12)
                 }
-                Text("more time").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
+                Text("More time").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -699,7 +694,7 @@ private struct ChapterPace: View {
                                     .foregroundStyle(ratio > 1.12 ? Color.mqChartAqua
                                                      : ratio < 0.88 ? Color.mqChartOrange : Color.mqInkMuted)
                             } else {
-                                Text("—").foregroundStyle(Color.mqInkMuted)
+                                Text("")
                             }
                         }
                         .font(.mqCaption).monospacedDigit()
@@ -731,7 +726,7 @@ private struct SittingRow: View {
                     .foregroundStyle(sitting.checkpoint ? Color.mqInkSoft : Color.mqInk)
                     .monospacedDigit()
                 Text(day?.formatted(.dateTime.weekday(.abbreviated)) ?? "")
-                    .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkMuted)
             }
             .frame(width: 40)
@@ -808,19 +803,19 @@ private struct SittingRow: View {
         var parts: [String] = []
         if let day { parts.append(day.formatted(date: .omitted, time: .shortened)) }
         if pages != nil, sitting.pages != nil {
-            parts.append("p. \(sitting.from) → \(sitting.to)")
+            parts.append("pages \(sitting.from) to \(sitting.to)")
         } else if let span = sitting.span(pages: pages) {
-            parts.append("\(Int((span.start * 100).rounded()))% → \(Int((span.end * 100).rounded()))%")
+            parts.append("\(Int((span.start * 100).rounded()))% to \(Int((span.end * 100).rounded()))%")
         }
         if sitting.source == "folio", let wall = sitting.wallMinutes, wall > sitting.minutes + 4 {
             parts.append("\(wall - sitting.minutes) min idle left out")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     /// The chapters it crossed, on their own line so they never wrap mid-name.
     private var chapters: String? {
-        if let start = sitting.startChapter, let end = sitting.endChapter, start != end { return "\(start) → \(end)" }
+        if let start = sitting.startChapter, let end = sitting.endChapter, start != end { return "\(start) to \(end)" }
         return sitting.endChapter ?? sitting.startChapter
     }
 }

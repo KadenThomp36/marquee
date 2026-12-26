@@ -17,6 +17,8 @@ struct ReadingShelfScreen: View {
     @State private var mangaResults: [MangaSearchResult] = []
     @State private var searchFailure: String?
     @State private var searchTask: Task<Void, Never>?
+    /// Waiting on an answer with nothing to show meanwhile.
+    @State private var searching = false
     @State private var progressTarget: ReadingProgressTarget?
     @State private var showingStats = false
     @State private var undo: UndoToast?
@@ -48,12 +50,16 @@ struct ReadingShelfScreen: View {
                     requestsDoor
                 }
 
-                if let sections {
+                if let error = shelves.error {
+                    LoadFailure(message: error) { await load(force: true) }
+                } else if let sections {
                     ForEach(ReadingState.shelfOrder, id: \.self) { state in
                         shelf(title(for: state), sections.items(in: state), section: state)
                     }
                     if sections.all.isEmpty {
-                        EmptyLine("Nothing on the shelf yet — search above to add your first \(kind == .book ? "book" : "series").")
+                        EmptyLine("\(kind == .book ? "Books" : "Series") you add go here. Search above to find one.")
+                    } else if !query.isEmpty, matching(sections.all).isEmpty {
+                        EmptyLine("No \(kind == .book ? "book" : "series") matches \u{201C}\(query)\u{201D}.")
                     }
                 } else if shelves.isEmpty {
                     LazyVGrid(columns: columns, spacing: 16) {
@@ -63,7 +69,7 @@ struct ReadingShelfScreen: View {
                     }
                     .padding(.horizontal, MQ.gutter)
                 }
-                if shelves.isStale { StaleFooter(cachedAt: shelves.cachedAt) }
+                if shelves.isOffline { StaleFooter(cachedAt: shelves.cachedAt) }
             }
             .padding(.vertical, 6)
         }
@@ -71,8 +77,12 @@ struct ReadingShelfScreen: View {
             await load(force: true)
             await loadActive()
         }
-        .task { await load() }
-        .task { await loadActive() }
+        .loads {
+            if features?.tracksBooks != true, features?.tracksManga == true { kind = .manga }
+            async let sessions: Void = loadActive()
+            async let books: Void = load()
+            _ = await (sessions, books)
+        }
         .task { await session.loadBookRequestConfig() }
         .onChange(of: addQuery) { _, new in scheduleSearch(new) }
         .onChange(of: kind) { _, _ in
@@ -128,7 +138,6 @@ struct ReadingShelfScreen: View {
             VStack(spacing: 8) {
                 ForEach(active) { live in
                     HStack(spacing: 10) {
-                        Circle().fill(Color.mqBrassFill).frame(width: 8, height: 8)
                         Text(live.title ?? "Reading")
                             .font(.mqSub)
                             .foregroundStyle(Color.mqInk)
@@ -140,7 +149,7 @@ struct ReadingShelfScreen: View {
                                 .monospacedDigit()
                         }
                         Spacer(minLength: 6)
-                        Button("End") { progressTarget = target(for: live) }
+                        Button("End session") { progressTarget = target(for: live) }
                             .buttonStyle(.mqChip(on: true))
                     }
                     .padding(11)
@@ -157,8 +166,8 @@ struct ReadingShelfScreen: View {
     private var addField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(Color.mqInkMuted)
-            TextField(kind == .book ? "Add a book — search Hardcover"
-                                    : "Add manga · manhwa · manhua", text: $addQuery)
+            TextField(kind == .book ? "Add a book"
+                                    : "Add manga, manhwa or manhua", text: $addQuery)
                 .font(.mqBody)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -202,12 +211,18 @@ struct ReadingShelfScreen: View {
     @ViewBuilder
     private var searchResults: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Results").mqEyebrowStyle().padding(.horizontal, MQ.gutter)
+            SectionHeader("Results").padding(.horizontal, MQ.gutter)
             if let searchFailure {
                 Label(searchFailure, systemImage: "exclamationmark.triangle")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqVelvet)
                     .padding(.horizontal, MQ.gutter)
+            }
+            if searching {
+                ProgressView().tint(Color.mqBrass).frame(maxWidth: .infinity)
+            } else if searchFailure == nil, addQuery.trimmingCharacters(in: .whitespaces).count >= 3,
+                      kind == .book ? bookResults.isEmpty : mangaResults.isEmpty {
+                EmptyLine("Nothing found. Try fewer words.")
             }
             LazyVGrid(columns: columns, spacing: 16) {
                 if kind == .book {
@@ -239,7 +254,7 @@ struct ReadingShelfScreen: View {
         let items = matching(unfiltered)
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(title) · \(items.count)").mqEyebrowStyle()
+                SectionHeader(title, count: "\(items.count)")
                     .padding(.horizontal, MQ.gutter)
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(items) { item in
@@ -276,7 +291,6 @@ struct ReadingShelfScreen: View {
         if let value = shelves.value {
             WidgetBridge.publish(reading: value, session: session)
         }
-        if features?.tracksBooks != true, features?.tracksManga == true { kind = .manga }
     }
 
     private func loadActive() async {
@@ -293,8 +307,10 @@ struct ReadingShelfScreen: View {
             bookResults = []
             mangaResults = []
             searchFailure = nil
+            searching = false
             return
         }
+        searching = kind == .book ? bookResults.isEmpty : mangaResults.isEmpty
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, let client = session.client else { return }
@@ -319,6 +335,7 @@ struct ReadingShelfScreen: View {
                 mangaResults = []
                 searchFailure = error.localizedDescription
             }
+            searching = false
         }
     }
 
@@ -355,10 +372,9 @@ struct ReadingShelfScreen: View {
     }
 
     private func perform(_ action: ReadingTile.Action, on item: ReadingItem) async {
-        guard let client = session.client else { return }
-        let path = "\(kind.path)/\(item.id)/state"
         let total = item.total(for: kind)
-
+        let path = kind.path
+        failure = nil
         switch action {
         case .increment:
             let next = item.incrementedProgress(for: kind)
@@ -370,38 +386,25 @@ struct ReadingShelfScreen: View {
                 return
             }
             incrementTick += 1
-            shelves.mutate { patch(&$0, item: item, progress: next) }
-            do {
-                try await client.post(path, body: ReadingStateRequest(progress: next), as: Empty.self)
-            } catch {
-                OfflineStore.shared.enqueue(PendingWrite(
-                    .readingProgress(kind: kind.path, itemID: item.id, progress: next)))
+            await change([.readingProgress(kind: path, itemID: item.id, progress: next)]) {
+                patch(&$0, item: item, progress: next)
             }
         case .progress:
             progressTarget = ReadingProgressTarget(item: item, kind: kind,
                                                    live: liveSession(for: item))
             return
         case .finish:
-            shelves.mutate { patch(&$0, item: item, state: .finished, progress: total) }
-            do {
-                try await client.post(path,
-                                      body: ReadingStateRequest(state: .finished, progress: total),
-                                      as: Empty.self)
-            } catch {
-                if let total {
-                    OfflineStore.shared.enqueue(PendingWrite(
-                        .readingProgress(kind: kind.path, itemID: item.id, progress: total)))
-                }
-                OfflineStore.shared.enqueue(PendingWrite(
-                    .readingState(kind: kind.path, itemID: item.id, state: "finished")))
+            // The position first: finishing is what dates it.
+            let position = total.map {
+                PendingWrite.Kind.readingProgress(kind: path, itemID: item.id, progress: $0)
+            }
+            await change([position, .readingState(kind: path, itemID: item.id, state: "finished")]
+                .compactMap { $0 }) {
+                patch(&$0, item: item, state: .finished, progress: total)
             }
         case .move(let state):
-            shelves.mutate { patch(&$0, item: item, state: state) }
-            do {
-                try await client.post(path, body: ReadingStateRequest(state: state), as: Empty.self)
-            } catch {
-                OfflineStore.shared.enqueue(PendingWrite(
-                    .readingState(kind: kind.path, itemID: item.id, state: state.rawValue)))
+            await change([.readingState(kind: path, itemID: item.id, state: state.rawValue)]) {
+                patch(&$0, item: item, state: state)
             }
         case .remove:
             await remove(item)
@@ -409,11 +412,23 @@ struct ReadingShelfScreen: View {
         if let value = shelves.value { WidgetBridge.publish(reading: value, session: session) }
     }
 
+    /// Make a change here and send it. A refusal puts the shelves back and says why.
+    private func change(_ writes: [PendingWrite.Kind], _ edit: (inout ReadingShelves) -> Void) async {
+        let before = shelves.value
+        shelves.mutate(edit)
+        for write in writes {
+            guard let refusal = await session.deliver(write).refusal else { continue }
+            if let before { shelves.mutate { $0 = before } }
+            failure = refusal
+            return
+        }
+    }
+
     /// Removing takes the dates, rating and any live session with it; the undo hands
     /// everything but the session back through `/restore`.
     private func remove(_ item: ReadingItem) async {
-        guard let client = session.client else { return }
         let removedKind = kind
+        let before = shelves.value
         var spot: (state: ReadingState, index: Int)?
         shelves.mutate { value in
             var sections = removedKind == .book ? value.books : value.manga
@@ -421,12 +436,11 @@ struct ReadingShelfScreen: View {
             if removedKind == .book { value.books = sections } else { value.manga = sections }
         }
         active.removeAll { $0.kind == removedKind.rawValue && $0.itemID == item.id }
-        do {
-            try await client.post("\(removedKind.path)/\(item.id)/state",
-                                  body: ReadingStateRequest.remove, as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .readingState(kind: removedKind.path, itemID: item.id, state: "none")))
+        if let refusal = await session.deliver(
+            .readingState(kind: removedKind.path, itemID: item.id, state: "none")).refusal {
+            if let before { shelves.mutate { $0 = before } }
+            failure = refusal
+            return
         }
         let was = spot
         undo = UndoToast(message: "Removed \(item.displayTitle)") {
@@ -436,15 +450,10 @@ struct ReadingShelfScreen: View {
                 if removedKind == .book { value.books = sections } else { value.manga = sections }
             }
             let request = RestoreReadingRequest(from: item, state: was?.state ?? .want)
-            let write = PendingWrite(
-                .readingRestore(kind: removedKind.path, itemID: item.id, request: request))
-            // Queued before it's sent: it replaces a remove that's still waiting, which
-            // would otherwise replay later and delete the title again.
-            OfflineStore.shared.enqueue(write)
-            if (try? await client.post("\(removedKind.path)/\(item.id)/restore",
-                                       body: request, as: Empty.self)) != nil {
-                OfflineStore.shared.remove(write.id)
-            }
+            // Sent or queued, it settles a remove that's still waiting, which would otherwise
+            // replay later and delete the title again.
+            failure = await session.deliver(
+                .readingRestore(kind: removedKind.path, itemID: item.id, request: request)).refusal
         }
     }
 
@@ -535,7 +544,10 @@ struct ReadingTile: View {
                         }
                     }
                     .overlay(alignment: .topLeading) { actions.padding(6) }
-                    .overlay(alignment: .bottom) { statusStrip }
+                    .overlay(alignment: .bottomLeading) {
+                        // The shelf's heading already says which state these are in.
+                        if isLive { liveBadge.padding(6) }
+                    }
                     .opacity(section == .dnf ? 0.75 : 1)
 
                 Text(item.displayTitle)
@@ -548,6 +560,12 @@ struct ReadingTile: View {
                     .foregroundStyle(Color.mqInkMuted)
                     .lineLimit(1)
 
+                if section == .reading || section == .paused || section == .dnf {
+                    Text(item.progressLabel(for: kind))
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkSoft)
+                        .lineLimit(1)
+                }
                 if section == .reading, let pace = item.paceLine {
                     Text(pace)
                         .font(MarqueeFont.body(11, .semibold, relativeTo: .caption2))
@@ -558,7 +576,7 @@ struct ReadingTile: View {
                 if section == .reading || section == .paused, item.total(for: kind) != nil {
                     // The bar is the way in to logging progress, as on the web.
                     Button { Task { await perform(.progress) } } label: {
-                        ProgressBar(fraction: item.fraction(for: kind), percentLabel: true)
+                        ProgressBar(fraction: item.fraction(for: kind), percentLabel: !item.readsAsPercent)
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -600,43 +618,20 @@ struct ReadingTile: View {
     private var subtitle: String {
         var parts: [String] = []
         if kind == .book, let author = item.author, !author.isEmpty { parts.append(author) }
-        if kind == .manga, let origin = item.origin { parts.append(origin) }
-        if section == .reading || section == .paused || section == .dnf {
-            parts.append(item.progressLabel(for: kind))
-        }
+        if kind == .manga, let origin = item.origin { parts.append(origin.capitalizedFirst) }
         if section == .finished, let finished = item.finishedAt, !finished.isEmpty {
             parts.append(MQTime.medium(finished))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
-    private var statusText: String {
-        if isLive { return "Reading now" }
-        switch item.readingState {
-        case .finished: return "Read"
-        case .reading: return "Reading"
-        case .paused: return "Paused"
-        case .dnf: return "Didn\u{2019}t finish"
-        case .want, nil: return "Not read"
-        }
-    }
-
-    private var statusStrip: some View {
-        HStack(spacing: 3) {
-            if item.readingState == .finished {
-                Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
-            } else if isLive {
-                Circle().fill(Color.mqBrassOnFill).frame(width: 5, height: 5)
-            }
-            Text(statusText)
-        }
-        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-        .foregroundStyle(item.readingState == .finished || isLive ? Color.mqBrassOnFill : .white)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity)
-        .background(item.readingState == .finished || isLive ? Color.mqBrassFill.opacity(0.9)
-                                                              : Color.mqScrim.opacity(0.75))
+    private var liveBadge: some View {
+        Text("Reading now")
+            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
+            .foregroundStyle(Color.mqBrassOnFill)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.mqBrassFill, in: .capsule)
     }
 
     /// The poster carries the move you make often. A "+1" where a chapter is the
@@ -720,14 +715,14 @@ extension AddableTile {
     init(book: BookSearchResult, add: @escaping (ReadingState) async -> Bool) {
         self.init(cover: book.cover, title: book.displayTitle,
                   subtitle: [book.author, book.year?.text]
-                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "),
                   score: book.communityRating, route: .bookPreview(book.hcID), add: add)
     }
 
     init(manga: MangaSearchResult, add: @escaping (ReadingState) async -> Bool) {
         self.init(cover: manga.cover, title: manga.displayTitle,
                   subtitle: [manga.origin, manga.year?.text]
-                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "),
                   score: manga.score, route: .manga(manga.id), add: add)
     }
 }

@@ -164,13 +164,13 @@ struct ReadingProgressSheet: View {
     private var caption: String {
         switch target.mode {
         case .pct:
-            return target.canonicalTotal.map { "p. \(target.stored(position)) of \($0)" } ?? ""
+            return target.canonicalTotal.map { "page \(target.stored(position)) of \($0)" } ?? ""
         case .chapters:
             guard let upper else { return target.unitName(position) }
-            if target.kind == .book { return "of \(upper) chapters · p. \(target.stored(position))" }
+            if target.kind == .book { return "of \(upper) chapters, page \(target.stored(position))" }
             return "of \(upper) chapters"
         case .pages:
-            if target.endKnown, let upper { return "story ends on p. \(upper)" }
+            if target.endKnown, let upper { return "of \(upper) pages of story" }
             return upper.map { "of \($0) pages" } ?? "pages"
         }
     }
@@ -195,7 +195,7 @@ struct ReadingProgressSheet: View {
                     Text("0")
                     Spacer()
                     if let mark = sessionStartDisplay, isLive {
-                        Text("session began at \(target.positionLabel(mark))")
+                        Text("Started at \(target.positionLabel(mark))")
                         Spacer()
                     }
                     Text(verbatim: target.mode == .pct ? "100%" : "\(upper)")
@@ -255,7 +255,7 @@ struct ReadingProgressSheet: View {
 
     private func stat<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).mqEyebrowStyle()
+            Text(label).mqLabelStyle()
             value()
                 .font(MarqueeFont.body(17, .bold, relativeTo: .headline))
                 .foregroundStyle(Color.mqInk)
@@ -290,7 +290,7 @@ struct ReadingProgressSheet: View {
                     Button {
                         Task { await finish(here: true) }
                     } label: {
-                        Label("Finished — the story ended here", systemImage: "checkmark.seal")
+                        Label("Finished, the story ended here", systemImage: "checkmark.seal")
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.mqChip(on: nearEnd))
@@ -385,7 +385,7 @@ struct ReadingProgressSheet: View {
     }
 
     private func save() async {
-        guard let client = appSession.client else { return }
+        guard !busy, let client = appSession.client else { return }
         busy = true
         defer { busy = false }
         failure = nil
@@ -398,7 +398,7 @@ struct ReadingProgressSheet: View {
                                       body: EndSessionRequest(pos: pos), as: Empty.self)
             } catch {
                 // Never "nice session" for one that didn't save.
-                failure = "Couldn't save the session — it's still running. Try again in a moment."
+                failure = "Couldn't save the session, so it's still running. Try again in a moment."
                 return
             }
             savedTick += 1
@@ -413,17 +413,14 @@ struct ReadingProgressSheet: View {
             dismiss()
             return
         }
-        do {
-            try await client.post("\(path)/state",
-                                  body: ReadingStateRequest(progress: pos), as: Empty.self)
-        } catch {
-            // Tiny and idempotent: queue it and let the sheet go.
-            OfflineStore.shared.enqueue(PendingWrite(
-                .readingProgress(kind: target.kind.path, itemID: target.itemID, progress: pos)))
+        if let refusal = await appSession.deliver(
+            .readingProgress(kind: target.kind.path, itemID: target.itemID, progress: pos)).refusal {
+            failure = refusal
+            return
         }
         savedTick += 1
-        await onSaved(.progress(pos))
         dismiss()
+        await onSaved(.progress(pos))
     }
 
     /// Finish at the end — or, `here`, at the page you moved to, which also tells the
@@ -441,7 +438,7 @@ struct ReadingProgressSheet: View {
                 try await client.post("\(path)/session/end",
                                       body: EndSessionRequest(pos: total), as: Empty.self)
             } catch {
-                failure = "Couldn't save the session — it's still running. Try again in a moment."
+                failure = "Couldn't save the session, so it's still running. Try again in a moment."
                 return
             }
         }
@@ -477,8 +474,8 @@ struct ReadingProgressSheet: View {
             failure = "Couldn't discard the session. Try again in a moment."
             return
         }
-        await onSaved(.discarded)
         dismiss()
+        await onSaved(.discarded)
     }
 
     private var sessionSummary: String {
@@ -489,6 +486,6 @@ struct ReadingProgressSheet: View {
             parts.append("in \(MQTime.clock(minutes: minutes))")
         }
         let detail = parts.joined(separator: " ")
-        return detail.isEmpty ? "Session saved." : "Nice session — \(detail)."
+        return detail.isEmpty ? "Session saved" : detail
     }
 }
