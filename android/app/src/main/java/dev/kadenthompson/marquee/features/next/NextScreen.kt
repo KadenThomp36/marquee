@@ -41,11 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -325,12 +323,14 @@ private fun UpNextRail(upNext: List<ShowCard>, recent: List<WatchEntry>, punch: 
         val first = upNext.firstOrNull()?.id
         if (first != parkedOn) { parkedOn = first; state.scrollToItem(firstNext) }
     }
+    val ground = C.ground
     val fling = rememberSnapFlingBehavior(state, SnapPosition.Start)
     LazyRow(
-        Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+        Modifier.fillMaxWidth().drawWithContent {
             drawContent()
             // History scrolling into the gutter fades rather than slicing off square.
-            drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.05f to Color.Black, endX = size.width), blendMode = BlendMode.DstIn)
+            val edge = size.width * 0.05f
+            drawRect(Brush.horizontalGradient(listOf(ground, ground.copy(alpha = 0f)), endX = edge), size = Size(edge, size.height))
         },
         state = state, flingBehavior = fling, contentPadding = PaddingValues(horizontal = MQ.gutter),
         horizontalArrangement = Arrangement.spacedBy(MQ.railGap), verticalAlignment = Alignment.CenterVertically,

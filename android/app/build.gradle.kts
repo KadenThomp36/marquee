@@ -41,6 +41,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging {
+        // Build-time metadata nothing reads on a phone.
+        resources.excludes += setOf("google/protobuf/*.proto", "META-INF/**/LICENSE*", "META-INF/*.version", "DebugProbesKt.bin", "**/*.kotlin_builtins")
+    }
     buildFeatures {
         compose = true
         buildConfig = true

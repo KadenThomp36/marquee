@@ -154,11 +154,18 @@ private val artScrim = Brush.verticalGradient(
 fun CornerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, busy: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val s by animateFloatAsState(if (busy) 0.86f else 1f, spring(0.55f), label = "s")
     Box(
-        modifier.size(44.dp).scale(s).alpha(if (busy) 0.5f else 1f).shadow(6.dp, CircleShape).clip(CircleShape)
+        modifier.size(44.dp).scale(s).alpha(if (busy) 0.5f else 1f).clip(CircleShape)
             .background(MqColors.brassOnArt.copy(alpha = 0.92f)).clickable(enabled = !busy, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, tint = C.brassOnFill, modifier = Modifier.size(20.dp)) }
+}
+
+/** Rounded, and lifted off a light page. On the dark ground a shadow can't be seen, and drawing one per card is what made Home stutter. */
+@Composable
+private fun Modifier.cardShape(): Modifier {
+    val shape = RoundedCornerShape(16.dp)
+    return (if (C.isDark) this else shadow(6.dp, shape)).clip(shape)
 }
 
 /** An Up Next card: poster, the episode, progress, and the punch. */
@@ -181,7 +188,7 @@ fun PunchCard(show: ShowCard, modifier: Modifier = Modifier, onPunch: (ShowCard)
         }
     } else null
 
-    Box(modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
+    Box(modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).cardShape()
         .clickable { nav.push(ShowRoute(show.id)) }
         .semantics { contentDescription = "${show.displayTitle}. $episodeLine. ${show.watched} of ${show.aired} watched" }) {
         Poster(show.poster, Modifier.fillMaxSize(), radius = 16.dp)
@@ -343,7 +350,7 @@ fun ContinueReadingCard(item: ReadingItem, live: ActiveSession?, onIncrement: ()
         item.paceLine != null -> item.paceLine
         else -> item.author   // a manga's origin is on its badge
     }
-    Box(Modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
+    Box(Modifier.width(MQ.upNextWidth).aspectRatio(MQ.posterAspect).cardShape()
         .clickable { nav.push(if (kind == ReadingKind.BOOK) BookRoute(item.id) else MangaRoute(item.id)) }) {
         Poster(item.cover, Modifier.fillMaxSize(), radius = 16.dp)
         Box(Modifier.fillMaxSize().background(artScrim))
