@@ -4388,6 +4388,11 @@ def _daily_progress(rows, started_at=None):
     return daily, logged
 
 
+def _shown_pace(per_day):
+    """One decimal, but never 0: that reads as "no pace yet", or as 210 days at 0 pages a day."""
+    return round(per_day, 1) or max(0.01, round(per_day, 2))
+
+
 def add_reading_pace(con, uid, items, kind):
     """Pace and a finish forecast for what you're reading: units (pages/chapters) per
     day over the last three weeks of sessions and checkpoints, counted from the first
@@ -4421,8 +4426,7 @@ def add_reading_pace(con, uid, items, kind):
         span = max(1, (today - min(window)).days + 1)
         per_day = units / span
         total = (it.get("story_end") or it.get("pages")) if kind == "book" else it.get("chapters")
-        # never 0: that reads as "no pace yet", or as 210 days at 0 pages a day
-        it["pace"] = round(per_day, 1) or max(0.01, round(per_day, 2))
+        it["pace"] = _shown_pace(per_day)
         if total and per_day > 0 and (it["progress"] or 0) < total:
             left = max(1, round((total - (it["progress"] or 0)) / per_day))
             if left <= FORECAST_MAX_DAYS:
@@ -6921,7 +6925,7 @@ def book_stats(book_id: int, user=Depends(current_user)):
                 per_day = gained / span
                 left = max(1, round((1 - fraction) * end_frac / per_day))
                 if left <= FORECAST_MAX_DAYS:
-                    forecast = {"days": left, "per_day": round(per_day * 100, 1), "unit": "pct"}
+                    forecast = {"days": left, "per_day": _shown_pace(per_day * 100), "unit": "pct"}
         if forecast:
             forecast["date"] = (date.today() + timedelta(days=forecast["days"])).isoformat()
             left_h = None

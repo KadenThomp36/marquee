@@ -571,6 +571,15 @@ class Books(Server):
         got = main.book_stats(1, self.user)
         self.assertEqual((got["pace"]["per_day"], got["forecast"]["per_day"], got["forecast"]["days"]), (0.05, 0.05, 210))
 
+    def test_a_very_slow_percent_pace_is_never_zero(self):
+        self.sql("INSERT INTO books(id,title,author,details) VALUES(1,'Dune','F','{}')")
+        self.sql("INSERT INTO book_states(user_id,book_id,state,progress,started_at) VALUES(1,1,'reading',0,?)", day(-200))
+        at = [(datetime.now() - timedelta(days=20, minutes=m)).isoformat() for m in (60, 30)]
+        self.sql("""INSERT INTO reading_sessions(user_id,kind,item_id,started_at,ended_at,start_fraction,end_fraction)
+            VALUES(1,'book',1,?,?,0.98,0.99)""", *at)
+        got = main.book_stats(1, self.user)["forecast"]
+        self.assertEqual((got["per_day"], got["days"], got["unit"]), (0.05, 21, "pct"))
+
     def test_an_open_library_outage_is_not_no_chapters(self):
         self.sql("INSERT INTO books(id,title,author,details) VALUES(1,'Dune','Frank Herbert','{\"desc\": \"d\"}')")
         self.patch("openlibrary", mock.Mock(return_value=None))
