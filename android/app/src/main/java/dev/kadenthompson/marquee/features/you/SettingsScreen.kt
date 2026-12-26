@@ -401,15 +401,19 @@ private fun FolioMatchSheet(w: FolioWaiting, onDismiss: () -> Unit, onPick: (Jso
     var q by remember { mutableStateOf(w.title) }
     var shelf by remember { mutableStateOf<List<dev.kadenthompson.marquee.model.ReadingItem>>(emptyList()) }
     var results by remember { mutableStateOf<List<BookSearchResult>>(emptyList()) }
+    var down by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shelf = runCatching { session.client?.get<ReadingShelves>("reading")?.books?.all }.getOrNull() ?: emptyList() }
     LaunchedEffect(q) {
         val query = q.trim()
         if (query.length < 3) { results = emptyList(); return@LaunchedEffect }
         delay(450)
-        results = try { session.client?.get<BookSearchResponse>("books/search", mapOf("q" to query))?.results ?: emptyList() }
-        catch (_: Exception) {
+        down = false
+        try {
+            val r = session.client?.get<BookSearchResponse>("books/search", mapOf("q" to query))
+            results = r?.results ?: emptyList(); down = r?.unavailable == true
+        } catch (_: Exception) {
             ensureActive()   // a newer query replaced this one; its results stand
-            emptyList()
+            results = emptyList(); down = true
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
@@ -419,6 +423,7 @@ private fun FolioMatchSheet(w: FolioWaiting, onDismiss: () -> Unit, onPick: (Jso
                 FilterField(q, { q = it }, "Search", icon = Icons.Filled.Search)
                 val mine = shelf.filter { q.isBlank() || it.displayTitle.contains(q.trim(), true) || (it.author?.contains(q.trim(), true) ?: false) }.take(8)
                 if (mine.isNotEmpty()) { Label("On your shelf"); mine.forEach { b -> PickRow(b.cover, b.displayTitle, b.author) { onPick(body("key" to w.key, "book_id" to b.id)) } } }
+                if (down) Text("Couldn’t search Hardcover. Try again in a bit.", style = T.sub, color = C.inkMuted)
                 if (results.isNotEmpty()) { Label("Hardcover"); results.forEach { r -> PickRow(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(", ")) {
                     onPick(body("key" to w.key, "hc_id" to r.hcId, "title" to r.title, "author" to r.author, "pages" to r.pages, "cover" to r.cover, "slug" to r.slug)) } } }
             }

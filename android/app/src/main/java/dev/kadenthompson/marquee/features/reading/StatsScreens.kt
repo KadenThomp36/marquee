@@ -65,6 +65,7 @@ import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.design.grouped
 import dev.kadenthompson.marquee.design.mqPanel
+import dev.kadenthompson.marquee.features.common.EmptyLine
 import dev.kadenthompson.marquee.features.common.OnArtBadge
 import dev.kadenthompson.marquee.model.BookStats
 import dev.kadenthompson.marquee.model.BrowseResponse
@@ -294,6 +295,7 @@ fun BookBrowseScreen(by: String, name: String) {
                         }
                     }
                 }
+                if (b.unavailable == true) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (b.shelf.isEmpty()) "Hardcover didn’t answer. Try again in a bit." else "Hardcover didn’t answer, so only your own shelf is shown.") }
                 if (b.more.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "The rest of the series", count = "${b.more.size}") }
                     items(b.more.distinctBy { it.hcId }, key = { "m${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, r.year?.toString() ?: "", r.communityRating,

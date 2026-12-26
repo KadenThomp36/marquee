@@ -240,7 +240,7 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(MQ.gutter), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isLive) "End session" else "Progress", style = T.headline, color = C.ink, modifier = Modifier.weight(1f))
-                TextButton(onClick = { close() }) { Text("Cancel", style = T.sub, color = C.brass) }
+                if (summary == null) TextButton(onClick = { close() }) { Text("Cancel", style = T.sub, color = C.brass) }
             }
             AnimatedContent(summary, label = "sum") { s ->
                 if (s != null) Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {

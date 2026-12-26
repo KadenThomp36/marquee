@@ -252,7 +252,7 @@ fun ShowScreen(showId: Int) {
                             Text(if (complete) "All $total watched" else "$watchedCount of $total watched", style = T.body(12.5f, 600), color = C.inkSoft)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                            WatchlistControl(d, watchedCount,
+                            WatchlistControl(d, anyWatched,
                                 onFollow = { follow(after = { data.refresh() }) { it.copy(followed = true) } },
                                 onResume = { follow("archived" to false) { it.copy(archived = false) } },
                                 onUnlist = { follow("unfollow" to true) { it.copy(followed = false, archived = false) } },
@@ -349,11 +349,12 @@ private object UpToToday : SelectableDates {
 
 /** Add to watchlist → On your watchlist → Watching ▾ (Stop lives in the menu) → Resume watching. */
 @Composable
-private fun WatchlistControl(d: ShowDetail, watched: Int, onFollow: () -> Unit, onResume: () -> Unit, onUnlist: () -> Unit, onStop: () -> Unit) {
+private fun WatchlistControl(d: ShowDetail, anyWatched: Boolean, onFollow: () -> Unit, onResume: () -> Unit, onUnlist: () -> Unit, onStop: () -> Unit) {
     when {
         !d.isFollowed -> PrimaryButton("Add to watchlist", onFollow, icon = Icons.Filled.Add, fill = false)
         d.isArchived -> PrimaryButton("Resume watching", onResume, icon = Icons.Filled.PlayArrow, fill = false)
-        watched == 0 -> ChipButton("On your watchlist", Icons.Filled.Check, on = true, onClick = onUnlist)
+        // Tapping this takes the show off, history and all, so it's only offered while there's none.
+        !anyWatched -> ChipButton("On your watchlist", Icons.Filled.Check, on = true, onClick = onUnlist)
         else -> Box {
             var menu by remember { mutableStateOf(false) }
             ChipButton("Watching", Icons.Filled.ArrowDropDown, on = true) { menu = true }

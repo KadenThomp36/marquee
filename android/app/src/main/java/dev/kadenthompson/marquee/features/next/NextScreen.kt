@@ -122,7 +122,7 @@ fun NextScreen() {
 
     suspend fun loadSide() {
         val c = session.client ?: return
-        runCatching { c.get<NotificationsResponse>("notifications") }.onSuccess { unread = it.unread }
+        runCatching { c.get<NotificationsResponse>("notifications", mapOf("limit" to "0")) }.onSuccess { unread = it.unread }
         active = if (session.tracksReading) runCatching { c.get<ActiveSessionsResponse>("reading/active").sessions }.getOrDefault(active) else emptyList()
     }
     LaunchedEffect(session.watchRevision, session.readingRevision, session.tracksReading) { loadSide() }

@@ -374,7 +374,7 @@ data class MangaSearchResult(
     val displayTitle get() = title ?: "Untitled"
 }
 
-@Serializable data class BookMatchesResponse(val current: Int? = null, val results: List<BookSearchResult> = emptyList())
+@Serializable data class BookMatchesResponse(val current: Int? = null, val results: List<BookSearchResult> = emptyList(), val unavailable: FlexBool = null)
 
 @Serializable
 data class BrowseResponse(
@@ -383,6 +383,8 @@ data class BrowseResponse(
     val header: BrowseHeader? = null,
     val shelf: List<ReadingItem> = emptyList(),
     val more: List<BookSearchResult> = emptyList(),
+    /** Newer servers: Hardcover didn't answer, so [more] is missing rather than empty. */
+    val unavailable: FlexBool = null,
 ) {
     val isAuthor get() = by == "author"
 }

@@ -37,6 +37,8 @@ data class ShowCard(
 ) {
     val displayTitle get() = title ?: "Untitled"
     val isEnded get() = ShowStatus.isEnded(status)
+    /** Nothing marked at all, specials included, which [watched] leaves out. Only then is taking it off the shelf free of loss. */
+    val untouched get() = watched == 0 && lastWatched == null
     val progress: Float get() = if (aired > 0) watched.toFloat() / aired else 0f
     val hoursRemaining: Double?
         get() = if (remaining > 0 && (avgRuntime ?: 0) > 0) remaining * (avgRuntime ?: 0) / 60.0 else null

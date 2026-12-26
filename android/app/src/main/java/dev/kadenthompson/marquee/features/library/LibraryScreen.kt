@@ -250,13 +250,13 @@ fun ShowsShelf(query: String, initial: String? = null) {
         if (!move(c, null, body("unfollow" to true))) return@launch
         session.noteWatched()
         // Removing a show you never started happens at once, with Undo.
-        if (c.watched == 0 && snackbar.say("Removed ${c.displayTitle}", "Undo") == SnackbarResult.ActionPerformed)
+        if (c.untouched && snackbar.say("Removed ${c.displayTitle}", "Undo") == SnackbarResult.ActionPerformed)
             move(c, spot, body("added_at" to c.addedAt))
     }
 
     @Composable
     fun ShelfRow(c: ShowCard) {
-        ShowShelfRow(c, shelf, { nav.push(ShowRoute(c.id)) }, { start(c) }, { setArchived(c, it) }, { if (c.watched == 0) remove(c) else confirmRemove = c })
+        ShowShelfRow(c, shelf, { nav.push(ShowRoute(c.id)) }, { start(c) }, { setArchived(c, it) }, { if (c.untouched) remove(c) else confirmRemove = c })
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -353,7 +353,7 @@ private fun ShowShelfRow(c: ShowCard, shelf: ShowShelf, onOpen: () -> Unit, onSt
             c.nextEp?.takeIf { shelf != ShowShelf.STOPPED }?.let { ep -> DropdownMenuItem({ Text(if (c.watched == 0) "Start: mark ${ep.code} watched" else "Mark ${ep.code} watched") }, { menu = false; onStart() }, leadingIcon = { Icon(Icons.Filled.Check, null) }) }
             if (shelf == ShowShelf.WATCHING || shelf == ShowShelf.CAUGHT_UP) DropdownMenuItem({ Text("Stop watching") }, { menu = false; onArchive(true) }, leadingIcon = { Icon(Icons.Filled.StopCircle, null) })
             if (shelf == ShowShelf.STOPPED) DropdownMenuItem({ Text("Resume watching") }, { menu = false; onArchive(false) }, leadingIcon = { Icon(Icons.Filled.PlayCircle, null) })
-            DropdownMenuItem({ Text(if (c.watched == 0) "Remove from watchlist" else "Remove and delete watch history", color = C.velvet) }, { menu = false; onRemove() }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = C.velvet) })
+            DropdownMenuItem({ Text(if (c.untouched) "Remove from watchlist" else "Remove and delete watch history", color = C.velvet) }, { menu = false; onRemove() }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = C.velvet) })
         }
     }
 }
