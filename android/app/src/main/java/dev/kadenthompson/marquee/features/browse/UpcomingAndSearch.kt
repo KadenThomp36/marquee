@@ -136,7 +136,7 @@ fun UpcomingScreen() {
                         UpRow(e.poster, e.showTitle ?: "", "${e.code}${e.title?.let { " $it" } ?: ""}") { nav.push(EpisodeRoute(e.showId, e.season, e.number)) }
                     }
                     items(films[day].orEmpty(), key = { "m${it.id}" }) { m ->
-                        UpRow(m.poster, m.title ?: "", "Film release") { nav.push(MovieRoute(m.id)) }
+                        UpRow(m.poster, m.title ?: "", "Movie release") { nav.push(MovieRoute(m.id)) }
                     }
                 }
             } else if (data.error != null) item { ErrorState(data.error!!) { data.refresh() } }
@@ -167,7 +167,7 @@ fun SearchScreen(initial: String?) {
     val nav = LocalNav.current
     val snackbar = LocalSnackbar.current
     var query by rememberSaveable { mutableStateOf(initial ?: "") }
-    val scopes = buildList { add("All"); add("Shows & films"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
+    val scopes = buildList { add("All"); add("Shows & movies"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
     var scopeIdx by rememberSaveable { mutableIntStateOf(0) }
     // Kept while a result is open on top, so Back returns to the results and not to Discover.
     val kept = rememberRetained("search") { SearchKept() }
@@ -272,7 +272,7 @@ fun SearchScreen(initial: String?) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.statusBarsPadding().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Search", style = T.title, color = C.ink)
-                FilterField(query, { query = it }, if (session.tracksReading) "Shows, films, books" else "Shows and films", icon = Icons.Filled.Search)
+                FilterField(query, { query = it }, if (session.tracksReading) "Shows, movies, books" else "Shows and movies", icon = Icons.Filled.Search)
                 if (scopes.size > 2) Segmented(scopes, scopeIdx) { scopeIdx = it }
             }
         }
@@ -293,22 +293,22 @@ fun SearchScreen(initial: String?) {
             }
         } else {
             val shownEmpty = when (sel) {
-                "Shows & films" -> s.isEmpty()
+                "Shows & movies" -> s.isEmpty()
                 "Books" -> books.isEmpty()
                 "Manga" -> manga.isEmpty()
                 else -> s.isEmpty() && books.isEmpty() && manga.isEmpty()
             }
             val failure = when (sel) {
-                "Shows & films" -> failed["screen"]
+                "Shows & movies" -> failed["screen"]
                 "Books" -> failed["books"]
                 "Manga" -> failed["manga"]
-                else -> failed.entries.firstOrNull()?.let { (k, why) -> "Couldn't search ${if (k == "screen") "shows and films" else k}: $why" }
+                else -> failed.entries.firstOrNull()?.let { (k, why) -> "Couldn't search ${if (k == "screen") "shows and movies" else k}: $why" }
             }
             val ordered = if (sel == "All") order else listOf("screen", "books", "manga")
             ordered.forEach { k ->
                 when (k) {
-                    "screen" -> if ((sel == "All" || sel == "Shows & films") && s.isNotEmpty()) {
-                        if (sel == "All" && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows & films", count = "${s.size}") }
+                    "screen" -> if ((sel == "All" || sel == "Shows & movies") && s.isNotEmpty()) {
+                        if (sel == "All" && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows & movies", count = "${s.size}") }
                         items(s, key = { "s-${it.type}:${it.id}" }) { r -> Box(dim) { AddingPosterTile(r, null) } }
                     }
                     "books" -> if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {

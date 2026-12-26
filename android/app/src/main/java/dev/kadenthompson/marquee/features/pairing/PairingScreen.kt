@@ -204,7 +204,7 @@ fun PairingScreen() {
                             }
                             Step.METHOD -> {
                                 ConnectedChip(host) { back() }
-                                MethodCard("Use a pairing code", "From Settings › Devices, where you're already signed in.", Icons.Filled.Pin, true) { error = null; step = Step.CODE }
+                                MethodCard("Use a pairing code", "From Settings › Account and devices, where you're already signed in.", Icons.Filled.Pin, true) { error = null; step = Step.CODE }
                                 MethodCard("Sign in with your password", "The same as on the web.", Icons.Filled.AccountCircle, false) { error = null; step = Step.SIGN_IN }
                                 if (signUpsOpen) Text("New here? Create an account on the web first.", style = T.caption, color = C.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                             }
@@ -222,7 +222,7 @@ fun PairingScreen() {
                                 ConnectedChip(host) { back() }
                                 Label("Pairing code")
                                 CodeField(code) { new -> code = new; if (new.length == 6) claim() }
-                                Text("On the web, open Settings › Devices and choose Pair a new device.", style = T.caption, color = C.inkMuted)
+                                Text("On the web, open Settings › Account and devices and choose Pair a new device.", style = T.caption, color = C.inkMuted)
                                 DeviceNameField(deviceName) { deviceName = it }
                                 PrimaryButton("Pair this device", { claim() }, Modifier.padding(top = 4.dp).testTag("pairing.claim"), enabled = code.length == 6, busy = busy)
                                 QuietButton("Sign in with a password instead", { error = null; step = Step.SIGN_IN }, Modifier.align(Alignment.CenterHorizontally))

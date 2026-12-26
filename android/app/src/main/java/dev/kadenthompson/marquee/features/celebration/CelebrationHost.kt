@@ -164,7 +164,7 @@ private fun Fanfare(c: Celebration, onDone: () -> Unit, onSee: () -> Unit) {
                 }
             }
             if (c.nthThisYear > 0) Text("Your ${ordinal(c.nthThisYear)} ${if (series) "series" else "season"} finished in ${c.year}", style = T.caption, color = MqColors.inkSoftOnArt)
-            PrimaryButton("Done", onDone, Modifier.width(240.dp))
+            PrimaryButton("Take a bow", onDone, Modifier.width(240.dp))
             ChipButton("See the show", onClick = onSee)
         }
         }

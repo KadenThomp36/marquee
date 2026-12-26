@@ -160,7 +160,7 @@ private fun hourWord(h: Int?) = when (h) { null -> ""; 0 -> "midnight"; 12 -> "n
 private fun compare(m: Int?): String {
     val h = (m ?: 0) / 60.0
     if (h < 1) return ""
-    if (h < 8) { val f = maxOf(1, (h / 2).roundToInt()); return "About $f feature film${if (f == 1) "" else "s"}' worth." }
+    if (h < 8) { val f = maxOf(1, (h / 2).roundToInt()); return if (f == 1) "About one movie's worth." else "About $f movies' worth." }
     if (h < 24) return "That's a whole waking day, start to finish."
     val d = h / 24; val fl = (h / 22).roundToInt()
     return "That's ${if (d < 10) "%.1f".format(d).removeSuffix(".0") else "${d.roundToInt()}"} days back to back" + if (fl >= 2) ", or $fl flights from London to Sydney." else "."
@@ -197,7 +197,7 @@ fun RecapScreen(year: Int, username: String?) {
         } else {
             val slides = remember(r) { Slide.build(r) }
             val share = {
-                val bits = listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it films" }, hoursLabel(r.minutes))
+                val bits = listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it movie${if (it == 1) "" else "s"}" }, hoursLabel(r.minutes))
                 val text = "${if (isMe) "My" else "Their"} ${r.year} on Marquee${r.persona?.let { " (${it.title})" } ?: ""}: ${bits.joinToString(", ")}.${r.topShows?.firstOrNull()?.let { " Show of the year: ${it.title}." } ?: ""}"
                 ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, null))
             }
@@ -282,7 +282,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             Slide.QUIZ -> {
                 val q = Quiz.of(r)!!
                 Kicker("Quick quiz", s.gel)
-                Say(if (q.isHours) "How many hours do $you think $you spent watching in ${r.year}?" else "How many episodes and films do $you think $you watched in ${r.year}?", 20f)
+                Say(if (q.isHours) "How many hours do $you think $you spent watching in ${r.year}?" else "How many episodes and movies do $you think $you watched in ${r.year}?", 20f)
                 q.options.forEach { o ->
                     val picked = quizAnswer == o; val right = o == q.truth
                     val bg = when { quizAnswer == null -> Gel.ink.copy(alpha = 0.08f); right -> Gel.teal.copy(alpha = 0.5f); picked -> Gel.velvet.copy(alpha = 0.5f); else -> Gel.ink.copy(alpha = 0.04f) }
@@ -296,8 +296,8 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             Slide.COUNT -> {
                 Kicker("${r.year} on screen", s.gel)
                 CountUp(((r.minutes ?: 0) / 60.0).roundToInt(), active, s.gel)
-                Say("hours of TV and film")
-                Soft(listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it films" }, r.newShows?.takeIf { it > 0 }?.let { "$it new shows" }).joinToString(", "))
+                Say("hours of TV and movies")
+                Soft(listOfNotNull((r.episodes ?: 0).takeIf { it > 0 }?.let { "${it.grouped} episodes" }, (r.movies ?: 0).takeIf { it > 0 }?.let { "$it movie${if (it == 1) "" else "s"}" }, r.newShows?.takeIf { it > 0 }?.let { "$it new shows" }).joinToString(", "))
                 Soft(compare(r.minutes))
             }
             Slide.SHOW -> {
@@ -342,7 +342,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             }
             Slide.FILMS -> {
                 Kicker("At the pictures", s.gel)
-                Big("${r.movies ?: 0}", s.gel, 80f); Say("films${r.movieMinutes?.let { ", ${hoursLabel(it)}" } ?: ""}")
+                Big("${r.movies ?: 0}", s.gel, 80f); Say("movie${if (r.movies == 1) "" else "s"}${r.movieMinutes?.let { ", ${hoursLabel(it)}" } ?: ""}")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { r.topMovies!!.take(3).forEachIndexed { i, m -> Poster(m.poster, Modifier.width(92.dp).rotate((i - 1) * 4f), radius = 8.dp) } }
                 r.topMovies?.firstOrNull { it.rating != null }?.let { Soft("Top rated: ${it.title}, ${it.rating} out of 10") }
             }
@@ -358,7 +358,7 @@ private fun SlideContent(s: Slide, r: Recap, isMe: Boolean, active: Boolean, qui
             Slide.READREC -> {
                 val rd = r.reading!!
                 Kicker("On the shelf", s.gel)
-                rd.favourite?.let { f -> Poster(f.cover, Modifier.width(130.dp), radius = 8.dp); Say("Favourite: ${f.title}${f.rating?.let { ", rated $it" } ?: ""}", 16f) }
+                rd.favourite?.let { f -> Poster(f.cover, Modifier.width(130.dp), radius = 8.dp); Say("Favorite: ${f.title}${f.rating?.let { ", rated $it" } ?: ""}", 16f) }
                 rd.topAuthor?.let { Soft("Most-read author: ${it.name}, ${it.count} book${if (it.count == 1) "" else "s"}, ${it.pages.grouped} pages") }
                 rd.longest?.let { Soft("Longest: ${it.title}${it.pages?.let { p -> " (${p.grouped} pages)" } ?: ""}") }
                 rd.fastest?.let { Soft("Fastest: ${it.title} in ${if (it.days == 0) "a day" else "${it.days} days"}") }

@@ -125,7 +125,7 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun LibraryScreen(r: LibraryHome) {
     val session = LocalSession.current
-    val sections = if (session.tracksReading) listOf("Shows", "Films", "Reading") else listOf("Shows", "Films")
+    val sections = if (session.tracksReading) listOf("Shows", "Movies", "Reading") else listOf("Shows", "Movies")
     var chosen by rememberSaveable { mutableStateOf(when (r.section) { "films" -> 1; "reading" -> 2; else -> 0 }) }
     val section = if (chosen < sections.size) chosen else 0
     var query by rememberSaveable { mutableStateOf("") }
@@ -450,7 +450,7 @@ fun FilmsShelf(query: String) {
                 Segmented(listOf("Watchlist${v?.let { " ${it.watchlist.size}" } ?: ""}", "Watched${v?.let { " ${it.watched.size}" } ?: ""}"), tab) { tab = it }
             }
             if (v == null) { if (data.error != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(data.error!!) { data.refresh() } } else items(12) { Skeleton(height = 160.dp) } }
-            else if (shelf.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (query.isEmpty()) if (tab == 0) "Films you add from Search wait here." else "Films you mark watched are kept here." else "No film on this shelf matches “$query”.") }
+            else if (shelf.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (query.isEmpty()) if (tab == 0) "Movies you add from Search wait here." else "Movies you mark watched are kept here." else "No movie on this shelf matches “$query”.") }
             else if (tab == 0) {
                 val out = shelf.filter { !it.isUpcoming(today) }
                 val soon = shelf.filter { it.isUpcoming(today) }.sortedBy { it.releaseDate ?: "" }

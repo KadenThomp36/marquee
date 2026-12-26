@@ -178,7 +178,7 @@ fun NextScreen() {
             item {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = MQ.gutter).padding(top = 12.dp), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(when (LocalTime.now().hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" }, style = T.title, color = C.ink)
+                        Text(when (LocalTime.now().hour) { in 0..4 -> "Late show"; in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Tonight’s feature" }, style = T.title, color = C.ink)
                         session.me?.shortName?.let { Text(it.uppercase(), style = T.wordmark(21f), color = C.brass) }
                     }
                     BadgedBox(badge = { if (unread > 0) Badge(containerColor = C.velvet, contentColor = Color.White) { Text("$unread") } }) {
@@ -286,7 +286,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dashboard(
     }
     if (d.reviews.isNotEmpty()) item("reviews") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlainRailTitle("Recent reviews")
+            PlainRailTitle("Fresh reviews")
             Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 d.reviews.take(4).forEach { ReviewTeaserRow(it) }
             }

@@ -302,7 +302,7 @@ fun ReviewTeaserRow(review: ReviewTeaser) {
 }
 
 @Composable
-fun TypeBadge(isShow: Boolean, modifier: Modifier = Modifier) = OnArtBadge(if (isShow) "TV" else "Film", modifier)
+fun TypeBadge(isShow: Boolean, modifier: Modifier = Modifier) = OnArtBadge(if (isShow) "TV" else "Movie", modifier)
 
 @Composable
 fun ListBookmark(count: Int, modifier: Modifier = Modifier) {

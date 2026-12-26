@@ -213,7 +213,7 @@ fun FavoriteChip(itemType: String, itemId: Int) {
     LaunchedEffect(itemType, itemId) {
         session.client?.let { c -> runCatching { c.get<FavoritesResponse>("favorites") }.onSuccess { r -> on = r.favorites.any { it.type == itemType && it.id == itemId } } }
     }
-    ChipButton(if (on) "Favourited" else "Favourite", if (on) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, on = on) {
+    ChipButton(if (on) "Favorited" else "Favorite", if (on) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, on = on) {
         val was = on; on = !on; haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
         session.scope.launch {
             val c = session.client ?: return@launch

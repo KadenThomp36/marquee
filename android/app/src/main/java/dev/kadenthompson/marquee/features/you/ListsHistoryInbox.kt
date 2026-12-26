@@ -226,7 +226,7 @@ fun ListScreen(listId: Int) {
                         Text("${vis.label}, ${l.items.size} title${if (l.items.size == 1) "" else "s"}${if (!l.isOwner) ", by ${l.owner.name}" else ""}", style = T.sub, color = C.inkSoft)
                     }
                 }
-                if (l.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Bookmark, "Nothing on this list yet", "Add titles from any show or film page.") }
+                if (l.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(Icons.Filled.Bookmark, "Nothing on this list yet", "Add titles from any show or movie page.") }
                 items(l.items, key = { it.uniqueId }) { it ->
                     Column(Modifier.clickable { nav.push(if (it.isShow) ShowRoute(it.id) else MovieRoute(it.id)) }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box {
@@ -245,7 +245,7 @@ fun ListScreen(listId: Int) {
     }
     if (settings && l != null) ListSettingsSheet(l, onDismiss = { settings = false }, onSaved = { data.refresh() }, onDelete = { settings = false; confirmDelete = true })
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, containerColor = C.panelRaised,
-        title = { Text("Delete ${l?.name}?", style = T.headline, color = C.ink) }, text = { Text("The shows and films on it stay in your library.", style = T.body, color = C.inkSoft) },
+        title = { Text("Delete ${l?.name}?", style = T.headline, color = C.ink) }, text = { Text("The shows and movies on it stay in your library.", style = T.body, color = C.inkSoft) },
         confirmButton = { TextButton({ confirmDelete = false; delete() }) { Text("Delete", color = C.velvet) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel", color = C.brass) } })
 }
@@ -321,7 +321,7 @@ fun HistoryScreen() {
     }
     ScreenScaffold("History", { nav.popBackStack() }) { pad ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item { Segmented(listOf("TV", "Films"), tab) { tab = it; failure = null } }
+            item { Segmented(listOf("TV", "Movies"), tab) { tab = it; failure = null } }
             if (tab == 0) {
                 var lastMonth = ""; var lastDay = ""
                 tv.forEachIndexed { i, g ->
@@ -366,7 +366,7 @@ fun HistoryScreen() {
                 }
                 if (failure != null) item { ErrorState(failure ?: "") { failure = null } }
                 else if (filmCursor != null) item { LaunchedEffect(filmCursor) { moreFilms() }; Skeleton(height = 60.dp) }
-                else if (films.isEmpty()) item { EmptyState(Icons.Filled.DoneAll, "No films watched yet", "Films you mark watched are listed here by day.") }
+                else if (films.isEmpty()) item { EmptyState(Icons.Filled.DoneAll, "No movies watched yet", "Movies you mark watched are listed here by day.") }
             }
         }
     }

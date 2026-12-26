@@ -1,9 +1,9 @@
 package dev.kadenthompson.marquee.features
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import dev.kadenthompson.marquee.design.ScreenScaffold
 import dev.kadenthompson.marquee.nav.LibraryHome
 import dev.kadenthompson.marquee.nav.LocalNav
@@ -35,7 +35,7 @@ object Screens {
     @Composable fun Watched(username: String?, kind: String) = dev.kadenthompson.marquee.features.you.WatchedGridScreen(username, kind)
     @Composable fun History() = dev.kadenthompson.marquee.features.you.HistoryScreen()
     @Composable fun Notifications() = dev.kadenthompson.marquee.features.you.NotificationsScreen()
-    @Composable fun Settings() = dev.kadenthompson.marquee.features.you.SettingsScreen()
+    @Composable fun Settings(section: String?) = dev.kadenthompson.marquee.features.you.SettingsScreen(section)
     @Composable fun Folio() = dev.kadenthompson.marquee.features.you.FolioScreen()
     @Composable fun ShowsWatchlist() = dev.kadenthompson.marquee.features.library.ShowsWatchlistScreen()
     @Composable fun RequestStates() = dev.kadenthompson.marquee.features.requests.RequestStatesGallery()

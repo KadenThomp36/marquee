@@ -216,7 +216,7 @@ fun MovieScreen(movieId: Int) {
     fun rate(rating: Int?) = send("watched", body("state" to "watched", "rating" to (rating ?: JsonNull))) { it.copy(myRating = rating) }
 
     val m = data.value
-    ScreenScaffold(m?.displayTitle ?: "Film", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() },
+    ScreenScaffold(m?.displayTitle ?: "Movie", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() },
         titleShown = if (m == null) ({ true }) else rememberPastTitle(scroll)) { pad ->
         when {
             m != null -> Box(Modifier.fillMaxSize()) {
@@ -305,7 +305,7 @@ fun PersonScreen(personId: Int) {
                                 }
                             }
                             p.bio?.takeIf { it.isNotEmpty() }?.let { ExpandableText(it, 4) }
-                            Segmented(listOf("All", "TV", "Films"), filter) { filter = it }
+                            Segmented(listOf("All", "TV", "Movies"), filter) { filter = it }
                         }
                     }
                     items(credits, key = { it.uniqueId }) { c ->
