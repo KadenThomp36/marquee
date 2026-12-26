@@ -21,6 +21,8 @@ struct WatchNextScreen: View {
     /// Reading sessions running right now, so a Continue reading card can end one.
     @State private var activeReading: [ActiveSession] = []
     @State private var progressTarget: ReadingProgressTarget?
+    /// Why the last change didn't go through.
+    @State private var failure: String?
 
     var body: some View {
         MarqueeScreen {
@@ -36,7 +38,7 @@ struct WatchNextScreen: View {
                         LoadFailure(message: error) { await refresh(force: true) }
                     }
 
-                    if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
+                    if data.isOffline { StaleFooter(cachedAt: data.cachedAt) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8)
@@ -75,8 +77,9 @@ struct WatchNextScreen: View {
         // Two sensations: the thud of the die going through, then the mark landing.
         .sensoryFeedback(.impact(weight: .heavy, intensity: 0.9), trigger: bit)
         .mqBareNavigationBar()
-        .task { await refresh() }
-        .task { await loadDiscover() }
+        .failureBanner($failure)
+        .loads { await refresh() }
+        .loads { await loadDiscover() }
         .onChange(of: session.watchRevision) {
             Task { await refresh(force: true) }
         }
@@ -105,7 +108,7 @@ struct WatchNextScreen: View {
             if let watchlist = dashboard.watchlist, !watchlist.isEmpty {
                 EmptyQueuePrompt(waiting: max(watchlist.count, dashboard.counts?.notStarted ?? 0))
             } else {
-                EmptyLine("Nothing in the queue — everything is crossed off.")
+                EmptyLine("You\u{2019}re caught up on every show.")
             }
         }
 
@@ -128,9 +131,7 @@ struct WatchNextScreen: View {
 
         if let watchlist = dashboard.watchlist, !watchlist.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                RailHeader(title: "On your watchlist") {
-                    ShowsShelfScreen()
-                }
+                RailHeader(title: "On your watchlist", destination: .route(.watchlist))
                 HorizontalRail {
                     ForEach(watchlist) { show in
                         WatchlistRailCard(show: show)
@@ -148,7 +149,7 @@ struct WatchNextScreen: View {
 
         if !dashboard.calendar.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                RailHeader(title: "On the calendar") { UpcomingScreen() }
+                RailHeader(title: "On the calendar", destination: .tab(.upcoming))
                 HorizontalRail {
                     ForEach(dashboard.calendar) { episode in
                         CalendarCard(episode: episode)
@@ -244,7 +245,7 @@ struct WatchNextScreen: View {
 
     private var skeleton: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SkeletonBlock(height: 18, radius: 6).frame(width: 140)
+            SkeletonBlock(height: 18, radius: 6).frame(width: 140).padding(.horizontal, MQ.gutter)
             HorizontalRail {
                 ForEach(0..<4, id: \.self) { _ in
                     SkeletonBlock(height: MQ.showCardWidth * 1.5, radius: MQ.radius)
@@ -252,24 +253,22 @@ struct WatchNextScreen: View {
                 }
             }
         }
-        .padding(.horizontal, MQ.gutter)
     }
-
 
     // MARK: - Loading
 
     private func refresh(force: Bool = false) async {
         guard let client = session.client else { return }
+        async let unread: NotificationsResponse? = try? await client.get("notifications", query: ["limit": "0"])
+        async let reading: Void = loadActiveReading()
         await data.load(force: force) {
             try await client.get("dashboard", as: Dashboard.self)
         }
         if let dashboard = data.value {
             WidgetBridge.publish(dashboard: dashboard, session: session)
         }
-        if let notifications: NotificationsResponse = try? await client.get("notifications") {
-            unreadCount = notifications.unread
-        }
-        await loadActiveReading()
+        if let unread = await unread { unreadCount = unread.unread }
+        await reading
     }
 
     // MARK: - Continue reading
@@ -303,13 +302,11 @@ struct WatchNextScreen: View {
             return
         }
         updateReading(item.railID) { $0.progress = next }
-        guard let client = session.client else { return }
-        do {
-            try await client.post("\(kind.path)/\(item.id)/state",
-                                  body: ReadingStateRequest(progress: next), as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .readingProgress(kind: kind.path, itemID: item.id, progress: next)))
+        let sent = await session.deliver(
+            .readingProgress(kind: kind.path, itemID: item.id, progress: next))
+        if let refusal = sent.refusal {
+            updateReading(item.railID) { $0.progress = item.progress }
+            failure = refusal
         }
     }
 
@@ -352,45 +349,32 @@ struct WatchNextScreen: View {
     /// Mark the next episode watched, advance the card in place, and fold the watch
     /// into the history strip so it slides in behind you.
     private func punch(_ show: ShowCard) async {
-        guard let episode = show.nextEp, let client = session.client else { return }
+        guard let episode = show.nextEp else { return }
 
         showReceipt(PunchReceipt(show: show, episode: episode))
 
         // The history strip is optimistic. The card itself waits for the server, which
         // is the one that knows the next episode.
-        let stamp = MQTime.stamp()
-        data.mutate { dashboard in
-            dashboard.recent.insert(
-                WatchEntry(showID: show.id, title: show.title, poster: show.poster,
-                           season: episode.season, number: episode.number,
-                           epTitle: episode.title, watchedAt: stamp, count: 1, by: nil),
-                at: 0)
+        let watched = WatchEntry(showID: show.id, title: show.title, poster: show.poster,
+                                 season: episode.season, number: episode.number,
+                                 epTitle: episode.title, watchedAt: MQTime.stamp(), count: 1, by: nil)
+        data.mutate { $0.recent.insert(watched, at: 0) }
+
+        switch await session.deliver(.markEpisode(showID: show.id, season: episode.season,
+                                                  number: episode.number, unwatch: false,
+                                                  previous: false)) {
+        case .sent(let answer):
+            guard let updated = answer?.show else { break }
+            data.mutate { apply(updated, to: &$0) }
+        case .queued:
+            data.mutate { advanceLocally(show.id, in: &$0) }
+        case .refused(let why):
+            data.mutate { $0.recent.removeAll { $0.id == watched.id } }
+            dismissReceipt()
+            failure = why
         }
-
-        do {
-            let response: MarkResponse = try await client.post(
-                "show/\(show.id)/watch",
-                body: MarkEpisodeRequest(season: episode.season, number: episode.number))
-
-            if let updated = response.show {
-                data.mutate { dashboard in
-                    apply(updated, to: &dashboard)
-                }
-            }
-            if let earned = response.celebrate, !earned.isEmpty {
-                session.enqueue(earned)
-            }
-            if let dashboard = data.value {
-                WidgetBridge.publish(dashboard: dashboard, session: session)
-            }
-        } catch {
-            // Offline or the server stumbled: keep the optimistic state and replay it.
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markEpisode(showID: show.id, season: episode.season,
-                             number: episode.number, unwatch: false, previous: false)))
-            data.mutate { dashboard in
-                advanceLocally(show.id, in: &dashboard)
-            }
+        if let dashboard = data.value {
+            WidgetBridge.publish(dashboard: dashboard, session: session)
         }
     }
 
@@ -501,6 +485,7 @@ struct EmptyLine: View {
         Text(message)
             .font(.mqSub)
             .foregroundStyle(Color.mqInkMuted)
+            .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 30)
             .padding(.horizontal, MQ.gutter)
@@ -537,7 +522,9 @@ struct HorizontalRail<Content: View>: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: spacing) {
+            // Not lazy. A rail is a couple of dozen tiles at most, and a lazy row inside a
+            // lazy page is laid out from estimates that iOS 27 can get stuck on.
+            HStack(alignment: .top, spacing: spacing) {
                 content
             }
             .padding(.horizontal, MQ.gutter)
@@ -546,7 +533,6 @@ struct HorizontalRail<Content: View>: View {
             // Not `.scrollClipDisabled()`: that lets a scrolling rail draw its cards
             // straight over the sections above and below it.
             .padding(.vertical, MQ.railShadowRoom)
-            .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
         .padding(.vertical, -MQ.railShadowRoom)

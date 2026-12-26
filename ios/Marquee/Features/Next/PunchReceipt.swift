@@ -44,16 +44,14 @@ struct PunchReceiptBanner: View {
             HStack(spacing: 11) {
                 stub
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Punched")
-                        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                        .textCase(.uppercase)
-                        .tracking(1.1)
+                    Text("Marked watched")
+                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                         .foregroundStyle(Color.mqBrass)
                     Text(receipt.episodeTitle ?? receipt.showTitle)
                         .font(MarqueeFont.body(14, .bold, relativeTo: .subheadline))
                         .foregroundStyle(Color.mqInk)
                         .lineLimit(1)
-                    Text("\(receipt.showTitle) · \(receipt.code)")
+                    Text("\(receipt.showTitle) \(receipt.code)")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                         .lineLimit(1)
@@ -86,7 +84,7 @@ struct PunchReceiptBanner: View {
                 }
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Punched \(receipt.code) of \(receipt.showTitle). Opens the episode.")
+        .accessibilityLabel("Marked \(receipt.code) of \(receipt.showTitle) watched. Opens the episode.")
         .accessibilityAddTraits(.isButton)
     }
 

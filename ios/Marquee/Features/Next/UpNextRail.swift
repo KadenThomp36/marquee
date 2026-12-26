@@ -19,6 +19,11 @@ struct UpNextRail: View {
     @State private var hasParked = false
     /// Where `park()` just sent the rail, until the anchor reports it.
     @State private var parkingOn: RailEntry.ID?
+    /// Whether the rail is where the app put it, at the front of the queue. Only a finger
+    /// changes it. The page is resized behind your back when the phone folds or iOS takes
+    /// its app-switcher picture, and the rail drifts back into history when that happens.
+    @State private var isAtQueue = true
+    @Environment(\.scenePhase) private var scenePhase
     /// Bumped each time the rail comes to rest on a date barrier.
     @State private var barrierTicks = 0
 
@@ -86,6 +91,14 @@ struct UpNextRail: View {
         }
         .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.85), trigger: barrierTicks)
         .onAppear(perform: park)
+        .onScrollPhaseChange { old, new in
+            guard new == .idle, old == .interacting || old == .decelerating else { return }
+            isAtQueue = anchor == firstQueueID
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { returnToQueue() }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in returnToQueue() }
         // The rail can appear with history and no queue yet, which leaves nothing to
         // park on. Try again when the entries change.
         .onChange(of: entries.count) { _, _ in park() }
@@ -93,7 +106,19 @@ struct UpNextRail: View {
             // The first card changing means one was crossed off — re-park so the
             // queue stays under your thumb instead of drifting.
             hasParked = false
+            isAtQueue = true
             park()
+        }
+    }
+
+    /// Put the rail back where it was left, if that was the front of the queue. By way of
+    /// nothing, since the position may still name the right card from the wrong place.
+    private func returnToQueue() {
+        guard hasParked, isAtQueue, let first = firstQueueID else { return }
+        anchor = nil
+        Task {
+            parkingOn = first
+            anchor = first
         }
     }
 
@@ -313,10 +338,12 @@ struct PunchCard: View {
             let title = episode.title.map { " \($0)" } ?? ""
             return episode.code + title
         }
+        // Marked offline: only the server knows which episode comes after it.
+        if show.remaining > 0 { return "Waiting to sync" }
         if let next = show.nextAir, !next.isEmpty {
-            return "returns \(MQTime.medium(next))"
+            return "Returns \(MQTime.medium(next))"
         }
-        return show.isEnded ? "series complete" : "waiting for new episodes"
+        return show.isEnded ? "Series complete" : "Waiting for new episodes"
     }
 
     private var subline: String? {
@@ -324,8 +351,8 @@ struct PunchCard: View {
         var text = "\(show.remaining) left"
         if let hours = show.hoursRemaining, hours >= 1 {
             text += hours < 10
-                ? " · \(String(format: "%.1f", hours)) hrs to go"
-                : " · \(Int(hours.rounded())) hrs to go"
+                ? ", \(String(format: "%.1f", hours)) hrs"
+                : ", \(Int(hours.rounded())) hrs"
         }
         return text
     }
@@ -424,7 +451,7 @@ struct ProgressBar: View {
 
             if percentLabel {
                 Text("\(Int((clamped * 100).rounded()))%")
-                    .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(onArtwork ? Color.mqBrassOnArt : Color.mqBrassBright)
                     .monospacedDigit()
                     .frame(minWidth: 30, alignment: .trailing)
@@ -437,13 +464,8 @@ struct ProgressBar: View {
 
 struct EndedTag: View {
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "flag.fill").font(.system(size: 8))
-            Text("Ended")
-        }
-        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-        .textCase(.uppercase)
-        .tracking(0.6)
+        Text("Ended")
+        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -460,9 +482,7 @@ struct DayDivider: View {
         VStack(spacing: 8) {
             Rectangle().fill(Color.mqHairline).frame(width: 1)
             Text(label)
-                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                .textCase(.uppercase)
-                .tracking(1.4)
+                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                 .foregroundStyle(Color.mqInkMuted)
                 .fixedSize()
                 // Rotation doesn't change a view's layout bounds, so the column has to
@@ -497,7 +517,7 @@ struct WatchedMiniCard: View {
                 .overlay(alignment: .topTrailing) {
                     if entry.count > 1 {
                         Text("\(entry.count)")
-                            .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                             .foregroundStyle(Color.mqBrassOnFill)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
@@ -530,8 +550,8 @@ struct WatchedMiniCard: View {
                 }
 
                 if showsWho, let who = entry.by {
-                    Text("\(who.name) · \(MQTime.short(entry.watchedAt))")
-                        .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+                    Text("\(who.name), \(MQTime.short(entry.watchedAt))")
+                        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                         .foregroundStyle(Color.mqInkMuted)
                         .lineLimit(1)
                 }
@@ -569,7 +589,7 @@ private struct PosterDate: View {
             LinearGradient(colors: [.clear, Color.mqScrim.opacity(0.9)],
                            startPoint: .center, endPoint: .bottom)
             Text(MQTime.short(date))
-                .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                 .foregroundStyle(Color.mqBrassOnArt)
                 .padding(.bottom, 4)
         }
@@ -686,7 +706,7 @@ struct PosterTile: View {
                     .multilineTextAlignment(.leading)
 
                 Text([result.year?.text, result.stateLabel].compactMap { $0 }
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .filter { !$0.isEmpty }.joined(separator: ", "))
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .mqSecondaryLine()
@@ -703,9 +723,8 @@ struct TypeBadge: View {
     let isShow: Bool
 
     var body: some View {
-        Text(isShow ? "TV" : "FILM")
-            .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-            .tracking(0.7)
+        Text(isShow ? "TV" : "Film")
+            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
             .foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -727,7 +746,7 @@ struct PosterBadge: View {
                 Text(text)
             }
         }
-        .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
+        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
         .foregroundStyle(Color.mqBrassOnArt)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -792,7 +811,7 @@ struct ListBookmark: View {
                 Image(systemName: "bookmark.fill").font(.system(size: 9))
                 if count > 1 {
                     Text("\(count)")
-                        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
+                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                         .monospacedDigit()
                 }
             }

@@ -6,6 +6,9 @@ struct UpcomingScreen: View {
     @Environment(Session.self) private var session
     @State private var data = RemoteData<UpcomingResponse>(cacheKey: "upcoming")
 
+    /// Whether this launch has handed the air dates to the system yet.
+    @State private var scheduled = false
+
     private struct Day: Identifiable {
         let date: String
         var episodes: [UpcomingEpisode] = []
@@ -37,8 +40,7 @@ struct UpcomingScreen: View {
         MarqueeScreen {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    PageHeading(title: "Upcoming",
-                                subtitle: "The next 90 days")
+                    PageHeading(title: "Upcoming")
                         .mqHeadingEffect()
                     if let chapters = data.value?.chapters, !chapters.isEmpty {
                         newChapters(chapters)
@@ -63,8 +65,8 @@ struct UpcomingScreen: View {
                                 ForEach(day.episodes) { episode in
                                     UpcomingRow(poster: episode.poster,
                                                 title: episode.showTitle ?? "",
-                                                subtitle: "\(episode.code) · \(episode.title ?? "TBA")",
-                                                tag: "EPISODE",
+                                                subtitle: [episode.code, episode.title].compactMap { $0 }
+                                                    .joined(separator: " "),
                                                 route: .episode(showID: episode.showID,
                                                                 season: episode.season,
                                                                 number: episode.number))
@@ -72,8 +74,7 @@ struct UpcomingScreen: View {
                                 ForEach(day.movies) { movie in
                                     UpcomingRow(poster: movie.poster,
                                                 title: movie.title ?? "",
-                                                subtitle: "release day",
-                                                tag: "FILM",
+                                                subtitle: "Film release",
                                                 route: .movie(movie.id))
                                 }
                             }
@@ -88,7 +89,7 @@ struct UpcomingScreen: View {
                     } else if let error = data.error {
                         LoadFailure(message: error) { await load(force: true) }
                     }
-                    if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
+                    if data.isOffline { StaleFooter(cachedAt: data.cachedAt) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8)
@@ -98,7 +99,7 @@ struct UpcomingScreen: View {
             .refreshable { await load(force: true) }
             .mqBareNavigationBar()
         }
-        .task { await load() }
+        .loads { await load() }
     }
 
     /// Manga doesn't announce dates, so the reading side of Upcoming is what's
@@ -109,7 +110,7 @@ struct UpcomingScreen: View {
                 Text("New chapters out")
                     .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
                     .foregroundStyle(Color.mqInk)
-                Text("the last two weeks")
+                Text("in the last two weeks")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
             }
@@ -121,7 +122,6 @@ struct UpcomingScreen: View {
                     UpcomingRow(poster: series.cover,
                                 title: series.displayTitle,
                                 subtitle: chapterLine(series),
-                                tag: "MANGA",
                                 route: .manga(series.id))
                 }
             }
@@ -131,16 +131,16 @@ struct UpcomingScreen: View {
 
     private func chapterLine(_ series: NewChapters) -> String {
         var parts: [String] = []
-        if let latest = series.latestCh { parts.append("Ch \(latest) out") }
+        if let latest = series.latestCh { parts.append("Chapter \(latest) is out") }
         if series.behind > 0 {
-            parts.append("\(series.behind) new · you\u{2019}re on \(series.progress ?? 0)")
+            parts.append("you\u{2019}re on \(series.progress ?? 0)")
         }
-        if let at = series.latestAt, !at.isEmpty { parts.append(MQTime.short(at)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private func load(force: Bool = false) async {
         guard let client = session.client else { return }
+        let before = data.value?.episodes
         await data.load(force: force) {
             try await client.get("upcoming", as: UpcomingResponse.self)
         }
@@ -148,10 +148,11 @@ struct UpcomingScreen: View {
         // whether or not the app is ever opened again, which is the only part of
         // notifications that doesn't depend on iOS granting a background slot. Without
         // an answer about the preference, whatever is already scheduled stands.
-        if let episodes = data.value?.episodes,
+        if let episodes = data.value?.episodes, episodes != before || !scheduled,
            let response = try? await client.get("notifications/prefs", as: NotificationPrefsResponse.self),
            let airing = response.prefs.first(where: { $0.type == "airing" }) {
             await Notifications.shared.scheduleAirDates(episodes, for: airing)
+            scheduled = true
         }
     }
 }
@@ -160,7 +161,6 @@ private struct UpcomingRow: View {
     let poster: String?
     let title: String
     let subtitle: String
-    let tag: String
     let route: Navigator.Route
 
     var body: some View {
@@ -178,10 +178,6 @@ private struct UpcomingRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                Text(tag)
-                    .font(MarqueeFont.body(9, .bold, relativeTo: .caption2))
-                    .tracking(0.8)
-                    .foregroundStyle(Color.mqInkMuted)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.mqInkMuted)

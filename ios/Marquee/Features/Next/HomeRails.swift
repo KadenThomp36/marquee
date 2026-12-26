@@ -59,7 +59,7 @@ struct ContinueReadingCard: View {
             }
 
             if item.total(for: kind) != nil {
-                ProgressBar(fraction: item.fraction(for: kind), percentLabel: true, onArtwork: true)
+                ProgressBar(fraction: item.fraction(for: kind), percentLabel: !item.readsAsPercent, onArtwork: true)
                     .padding(.top, 5)
             }
         }
@@ -70,10 +70,9 @@ struct ContinueReadingCard: View {
     }
 
     private var subline: String? {
-        if live != nil { return "Reading now" }
         if let pace = item.paceLine { return pace }
         if kind == .book { return item.author }
-        return item.origin
+        return item.origin?.capitalizedFirst
     }
 
     private var kindBadge: some View {
@@ -81,11 +80,9 @@ struct ContinueReadingCard: View {
             if live != nil {
                 Circle().fill(Color.mqBrassOnArt).frame(width: 6, height: 6)
             }
-            Text(live != nil ? "Live" : (kind == .book ? "Book" : (item.origin ?? "Manga")))
+            Text(live != nil ? "Reading now" : (kind == .book ? "Book" : (item.origin?.capitalizedFirst ?? "Manga")))
         }
-        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-        .textCase(.uppercase)
-        .tracking(0.6)
+        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
         .foregroundStyle(.white.opacity(0.9))
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -175,7 +172,7 @@ struct WatchlistRailCard: View {
         }
         let parts = [show.prov?.name ?? show.network, LibraryFormat.hours(show.totalMin)]
             .compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? (show.year?.text ?? "") : parts.joined(separator: " · ")
+        return parts.isEmpty ? (show.year?.text ?? "") : parts.joined(separator: ", ")
     }
 
     private var accessibilityText: String {
@@ -203,18 +200,17 @@ struct EmptyQueuePrompt: View {
     let waiting: Int
 
     var body: some View {
-        NavigationLink {
-            ShowsShelfScreen()
-        } label: {
+        NavigationLink(value: Navigator.Route.watchlist) {
             HStack(spacing: 12) {
                 Image(systemName: "play.tv")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(Color.mqBrass)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Nothing in the queue")
+                    Text("Start something from your watchlist")
                         .font(MarqueeFont.body(15, .bold, relativeTo: .headline))
                         .foregroundStyle(Color.mqInk)
-                    Text("\(waiting) show\(waiting == 1 ? "" : "s") on your watchlist — start one tonight.")
+                        .multilineTextAlignment(.leading)
+                    Text("\(waiting) show\(waiting == 1 ? "" : "s") waiting")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkSoft)
                         .multilineTextAlignment(.leading)

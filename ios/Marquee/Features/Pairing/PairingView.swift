@@ -115,7 +115,7 @@ struct PairingView: View {
     private var hostLabel: String { resolved?.host ?? "your server" }
 
     private var privacyNote: some View {
-        Text("Marquee only ever talks to the server you pair it with. No analytics, no crash reporting, nothing sent anywhere else.")
+        Text("Marquee only talks to the server you pair it with. No analytics and no crash reporting.")
             .font(.mqCaption)
             .foregroundStyle(Color.mqInkMuted)
             .multilineTextAlignment(.center)
@@ -138,7 +138,7 @@ struct PairingView: View {
                 .pairingField()
                 .accessibilityIdentifier("pairing.address")
 
-            Text("Wherever you open Marquee in a browser. A hostname or an address on your home network both work — if you leave off http:// or https://, Marquee tries both.")
+            Text("The address you open Marquee at in a browser.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
 
@@ -164,7 +164,7 @@ struct PairingView: View {
 
             MethodCard(
                 title: "Use a pairing code",
-                detail: "Open Marquee where you're already signed in, go to Settings › Devices, and generate a code. Your password never leaves that browser.",
+                detail: "Get one in the web app, under Settings, Devices.",
                 symbol: "number.circle.fill",
                 emphasised: true
             ) {
@@ -175,7 +175,7 @@ struct PairingView: View {
 
             MethodCard(
                 title: "Sign in with your password",
-                detail: "Your Marquee username and password, the same as the web app.",
+                detail: "The same username and password as the web app.",
                 symbol: "person.circle.fill",
                 emphasised: false
             ) {
@@ -185,7 +185,7 @@ struct PairingView: View {
             .accessibilityIdentifier("pairing.method.password")
 
             if signUpsOpen {
-                Text("This server is accepting new sign-ups, so you can also create an account from the web app.")
+                Text("New here? Create an account in the web app first.")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .multilineTextAlignment(.center)
@@ -253,7 +253,7 @@ struct PairingView: View {
                     if new.count == 6 { Task { await claim() } }
                 }
 
-            Text("In Marquee on your computer or phone browser: **Settings › Devices › Pair a new device**. Codes last five minutes and work once.")
+            Text("In the web app, open **Settings**, then **Devices**, then **Pair a new device**. Codes last five minutes and work once.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
 
@@ -286,7 +286,7 @@ struct PairingView: View {
                 .focused($focus, equals: .device)
                 .pairingField()
                 .accessibilityIdentifier("pairing.deviceName")
-            Text("Shown in your server's device list, so you know which one to unpair later.")
+            Text("Shown in your list of paired devices.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
         }
@@ -302,6 +302,8 @@ struct PairingView: View {
     }
 
     private func connect() async {
+        // The keyboard's Go key gets here too, whatever the button is doing.
+        guard !busy, !address.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         error = nil
         busy = true
         defer { busy = false }
@@ -327,7 +329,7 @@ struct PairingView: View {
     }
 
     private func signIn() async {
-        guard let base = resolved else { return }
+        guard let base = resolved, !busy, !username.isEmpty, !password.isEmpty else { return }
         error = nil
         busy = true
         defer { busy = false }
@@ -433,7 +435,7 @@ private struct FieldLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).mqEyebrowStyle()
+        Text(text).mqLabelStyle()
     }
 }
 
@@ -463,6 +465,7 @@ private struct ConnectedChip: View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.seal.fill")
                 .foregroundStyle(Color.mqBrass)
+                .accessibilityLabel("Connected to")
             Text(host)
                 .font(.mqSub)
                 .foregroundStyle(Color.mqInk)
@@ -476,8 +479,6 @@ private struct ConnectedChip: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(Color.mqBrassSoft, in: .rect(cornerRadius: MQ.radiusSmall))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Connected to \(host)")
     }
 }
 
@@ -564,8 +565,8 @@ private struct CodeField: View {
         .accessibilityElement()
         .accessibilityLabel("Pairing code")
         .accessibilityValue(code.isEmpty ? "Empty" : code.map(String.init).joined(separator: " "))
-        .accessibilityHint("Six digits from your Marquee web app")
-        .accessibilityAddTraits(.isKeyboardKey)
+        .accessibilityHint("Six digits from your Marquee web app. Double tap to type.")
+        .accessibilityAction { focused = true }
         .onTapGesture { focused = true }
     }
 }

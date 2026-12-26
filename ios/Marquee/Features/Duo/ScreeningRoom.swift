@@ -36,6 +36,8 @@ struct ScreeningRoom: View {
     @State private var thud = false
     @State private var curtain: CGFloat = 0
     @State private var progressTarget: ReadingProgressTarget?
+    /// Why the last mark didn't go through.
+    @State private var failure: String?
     @AppStorage("duo.showtime") private var showtimeRecord = ""
 
     private var queue: [ShowCard] {
@@ -97,7 +99,8 @@ struct ScreeningRoom: View {
         }
         .environment(\.colorScheme, .dark)
         .sensoryFeedback(.impact(weight: .heavy, intensity: 0.9), trigger: thud)
-        .task { await load() }
+        .loads { await load() }
+        .failureBanner($failure)
         .onAppear {
             if reduceMotion {
                 curtain = 1
@@ -268,9 +271,7 @@ struct ScreeningRoom: View {
                           detail: String?, wide: Bool) -> some View {
         VStack(alignment: wide ? .leading : .center, spacing: 8) {
             Text(eyebrow)
-                .font(.mqEyebrow)
-                .tracking(1.6)
-                .textCase(.uppercase)
+                .font(.mqLabel)
                 .foregroundStyle(Color.mqBrassOnArt.opacity(0.8))
             Text(title)
                 .font(MarqueeFont.wordmark(wide ? 30 : 28, relativeTo: .largeTitle))
@@ -300,7 +301,7 @@ struct ScreeningRoom: View {
             parts.append(hours < 1 ? "\(Int(hours * 60)) min to go"
                                    : String(format: "%.1f hrs to go", hours))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - The box office
@@ -509,44 +510,37 @@ struct ScreeningRoom: View {
     }
 
     private func punch(_ show: ShowCard) async {
-        guard let episode = show.nextEp, let client = session.client, !punching else { return }
+        guard let episode = show.nextEp, !punching else { return }
         punching = true
         defer { punching = false }
         thud.toggle()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { stamping = true }
+        let clock = showtimeRecord
         showtimeRecord = ""
+        failure = nil
 
-        do {
-            let response: MarkResponse = try await client.post(
-                "show/\(show.id)/watch",
-                body: MarkEpisodeRequest(season: episode.season, number: episode.number),
-                as: MarkResponse.self)
-            try? await Task.sleep(for: .milliseconds(900))
-            withAnimation(.easeInOut(duration: 0.35)) {
-                stamping = false
-                data.mutate { dashboard in
-                    guard let index = dashboard.upNext.firstIndex(where: { $0.id == show.id })
-                    else { return }
-                    if let updated = response.show, updated.nextEp != nil {
-                        dashboard.upNext[index] = updated
-                    } else {
-                        dashboard.upNext.remove(at: index)
-                    }
+        let sent = await session.deliver(
+            .markEpisode(showID: show.id, season: episode.season, number: episode.number,
+                         unwatch: false, previous: false))
+        if let refusal = sent.refusal {
+            withAnimation(.easeInOut(duration: 0.35)) { stamping = false }
+            showtimeRecord = clock
+            failure = refusal
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(900))
+        var next: ShowCard?
+        if case .sent(let answer?) = sent { next = answer.show }
+        withAnimation(.easeInOut(duration: 0.35)) {
+            stamping = false
+            data.mutate { dashboard in
+                guard let index = dashboard.upNext.firstIndex(where: { $0.id == show.id }) else { return }
+                // Offline there's no knowing what's next, so the show leaves the marquee.
+                if let next, next.nextEp != nil {
+                    dashboard.upNext[index] = next
+                } else {
+                    dashboard.upNext.remove(at: index)
                 }
-            }
-            if let earned = response.celebrate, !earned.isEmpty {
-                session.enqueue(earned)
-            }
-        } catch {
-            // Offline: queue it exactly as Watch Next would, and take the show off the
-            // marquee — without the catalogue there's no knowing what's next.
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markEpisode(showID: show.id, season: episode.season,
-                             number: episode.number, unwatch: false, previous: false)))
-            try? await Task.sleep(for: .milliseconds(900))
-            withAnimation(.easeInOut(duration: 0.35)) {
-                stamping = false
-                data.mutate { $0.upNext.removeAll { $0.id == show.id } }
             }
         }
         if let dashboard = data.value {
@@ -642,7 +636,7 @@ private struct ShowtimeClock: View {
         guard let elapsed else { return "\(minutes) min episode" }
         if done { return "Credits should be rolling" }
         let ends = now.addingTimeInterval(runtime - elapsed)
-        return "of \(minutes) min · ends \(ends.formatted(date: .omitted, time: .shortened))"
+        return "of \(minutes) min, ends \(ends.formatted(date: .omitted, time: .shortened))"
     }
 
     static func clock(_ interval: TimeInterval) -> String {
@@ -671,7 +665,7 @@ private struct SessionClock: View {
                     .monospacedDigit()
                     .foregroundStyle(Color.mqInk)
                 Text(session.total == nil ? "this session"
-                                          : "this session · \(Int((fraction * 100).rounded()))% through")
+                                          : "this session, \(Int((fraction * 100).rounded()))% through")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkSoft)
                     .multilineTextAlignment(.center)
