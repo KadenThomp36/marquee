@@ -42,7 +42,7 @@ struct DownloadLiveActivity: Widget {
                             .tint(Color.mqBrassFill)
                         Text(statusLine(context.state))
                             .font(.system(size: 11))
-                            .foregroundStyle(Color.mqInkMuted)
+                            .foregroundStyle(Color.mqInkSoft)
                     }
                 }
             } compactLeading: {
@@ -54,6 +54,9 @@ struct DownloadLiveActivity: Widget {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.mqBrass)
                     .monospacedDigit()
+                    // The folding iPhone stands the island on end, which leaves "99%" no room.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             } minimal: {
                 Image(systemName: context.state.finished ? "checkmark.circle.fill"
                                                          : "arrow.down.circle")
@@ -78,7 +81,7 @@ struct DownloadLiveActivity: Widget {
                     .tint(Color.mqBrassFill)
                 Text(statusLine(context.state))
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.mqInkMuted)
+                    .foregroundStyle(Color.mqInkSoft)
             }
 
             Group {
@@ -100,7 +103,7 @@ struct DownloadLiveActivity: Widget {
         if state.finished { return "Ready to watch on Plex" }
         var parts: [String] = []
         if state.active > 1 { parts.append("\(state.active) files") }
-        if let eta = state.eta, !eta.isEmpty { parts.append("\(eta) left") }
+        if let eta = RequestETA.readable(state.eta) { parts.append(eta) }
         return parts.isEmpty ? "Downloading" : "Downloading, " + parts.joined(separator: ", ")
     }
 }

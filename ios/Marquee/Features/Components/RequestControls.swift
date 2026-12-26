@@ -168,29 +168,6 @@ struct RequestProgressTrack: View {
     }
 }
 
-/// Sonarr and Radarr report time left as `HH:MM:SS`, or `D.HH:MM:SS` past a day.
-enum RequestETA {
-    static func readable(_ raw: String?) -> String? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
-        var days = 0.0
-        var clock = Substring(raw)
-        if let colon = raw.firstIndex(of: ":"), let dot = raw[..<colon].firstIndex(of: ".") {
-            days = Double(raw[..<dot]) ?? 0
-            clock = raw[raw.index(after: dot)...]
-        }
-        let parts = clock.split(separator: ":").compactMap { Double($0) }
-        guard parts.count == 3 else { return raw }
-        let seconds = days * 86_400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
-        if seconds < 60 { return "under a minute left" }
-        let minutes = Int((seconds / 60).rounded())
-        if minutes < 60 { return "\(minutes) min left" }
-        let hours = minutes / 60, rest = minutes % 60
-        if hours < 24 { return rest == 0 ? "\(hours) h left" : "\(hours) h \(rest) min left" }
-        let wholeDays = hours / 24, restHours = hours % 24
-        return restHours == 0 ? "\(wholeDays) d left" : "\(wholeDays) d \(restHours) h left"
-    }
-}
-
 /// The moment a request goes in: a check that lands with a spring and a haptic, so a
 /// tap that sends something to another server feels like it did.
 struct RequestConfirmation: View {
