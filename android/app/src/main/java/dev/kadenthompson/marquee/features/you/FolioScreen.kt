@@ -195,7 +195,7 @@ private fun FolioMatchSheet(w: FolioWaiting, onDismiss: () -> Unit, onPick: (Jso
                 val mine = shelf.filter { q.isBlank() || it.displayTitle.contains(q.trim(), true) || (it.author?.contains(q.trim(), true) ?: false) }.take(8)
                 if (mine.isNotEmpty()) { Label("On your shelf"); mine.forEach { b -> PickRow(b.cover, b.displayTitle, b.author) { onPick(body("key" to w.key, "book_id" to b.id)) } } }
                 if (!down && mine.isEmpty() && results.isEmpty() && searched == q.trim()) Text("No books found. Try fewer words.", style = T.sub, color = C.inkMuted)
-                if (down) Text("Couldn’t search Hardcover. Try again in a bit.", style = T.sub, color = C.inkMuted)
+                if (down) Text("Couldn’t search Hardcover. Try again in a moment.", style = T.sub, color = C.inkMuted)
                 if (results.isNotEmpty()) { Label("Hardcover"); results.forEach { r -> PickRow(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(", ")) {
                     onPick(body("key" to w.key, "hc_id" to r.hcId, "title" to r.title, "author" to r.author, "pages" to r.pages, "cover" to r.cover, "slug" to r.slug)) } } }
             }

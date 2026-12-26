@@ -131,7 +131,7 @@ fun ReadingShelf(query: String) {
             if (kind == ReadingKind.BOOK) {
                 val r = c.get<BookSearchResponse>("books/search", mapOf("q" to q))
                 books = r.results
-                if (r.unavailable == true) searchError = "Hardcover didn’t answer. Try again in a bit."
+                if (r.unavailable == true) searchError = "Hardcover didn’t answer. Try again in a moment."
             } else manga = c.get<MangaSearchResponse>("manga/search", mapOf("q" to q)).results
         } catch (e: Exception) {
             ensureActive()   // a newer query replaced this one; its results stand

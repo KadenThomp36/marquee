@@ -242,7 +242,7 @@ fun SearchScreen(initial: String?) {
             if (gb == null) launch {
                 val r = ask("books") {
                     val a = c.get<BookSearchResponse>("books/search", mapOf("q" to q))
-                    if (a.unavailable == true) failed = failed + ("books" to "Hardcover didn’t answer. Try again in a bit.")
+                    if (a.unavailable == true) failed = failed + ("books" to "Hardcover didn’t answer. Try again in a moment.")
                     a.results
                 }
                 if (r.isNotEmpty()) memoB[q] = r

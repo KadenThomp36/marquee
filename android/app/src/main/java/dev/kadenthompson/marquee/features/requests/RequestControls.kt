@@ -447,7 +447,7 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
                         RequestState.NONE -> "It goes on Plex once it’s downloaded. Everyone in the house can see the request."
                         RequestState.PENDING -> "Waiting for approval in Overseerr."
                         RequestState.PROCESSING -> "Approved. Looking for a copy."
-                        RequestState.UNKNOWN -> "Try again in a bit."
+                        RequestState.UNKNOWN -> "Try again in a minute."
                         else -> null
                     }?.let { Text(it, style = T.sub, color = C.inkSoft) }
                     if (blocked && status.state == RequestState.NONE) RequestBlocked(account!!)
