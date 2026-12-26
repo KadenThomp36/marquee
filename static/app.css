@@ -1038,7 +1038,8 @@ a.h-row:hover{border-color:var(--line-2)}
 .plexpanel .plexhead{display:flex;align-items:center;gap:13px;margin-bottom:14px}
 .plexpanel .plexhead h3{margin:0 0 2px}
 .plexlogo{width:34px;height:34px;flex:none;border-radius:8px}
-.plexbtn{gap:9px;padding:10px 18px;border-color:#e5a00d55;width:100%;justify-content:center}
+/* opaque on purpose: a see-through border here makes Chrome on Android draw half of Settings twice */
+.plexbtn{gap:9px;padding:10px 18px;border-color:#5a410d;width:100%;justify-content:center}
 .plexbtn .plexlogo{width:20px;height:20px;border-radius:5px}
 .plexbtn:hover{border-color:#e5a00d;color:var(--ink)}
 .plexpanel .linked{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
