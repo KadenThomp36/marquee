@@ -1698,7 +1698,7 @@ routes.show = async id => {
     ${info.cast?.length ? `<div class="section"><h2>Cast</h2><div class="rule"></div></div>${castStrip(info.cast)}` : ""}
     <div id="show-ratings"></div>
     ${s.seasons.length ? `<div class="section"><h2>Episodes</h2><div class="rule"></div>
-      <span class="cnt ep-hint">${matchMedia("(hover:hover)").matches ? "right-click" : "press and hold"} an episode to change when you watched it</span></div>` : ""}
+      <span class="cnt ep-hint">${matchMedia("(hover:hover)").matches ? "Right-click" : "Hold"} an episode to edit its date</span></div>` : ""}
     <div class="reveal">
     ${s.seasons.map(se => {
       const eps = se.episodes, w = eps.filter(e => e.watched).length;

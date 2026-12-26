@@ -2356,7 +2356,7 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 .lr-go.done .ico{background:var(--amber);color:#221703;box-shadow:none}
 .lr-go.soon{color:var(--ink-2)}.lr-go.soon .ico{box-shadow:inset 0 0 0 1.5px var(--line-2)}
 .lr-go.soon svg{width:22px;height:22px;padding:9px;box-sizing:content-box;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--line-2)}
-.lrow.paused{opacity:.88}
+.lrow.paused>*{opacity:.75}   /* its contents, not the row: Remove sits behind it */
 .lr-del{position:absolute;inset:0 0 0 auto;width:150px;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;
   gap:4px;padding-right:26px;background:var(--velvet);color:#fff;font-size:11.5px;font-weight:750;border-radius:16px}
 .lr-del svg{width:22px;height:22px}
@@ -2422,7 +2422,9 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 /* rating stars: each star is a full thumb target, the row still reads as one pill */
 .stars span{display:grid;place-items:center;width:38px;height:38px;border-radius:8px}
 .stars span:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
-.ep-hint{font-size:11.5px;text-align:right;max-width:58%}
+.ep-hint{font-size:12px}
+.chart>h3+.rbars,.ch-head+.rbars,.ch-head+.colbars{margin-top:12px}
+.pcard .badge{text-transform:capitalize}
 
 /* ── one book's reading, in depth (#/book/<id>/stats) ─────────────────────────────
    One bold thing: the finish date set like an opening date on a marquee, bulbs and
