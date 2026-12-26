@@ -2509,7 +2509,7 @@ def notify_auto_tracked(con, new_watches):
                    "Played on Plex", f"movie/{mid}")
 
 
-AIRS_TODAY_HOUR = 9        # "airs today" waits for the morning, household time
+AIRING_HOUR = 9        # "airs today", "airs tomorrow", … wait for the morning, household time
 
 
 def scan_airing(con):
@@ -2542,13 +2542,11 @@ def scan_airing(con):
                            "On your watchlist", f"show/{f['show_id']}",
                            dedup=f"newseason:{f['show_id']}:{e['season']}")
             continue
-        if en:
+        if en and now.hour >= AIRING_HOUR:
             # `val` is a comma-separated set of lead times in days (0 = "when it airs")
             leads = {max(0, int(x)) for x in str(val or "1").split(",")
                      if x.strip().lstrip("-").isdigit()} or {1}
             for d in sorted(leads):
-                if d == 0 and now.hour < AIRS_TODAY_HOUR:
-                    continue
                 target = (today + timedelta(days=d)).isoformat()
                 for e in con.execute("""SELECT season, number, title FROM episodes
                     WHERE show_id=? AND air_date=? AND season>0 ORDER BY season, number""",
@@ -2595,18 +2593,19 @@ def scan_available(con, seed=False, only_user=None):
                    f"{'show' if mt == 'tv' else 'movie'}/{tmdb}", dedup=f"available:{mt}:{tmdb}", seed=seed)
 
 
-_airs_today = {"sent": None}        # the day the morning scan last ran
+_airing_scan = {"day": None}        # the day the morning scan last ran
 
 
-def airs_today_tick():
+def airing_tick():
     """The regular scan comes round every half hour from whenever the server started; this
-    one makes "airs today" go out at 9:00, or as soon as the server is back after that."""
+    one makes "airs today" and the days-ahead alerts go out at 9:00, or as soon as the server
+    is back after that."""
     now = datetime.now()
-    if now.hour < AIRS_TODAY_HOUR or _airs_today["sent"] == now.date():
+    if now.hour < AIRING_HOUR or _airing_scan["day"] == now.date():
         return
     with db(write=True) as con:
         scan_airing(con)
-    _airs_today["sent"] = now.date()
+    _airing_scan["day"] = now.date()
 
 
 def notif_scan():
@@ -12002,7 +12001,7 @@ def startup():
     run_every(12 * 3600, 120, purge_removed_shows, refresh_catalog, refresh_upcoming_movies)
     run_every(75, 90, plex_poll_tick)
     run_every(1800, 150, notif_scan)
-    run_every(60, 150, airs_today_tick)
+    run_every(60, 150, airing_tick)
     run_every(6 * 3600, 25, imdb_tick)
     run_every(3 * 3600, 240, refresh_manga_releases)
     run_every(FOLIO_HEAL_INTERVAL, 40, folio_heal_tick)

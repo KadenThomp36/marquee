@@ -402,6 +402,7 @@ class Watching(Server):
         self.sql("INSERT INTO watches VALUES(1,7,9,9,'2020-01-01')")
         self.sql("INSERT INTO notif_prefs(user_id,type,enabled) VALUES(1,'airing',1)")
         self.patch("deliver_push", mock.Mock())
+        self.at(day(0) + "T12:00:00")
         with main.db() as con:
             main.scan_airing(con)
         self.assertEqual(tuple(self.sql("SELECT title, body, link FROM notifications ORDER BY id")[0]),
@@ -427,45 +428,67 @@ class Watching(Server):
         self.addCleanup(self.restart)
 
     def restart(self):
-        main._airs_today["sent"] = None
+        main._airing_scan["day"] = None
 
-    def test_airs_today_waits_for_nine_and_is_sent_once(self):
-        self.airs("2026-12-26")
-        self.at("2026-12-25T00:05:00")
-        main.notif_scan()
-        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow"])      # as early as ever
-        for early in ("2026-12-26T00:05:00", "2026-12-26T08:59:59"):
-            self.at(early)
-            main.notif_scan()
-            main.airs_today_tick()
-        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow"])
-        self.at("2026-12-26T09:00:10")
-        main.airs_today_tick()
-        self.assertEqual(self.airing_alerts(), ["Lost airs tomorrow", "Lost airs today"])
-        for later in ("2026-12-26T09:01:10", "2026-12-26T23:59:00", "2026-12-27T00:01:00", "2026-12-27T09:00:10"):
-            self.at(later)
-            self.restart()
-            main.airs_today_tick()
-            main.notif_scan()
-        self.assertEqual(len(self.airing_alerts()), 2)
+    LEADS = {"0": "today", "1": "tomorrow", "3": "in 3 days", "7": "in 7 days"}
 
-    def test_airs_today_catches_up_later_that_day_but_not_the_next(self):
-        self.airs("2026-12-26", leads="0")
-        self.at("2026-12-26T14:30:00")          # down at nine
-        main.airs_today_tick()
-        self.assertEqual(self.airing_alerts(), ["Lost airs today"])
-        self.sql("DELETE FROM notifications")
-        self.sql("DELETE FROM notif_sent")
+    def test_every_lead_time_waits_for_nine_and_is_sent_once(self):
+        self.airs("2026-12-26", leads=",".join(self.LEADS))
+        expected = []
+        for lead in ("7", "3", "1", "0"):
+            day = f"2026-12-{26 - int(lead)}"
+            for early in ("00:05:00", "08:59:59"):
+                self.at(f"{day}T{early}")
+                main.notif_scan()
+                main.airing_tick()
+            self.assertEqual(self.airing_alerts(), expected)
+            expected.append(f"Lost airs {self.LEADS[lead]}")
+            for later in ("09:00:10", "09:01:10", "23:59:00"):
+                self.at(f"{day}T{later}")
+                main.airing_tick()
+                self.assertEqual(self.airing_alerts(), expected)
+                self.restart()
+                main.notif_scan()
+        self.at("2026-12-27T09:00:10")
         self.restart()
-        self.at("2026-12-27T09:30:00")          # down all day: too late to say "today"
-        main.airs_today_tick()
+        main.airing_tick()
+        self.assertEqual(self.airing_alerts(), expected)
+
+    def test_airing_alerts_catch_up_later_that_day_but_not_the_next(self):
+        self.airs("2026-12-26")
+        for lead, words in self.LEADS.items():
+            self.sql("UPDATE notif_prefs SET value=?", lead)
+            day = 26 - int(lead)
+            for when, sent in ((f"2026-12-{day}T14:30:00", [f"Lost airs {words}"]),      # down at nine
+                               (f"2026-12-{day + 1}T09:30:00", [])):                      # down all day
+                self.sql("DELETE FROM notifications")
+                self.sql("DELETE FROM notif_sent")
+                self.restart()
+                self.at(when)
+                main.airing_tick()
+                self.assertEqual(self.airing_alerts(), sent)
+
+    def test_an_alert_sent_after_midnight_by_the_old_version_is_not_repeated(self):
+        self.airs("2026-12-26", leads="1")
+        self.sql("INSERT INTO notif_sent(user_id,dedup) VALUES(1,'airing:7:1:1:1')")
+        self.at("2026-12-25T10:50:00")
+        main.airing_tick()
+        main.notif_scan()
         self.assertEqual(self.airing_alerts(), [])
+
+    def test_premiere_alerts_do_not_wait(self):
+        self.airs("2026-12-30")
+        self.sql("UPDATE episodes SET season=2")
+        self.sql("INSERT INTO notif_prefs(user_id,type,enabled) VALUES(1,'new_season',1)")
+        self.at("2026-12-26T00:05:00")
+        main.notif_scan()
+        self.assertEqual(self.airing_alerts(), ["Lost season 2 premieres Dec 30"])
 
     def test_the_two_scans_meeting_at_nine_send_one_alert(self):
         self.airs("2026-12-26", leads="0")
         self.at("2026-12-26T09:00:00")
         with main.ThreadPoolExecutor(6) as pool:
-            list(pool.map(lambda fn: fn(), [main.airs_today_tick, main.notif_scan] * 3))
+            list(pool.map(lambda fn: fn(), [main.airing_tick, main.notif_scan] * 3))
         self.assertEqual(self.airing_alerts(), ["Lost airs today"])
 
     def test_the_bell_can_ask_for_just_the_count(self):
