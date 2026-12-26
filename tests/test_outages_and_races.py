@@ -220,12 +220,13 @@ class Plex(Server):
         main._plex_meta_cache["700"] = 7
         self.patch("plex_get", mock.Mock(return_value={"MediaContainer": {"Metadata": [self.PLAY]}}))
 
-    def plex_tv(self, status, *people):
-        """plex.tv, where the owner always answers and the list of friends answers `status`."""
+    def plex_tv(self, status, *people, me=200):
+        """plex.tv: the list of friends answers `status`, the owner's own account `me`."""
         def get(url, **_):
             request = httpx.Request("GET", url)
             if url.endswith("/api/v2/user"):
-                return httpx.Response(200, json={"id": 1, "username": "owner"}, request=request)
+                return httpx.Response(me, json={"id": 77, "username": self.one(
+                    "SELECT plex_username FROM users WHERE id=1")[0]}, request=request)
             self.assertEqual(url, "https://plex.tv/api/users")
             users = "".join(f'<User id="{i}" title="Someone" username="{name}"/>' for i, name in people)
             return httpx.Response(status, text=f"<MediaContainer>{users}</MediaContainer>", request=request)
@@ -235,6 +236,8 @@ class Plex(Server):
         return self.one("SELECT value FROM settings WHERE key='plex_history_cursor'")[0]
 
     def test_a_play_is_kept_for_later_when_plex_cannot_name_its_account(self):
+        self.sql("UPDATE users SET plex_username='owner'")
+        self.sql("INSERT INTO users(id,username,pass,plex_username) VALUES(2,'bo','x','ann')")
         for status in (500, 410):
             with self.plex_tv(status):
                 main.plex_poll_once()
@@ -243,6 +246,36 @@ class Plex(Server):
         with self.plex_tv(200, (2, "ann")):
             main.plex_poll_once()
         self.assertEqual((self.cursor(), self.one("SELECT COUNT(*) FROM watches")), ("1700000001", (1,)))
+
+    def test_a_restart_while_plex_tv_is_down_loses_nobodys_plays(self):
+        """An empty account cache, and one or both of plex.tv's lookups failing."""
+        self.sql("INSERT INTO users(id,username,pass,plex_username) VALUES(2,'bo','x','bo')")
+        main.plex_get.return_value = {"MediaContainer": {"Metadata": [
+            {**self.PLAY, "accountID": 1}, {**self.PLAY, "accountID": 2, "viewedAt": 1700000002},
+            {**self.PLAY, "accountID": 1, "index": 2, "viewedAt": 1700000003}]}}
+        watched = lambda: [tuple(r) for r in self.sql("SELECT user_id, number FROM watches ORDER BY user_id, number")]
+        everyone = [(1, 1), (1, 2), (2, 1)]
+        for me, friends, got, cursor in ((500, 200, everyone, "1700000003"),
+                                         (200, 410, [(1, 1)], "1700000001"),      # stops at bo's play, not past it
+                                         (500, 500, [(1, 1)], "1700000001")):
+            with self.subTest(me=me, friends=friends):
+                self.sql("DELETE FROM watches")
+                self.settings(plex_history_cursor="1700000000")
+                main._plex_accounts.update(at=0, map={}, complete=True)
+                with self.plex_tv(friends, (2, "bo"), me=me):
+                    main.plex_poll_once()
+                self.assertEqual((watched(), self.cursor()), (got, cursor))
+                main._plex_accounts["at"] = 0                  # plex.tv is back
+                with self.plex_tv(200, (2, "bo")):
+                    main.plex_poll_once()
+                self.assertEqual((watched(), self.cursor()), (everyone, "1700000003"))
+
+    def test_unmarking_the_last_play_sticks(self):
+        with self.plex_tv(200, (2, "ann")):
+            main.plex_poll_once()
+            self.sql("DELETE FROM watches")
+            main.plex_poll_once()
+        self.assertEqual(self.one("SELECT COUNT(*) FROM watches"), (0,))
 
     def test_a_missing_friends_list_does_not_stop_the_owner(self):
         self.sql("UPDATE users SET plex_username='owner'")

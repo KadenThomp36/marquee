@@ -479,6 +479,7 @@ class PlexWebhooks(Database):
 
     def test_poll(self):
         self.sql("UPDATE users SET plex_token='t'")
+        self.sql("INSERT INTO settings(key,value) VALUES('plex_history_cursor','1699999999')")
         history = [{"type": "movie", "accountID": 1, "ratingKey": "50", "viewedAt": 1700000000},
                    {"type": "episode", "accountID": 1, "grandparentKey": "/library/metadata/700",
                     "parentIndex": 1, "index": 1, "viewedAt": 1700000001}]

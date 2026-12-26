@@ -8149,7 +8149,9 @@ def plex_account_map(token, refresh=False):
         return _plex_accounts["map"]
     with db() as con:
         headers = {**plex_headers(plex_client_id(con)), "X-Plex-Token": token}
-    m, complete = {}, True
+        owner = con.execute("SELECT plex_username FROM users WHERE plex_token=?", (token,)).fetchone()
+    # whoever linked the token is account 1 on their own server, whether or not plex.tv is up
+    m, complete = ({1: owner["plex_username"]} if owner else {}), True
     try:
         r = httpx.get("https://plex.tv/api/v2/user", headers=headers, timeout=20)
         r.raise_for_status()
@@ -8280,7 +8282,10 @@ def plex_poll_once():
     amap = plex_account_map(token)
     d = plex_get("/status/sessions/history/all", token, sort="viewedAt:asc",
                  **{"viewedAt>": cursor, "X-Plex-Container-Size": 100})
-    entries = d.get("MediaContainer", {}).get("Metadata", []) or []
+    # Plex reads that filter as "at or after", so the last play handled comes back every time.
+    # Taken again, it would undo someone un-marking the thing they just watched.
+    entries = [e for e in d.get("MediaContainer", {}).get("Metadata", []) or []
+               if int(e.get("viewedAt") or 0) > cursor]
     if any(e.get("accountID") not in amap for e in entries):
         amap = plex_account_map(token, refresh=True)      # a friend added since it was cached
     # someone here whose account we can't recognise right now: an unknown play may be theirs
