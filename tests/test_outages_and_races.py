@@ -1,0 +1,522 @@
+"""What happens when another service is down, two things land at once, or a client sends
+nonsense: nothing is lost, nobody else waits, and the answer says what went wrong.
+Run with:  python3 -m unittest discover tests"""
+import json
+import os
+import sqlite3
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+from test_requests_and_caches import Database, main  # noqa: E402  (sets MARQUEE_DATA first)
+import httpx  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+DOWN = httpx.ConnectError("down")
+
+
+def day(n):
+    return (datetime.now() + timedelta(days=n)).date().isoformat()
+
+
+class Server(Database):
+    def setUp(self):
+        super().setUp()
+        for cache in (main._read_cache, main._episodes_tried, main._toc_tried, main._login_fails):
+            cache.clear()
+            self.addCleanup(cache.clear)
+        main._tmdb_breaker["down_until"] = 0.0
+
+    def settings(self, **kv):
+        for k, v in kv.items():
+            self.sql("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", k, v)
+
+    def one(self, query, *args):
+        return tuple(self.sql(query, *args)[0])
+
+    def patch(self, name, value, target=main):
+        p = mock.patch.object(target, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def show(self, sid=7, episodes=((1, 1), (1, 2)), status="Ended", air="2020-01-01"):
+        self.sql("INSERT INTO shows(id,title,status,details) VALUES(?,'Lost',?,'{\"n_episodes\": 2}')", sid, status)
+        for s, n in episodes:
+            self.sql("INSERT INTO episodes(show_id,season,number,title,air_date,source) VALUES(?,?,?,'E',?,'tmdb')",
+                     sid, s, n, air)
+
+    def write_lock_is_free(self):
+        con = sqlite3.connect(main.DB_PATH, timeout=0.1)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.rollback()
+            return True
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            con.close()
+
+
+class OverHttp(Server):
+    def setUp(self):
+        super().setUp()
+        self.sql("INSERT INTO sessions(token,user_id,created_at,last_seen) VALUES('t',1,?,?)", *[datetime.now().isoformat()] * 2)
+        self.http = TestClient(main.app, headers={"Authorization": "Bearer t"}, raise_server_exceptions=False)
+
+    def test_a_malformed_body_is_the_clients_fault(self):
+        for raw in (b"{bad", b"[1]", b'"x"'):
+            self.assertEqual(self.http.post("/api/lists", content=raw).status_code, 400)
+        self.assertEqual(self.http.post("/api/lists", content=b"").json()["detail"], "Give the list a name.")
+        self.assertEqual(self.http.post("/api/movie/" + "9" * 30 + "/state", json={"state": "none"}).status_code, 400)
+
+    def test_a_404_says_what_was_missing(self):
+        self.assertEqual(self.http.get("/api/book/5").json()["detail"], "unknown book")
+        self.assertEqual(self.http.get("/api/nothing/here").json()["detail"], "not found")
+        self.assertEqual(self.http.get("/avatars/u9.png").status_code, 404)
+
+    def test_an_outage_is_not_a_server_error(self):
+        self.patch("tmdb", mock.Mock(side_effect=DOWN))
+        got = self.http.get("/api/show/5")
+        self.assertEqual(got.status_code, 504)
+        self.assertIn("isn't answering", got.json()["detail"])
+
+    def test_cookies_and_plain_answers_survive_the_json_shortcut(self):
+        got = self.http.post("/api/login", json={"username": "ann", "password": "secret"})
+        self.assertIn("sid=", got.headers["set-cookie"])
+        self.assertEqual(self.http.get("/api/me").json()["username"], "ann")
+
+    def test_last_seen_never_holds_a_request_up(self):
+        main._last_touch.clear()
+        con = sqlite3.connect(main.DB_PATH, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("BEGIN IMMEDIATE")
+        began = time.time()
+        self.assertEqual(self.http.get("/api/me").status_code, 200)
+        self.assertLess(time.time() - began, 3)
+
+
+class Tmdb(Server):
+    def test_someone_waiting_is_not_kept_through_every_retry(self):
+        self.settings(tmdb_token="x")
+        get = mock.Mock(side_effect=httpx.ReadTimeout("slow"))
+        self.patch("get", get, main._http)
+        self.patch("sleep", mock.Mock(), main.time)
+        token = main._in_request.set(True)
+        self.addCleanup(main._in_request.reset, token)
+        for _ in range(3):
+            self.assertRaises(httpx.HTTPError, main.tmdb, "/tv/1")
+        self.assertEqual(get.call_count, 1)             # then the breaker answers
+
+    def test_background_work_is_patient(self):
+        self.settings(tmdb_token="x")
+        ok = httpx.Response(200, json={"id": 1}, request=httpx.Request("GET", "https://t"))
+        self.patch("get", mock.Mock(side_effect=[DOWN, DOWN, ok]), main._http)
+        self.patch("sleep", mock.Mock(), main.time)
+        self.assertEqual(main.tmdb("/tv/1"), {"id": 1})
+
+    def season(self, *numbers):
+        def answer(path, **_):
+            if "/season/" in path:
+                return {"episodes": [{"season_number": 1, "episode_number": n, "name": f"E{n}", "air_date": "2020-01-01"}
+                                     for n in numbers]}
+            return {"name": "Lost", "seasons": [{"season_number": 1}], "status": "Ended"}
+        return answer
+
+    def test_episodes_tmdb_withdrew_go_unless_someone_watched_them(self):
+        self.show(episodes=((1, 1), (1, 2), (1, 3), (1, 4)))
+        self.sql("INSERT INTO watches VALUES(1,7,1,3,'2020-02-02T20:00:00')")
+        self.sql("INSERT INTO reviews(user_id,item_type,item_id,rating) VALUES(1,'episode',7001004,8)")
+        self.patch("tmdb", self.season(1))
+        with main.db() as con:
+            main.upsert_show(con, 7)
+        self.assertEqual([r["number"] for r in self.sql("SELECT number FROM episodes ORDER BY number")], [1, 3, 4])
+
+    def test_a_season_that_came_back_empty_is_left_alone(self):
+        self.show()
+        self.patch("tmdb", self.season())
+        with main.db() as con:
+            main.upsert_show(con, 7)
+        self.assertEqual(self.one("SELECT COUNT(*) FROM episodes"), (2,))
+
+    def test_favouriting_a_new_show_brings_its_episodes(self):
+        self.patch("tmdb", self.season(1, 2))
+        main.favorites_add(self.user, {"item_type": "show", "item_id": 7})
+        self.assertEqual(len(main.show_detail(7, self.user)["seasons"][0]["episodes"]), 2)
+
+    def test_a_show_known_by_name_only_is_filled_in_when_opened(self):
+        self.show(episodes=())
+        self.patch("tmdb", self.season(1))
+        self.assertEqual(len(main.show_detail(7, self.user)["seasons"]), 1)
+
+    def test_credits_fetched_before_an_episode_aired_are_asked_for_again(self):
+        self.show(episodes=((1, 1),))
+        tmdb = mock.Mock(return_value={"vote_average": 0, "vote_count": 0})
+        self.patch("tmdb", tmdb)
+        page = lambda: main.episode_detail(7, 1, 1, self.user)["extra"]
+        page(), page()
+        self.assertEqual(tmdb.call_count, 1)            # not on every visit
+        self.sql("UPDATE episodes SET details='{\"vote\": 0, \"votes\": 0, \"guests\": []}'")     # stored by an older build
+        tmdb.return_value = {"vote_average": 8.2, "vote_count": 40}
+        self.assertEqual(page()["vote"], 8.2)
+        tmdb.side_effect = AssertionError("settled")
+        self.assertEqual(page()["vote"], 8.2)
+        self.assertNotIn("asked_at", page())
+
+    def test_an_episode_page_works_without_tmdb(self):
+        self.show(episodes=((1, 1),))
+        self.patch("tmdb", mock.Mock(side_effect=DOWN))
+        self.assertEqual(main.episode_detail(7, 1, 1, self.user)["extra"], {})
+
+    def test_a_list_does_not_count_what_it_could_not_fetch(self):
+        self.sql("INSERT INTO lists(id,user_id,name) VALUES(50,1,'L')")
+        self.patch("tmdb", mock.Mock(return_value=None))
+        for kind in ("show", "movie"):
+            self.assertRefused(404, main.list_item_toggle, 50, self.user, {"item_type": kind, "item_id": 9})
+        self.assertRefused(404, main.movie_state, 9, self.user, {"state": "watched"})
+        self.assertEqual(self.one("SELECT (SELECT COUNT(*) FROM list_items), (SELECT COUNT(*) FROM movie_states)"), (0, 0))
+
+    def test_unreleased_watchlist_films_are_refreshed(self):
+        for mid, released, state in ((1, day(30), "watchlist"), (2, None, "watchlist"), (3, "2001-01-01", "watchlist"),
+                                     (4, day(30), "watched")):
+            self.sql("INSERT INTO movies(id,title,release_date) VALUES(?,'F',?)", mid, released)
+            self.sql("INSERT INTO movie_states(user_id,movie_id,state) VALUES(1,?,?)", mid, state)
+        asked = []
+        self.patch("upsert_movie", lambda con, mid: asked.append(mid))
+        main.refresh_upcoming_movies()
+        self.assertEqual(sorted(asked), [1, 2])
+
+    def test_discover_shares_answers_and_drops_what_you_have(self):
+        tmdb = mock.Mock(return_value={"results": [{"id": 7, "name": "A", "title": "A"}, {"id": 8, "name": "B", "title": "B"}]})
+        self.patch("tmdb", tmdb)
+        ids = lambda: [i["id"] for i in main.discover(self.user)["sections"][0]["items"]]
+        self.assertEqual(ids(), [7, 8])
+        asked = tmdb.call_count
+        self.sql("INSERT INTO follows(user_id,show_id) VALUES(1,7)")
+        self.assertEqual((ids(), tmdb.call_count), ([8], asked))
+
+    def test_discover_does_not_remember_an_outage(self):
+        self.patch("tmdb", mock.Mock(side_effect=DOWN))
+        self.assertRaises(httpx.HTTPError, main.discover, self.user)
+        main.tmdb.side_effect = None
+        main.tmdb.return_value = {"results": [{"id": 8, "name": "B", "title": "B"}]}
+        self.assertTrue(main.discover(self.user)["sections"])
+
+
+class Plex(Server):
+    PLAY = {"type": "episode", "accountID": 2, "grandparentKey": "/library/metadata/700", "parentIndex": 1,
+            "index": 1, "viewedAt": 1700000001}
+
+    def setUp(self):
+        super().setUp()
+        self.settings(plex_history_cursor="1700000000")
+        self.sql("UPDATE users SET plex_username='ann', plex_token='t'")
+        self.show()
+        main._plex_accounts.update(at=0, map={})
+        self.addCleanup(main._plex_accounts.update, at=0, map={})
+        self.addCleanup(main._plex_meta_cache.clear)
+        main._plex_meta_cache["700"] = 7
+        self.patch("plex_get", mock.Mock(return_value={"MediaContainer": {"Metadata": [self.PLAY]}}))
+
+    def plex_tv(self, friends):
+        def get(url, **_):
+            status, body = (200, {"id": 1, "username": "owner"}) if url.endswith("/user") else friends
+            return httpx.Response(status, json=body, request=httpx.Request("GET", url))
+        return mock.patch.object(main.httpx, "get", get)
+
+    def cursor(self):
+        return self.one("SELECT value FROM settings WHERE key='plex_history_cursor'")[0]
+
+    def test_a_play_is_kept_for_later_when_plex_cannot_name_its_account(self):
+        for friends in ((500, []), (401, {"errors": []})):
+            with self.plex_tv(friends):
+                self.assertRaises(httpx.HTTPError, main.plex_poll_once)
+            self.assertEqual(self.cursor(), "1700000000")
+        with self.plex_tv((200, [{"id": 2, "username": "ann"}])):
+            main.plex_poll_once()
+        self.assertEqual((self.cursor(), self.one("SELECT COUNT(*) FROM watches")), ("1700000001", (1,)))
+
+    def test_a_friend_added_since_the_map_was_cached_is_looked_up(self):
+        main._plex_accounts.update(at=time.time() - 3600, map={1: "owner"})
+        with self.plex_tv((200, [{"id": 2, "username": "ann"}])):
+            main.plex_poll_once()
+        self.assertEqual(self.one("SELECT COUNT(*) FROM watches"), (1,))
+
+    def test_nothing_else_waits_while_tmdb_is_asked(self):
+        main._plex_meta_cache["700"] = 99
+        free = []
+
+        def upsert(con, sid):
+            free.append(self.write_lock_is_free())
+        self.patch("upsert_show", upsert)
+        main._plex_accounts.update(at=time.time(), map={2: "ann"})
+        main.plex_poll_once()
+        self.settings(webhook_secret="s")
+        main._plex_scrobble({"Account": {"title": "ann"}, "Metadata": {
+            "type": "episode", "grandparentRatingKey": "700", "parentIndex": 1, "index": 2}})
+        self.assertEqual(free, [True, True])
+
+    def test_tautulli_trusts_the_shows_guid_over_the_episodes(self):
+        self.settings(webhook_secret="s")
+        got = main.tautulli(mock.Mock(query_params={"secret": "s"}), {
+            "user": "ann", "media_type": "episode", "season": 1, "episode": 1,
+            "guid": "tmdb://123456", "grandparent_guid": "tmdb://7"})
+        self.assertEqual(got["marked"], "s1e1 of 7")
+
+    def test_a_secret_with_an_accent_is_refused_not_a_crash(self):
+        self.settings(webhook_secret="s")
+        self.assertRefused(403, main.check_webhook_secret, mock.Mock(query_params={"secret": "é"}))
+
+
+class Watching(Server):
+    def test_a_film_seen_again_after_the_watchlist_gets_the_new_date(self):
+        self.sql("INSERT INTO movies(id,title) VALUES(5,'Heat')")
+        state = lambda **b: main.movie_state(5, self.user, b)
+        at = lambda: self.one("SELECT watched_at FROM movie_states")[0]
+        state(state="watched", watched_at="2020-01-01")
+        state(state="watched", rating=8)
+        self.assertEqual(at(), "2020-01-01")            # rating it doesn't move the date
+        state(state="watchlist")
+        self.assertIsNone(at())
+        state(state="watched")
+        self.assertEqual(at()[:10], day(0))
+
+    def test_dates_are_stored_in_one_spelling(self):
+        self.assertEqual(main.date_or_none("20260102"), "2026-01-02")
+        self.assertEqual(main.date_or_none("2026-01-02 20:00"), "2026-01-02T20:00:00")
+        utc = datetime(2026, 1, 2, 20, tzinfo=main.timezone.utc)
+        self.assertEqual(main.date_or_none("2026-01-02T20:00:00Z"), utc.astimezone().replace(tzinfo=None).isoformat())
+        self.assertRefused(400, main.date_or_none, "0001-01-01")
+
+    def test_the_home_shelves(self):
+        self.show(1, ((0, 1), (1, 1), (1, 2), (2, 1)), "Returning Series")
+        self.show(2)
+        self.show(3)
+        self.sql("INSERT INTO episodes(show_id,season,number,air_date) VALUES(1,2,2,?),(1,2,3,NULL)", day(5))
+        self.sql("INSERT INTO follows(user_id,show_id,added_at,archived) VALUES(1,1,'a',0),(1,2,'a',0),(1,3,'a',0)")
+        recent = (datetime.now() - timedelta(days=2)).isoformat()
+        self.sql("INSERT INTO watches VALUES(1,1,0,1,?1),(1,1,1,1,'2020-01-01'),(1,2,1,1,?1),(1,2,1,2,?1),(2,3,1,1,?1)", recent)
+        h = main.home(self.user)
+        a = h["watch_next"][0]
+        self.assertEqual({k: a[k] for k in ("id", "aired", "watched", "remaining", "last_watched", "next_air", "seasons")},
+                         {"id": 1, "aired": 3, "watched": 1, "remaining": 2, "last_watched": recent, "next_air": day(5), "seasons": 2})
+        self.assertEqual((a["next_ep"]["season"], a["next_ep"]["number"]), (1, 2))
+        self.assertEqual(([x["id"] for x in h["up_to_date"]], [x["id"] for x in h["not_started"]]), ([2], [3]))
+
+    def test_specials_do_not_push_a_list_bar_past_the_end(self):
+        self.show(episodes=((0, 1), (1, 1)))
+        self.sql("INSERT INTO watches VALUES(1,7,0,1,'2020-01-01'),(1,7,1,1,'2020-01-02')")
+        with main.db() as con:
+            row = main.list_item_row(con, {"item_type": "show", "item_id": 7, "added_at": "a"}, 1)
+        self.assertEqual((row["watched"], row["total"]), (1, 1))
+
+    def test_opening_the_app_does_not_need_the_write_lock(self):
+        self.show()
+        now = datetime.now().isoformat()
+        self.sql("INSERT INTO watches VALUES(1,7,1,1,?1),(1,7,1,2,?1)", now)
+        self.assertEqual(len(main.celebrations(self.user)["celebrations"]), 1)
+        con = sqlite3.connect(main.DB_PATH, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("BEGIN IMMEDIATE")
+        began = time.time()
+        self.assertEqual(len(main.celebrations(self.user)["celebrations"]), 1)
+        self.assertLess(time.time() - began, 3)
+
+    def test_a_reply_says_whose_review_and_of_what(self):
+        self.show()
+        self.sql("INSERT INTO users(id,username,pass) VALUES(2,'bo','x'),(3,'cy','x')")
+        self.sql("INSERT INTO notif_prefs(user_id,type,enabled) VALUES(1,'reply',1),(3,'reply',1)")
+        self.sql("INSERT INTO reviews(id,user_id,item_type,item_id,rating) VALUES(9,1,'episode',7001002,8)")
+        self.sql("INSERT INTO review_replies(review_id,user_id,body) VALUES(9,3,'hm')")
+        self.patch("deliver_push", mock.Mock())
+        main.post_reply(9, {"id": 2, "username": "bo"}, {"body": "yes"})
+        self.assertEqual([r["title"] for r in self.sql("SELECT title FROM notifications ORDER BY user_id")],
+                         ["bo replied to your review of Lost S1E2", "bo replied to a review of Lost S1E2"])
+
+    def test_push_never_goes_to_this_machine(self):
+        for url, ok in (("https://fcm.googleapis.com/x", True), ("https://ntfy.example.ts.net/up", True),
+                        ("http://127.0.0.1:8010/x", False), ("http://localhost/x", False), ("http://[::1]/x", False),
+                        ("http://169.254.169.254/x", False), ("http://2130706433/", False), ("file:///etc/passwd", False)):
+            self.assertEqual(main._push_endpoint_ok(url), ok, url)
+
+
+class Books(Server):
+    def test_an_open_library_outage_is_not_no_chapters(self):
+        self.sql("INSERT INTO books(id,title,author,details) VALUES(1,'Dune','Frank Herbert','{\"desc\": \"d\"}')")
+        self.patch("openlibrary", mock.Mock(return_value=None))
+        self.assertEqual(main.book_detail(1, self.user)["item"]["toc"], [])
+        self.assertNotIn("toc", self.one("SELECT details FROM books")[0])
+        main._toc_tried.clear()
+        main.openlibrary.side_effect = lambda path, **_: (
+            {"docs": [{"key": "/works/OL1W"}]} if "search" in path else
+            {"entries": [{"table_of_contents": [{"title": t} for t in "abc"], "languages": [{"key": "/languages/eng"}]}]})
+        self.assertEqual(main.book_detail(1, self.user)["item"]["toc"], ["a", "b", "c"])
+        details, chapters = self.one("SELECT details, chapters FROM books")
+        self.assertEqual((json.loads(details)["desc"], chapters), ("d", 3))
+        main.openlibrary.side_effect = AssertionError("already stored")
+        main.book_detail(1, self.user)
+
+    def test_only_a_reader_says_where_a_shared_book_ends(self):
+        self.sql("INSERT INTO books(id,title,pages) VALUES(1,'Dune',400)")
+        self.assertRefused(403, main.book_set_end, 1, self.user, {"end_page": 380})
+
+    def test_two_taps_open_one_reading_session(self):
+        self.sql("INSERT INTO books(id,title) VALUES(1,'Dune')")
+        self.sql("INSERT INTO book_states(user_id,book_id,state) VALUES(1,1,'reading')")
+        request = mock.Mock(headers={})
+        with main.ThreadPoolExecutor(8) as pool:
+            ids = {f.result()["session_id"] for f in
+                   [pool.submit(main.session_start, "book", 1, request, self.user) for _ in range(8)]}
+        self.assertEqual(len(ids), 1)
+
+    def test_goodreads_finishing_a_wanted_book_reads_its_pages(self):
+        self.sql("INSERT INTO books(id,title,hardcover_id,pages) VALUES(1,'Dune',9,400)")
+        self.sql("INSERT INTO book_states(user_id,book_id,state,progress) VALUES(1,1,'want',0)")
+        self.patch("hc_best", lambda *a: {"id": 9})
+        self.patch("_hc_row", lambda d: {"hc_id": 9, "title": "Dune", "pages": 400})
+        main._import_goodreads(1, b"Title,Author,Exclusive Shelf,Date Read\nDune,F,read,2020/13/45\n")
+        main.IMPORT_STATUS.pop(1)
+        self.assertEqual(self.one("SELECT state, progress, finished_at FROM book_states"), ("finished", 400, None))
+
+
+class Requests(Server):
+    COPY = {"source_id": "a", "title": "Dune", "_score": 9.0}
+
+    def request(self, **over):
+        row = {"id": 1, "user_id": 1, "provider_id": "OL1W", "title": "Dune", "state": "downloading",
+               "task_id": "old", "candidates": json.dumps([self.COPY]), **over}
+        self.settings(shelfmark_url="http://shelf")
+        self.sql(f"INSERT INTO book_requests({','.join(row)}) VALUES({','.join('?' * len(row))})", *row.values())
+
+    def test_a_cancel_wins_over_a_copy_being_queued(self):
+        self.request()
+        calls = []
+
+        def call(method, path, **_):
+            calls.append((method, path))
+            if path.endswith("/status"):
+                return {"error": {"old": {}}}
+            if method == "POST":
+                self.assertTrue(self.write_lock_is_free())
+                self.sql("UPDATE book_requests SET state='cancelled', task_id=NULL")
+                return {"status": "queued"}
+            return {}
+        self.patch("sm_call", call)
+        main.shelfmark_tick()
+        self.assertEqual(self.one("SELECT state FROM book_requests"), ("cancelled",))
+        self.assertIn(("DELETE", "/api/download/a/cancel"), calls)
+
+    def test_retrying_stops_the_copy_in_flight(self):
+        self.request()
+        cancelled = []
+        self.patch("_sm_cancel_task", lambda task, base=None: cancelled.append(task))
+        self.assertEqual(main.book_request_retry(1, self.user)["state"], "finding")
+        self.assertEqual(cancelled, ["old"])
+
+    def test_two_taps_make_one_request(self):
+        self.settings(shelfmark_url="http://shelf")
+        body = {"provider_id": "OL1W", "title": "Dune", "cover": "http://10.0.0.1/x"}
+        with main.ThreadPoolExecutor(6) as pool:
+            got = list(pool.map(lambda _: main.book_request_create(self.user, dict(body)), range(6)))
+        self.assertEqual((len({r["id"] for r in got}), sum(r["already"] for r in got)), (1, 5))
+        self.assertIsNone(got[0]["cover"])
+
+    def test_no_seasons_ticked_is_not_every_season(self):
+        self.settings(overseerr_url="http://o", overseerr_key="k")
+        self.patch("post", mock.Mock(side_effect=AssertionError("must not ask")), main.httpx)
+        self.assertRefused(400, main.make_request, self.user, {"item_type": "show", "item_id": 7, "seasons": []})
+
+    def test_overseerrs_refusal_reaches_the_person_without_its_address(self):
+        self.settings(overseerr_url="http://10.0.0.9", overseerr_key="k")
+        for answer, status, words in (((403, {"message": "Series Quota exceeded."}), 400, "Quota"), ((500, {}), 504, "answering")):
+            self.patch("post", lambda url, **_: httpx.Response(answer[0], json=answer[1], request=httpx.Request("POST", url)), main.httpx)
+            with self.assertRaises(main.HTTPException) as caught:
+                main.make_request(self.user, {"item_type": "movie", "item_id": 7})
+            self.assertEqual(caught.exception.status_code, status)
+            self.assertIn(words, caught.exception.detail)
+            self.assertNotIn("10.0.0.9", caught.exception.detail)
+
+    def test_calibre_being_down_is_waited_out_once(self):
+        main._cal_down["until"] = 0.0
+        self.addCleanup(main._cal_down.update, until=0.0)
+        get = mock.Mock(side_effect=DOWN)
+        self.patch("get", get, main._http)
+        for title in ("Dune", "Emma", "Ulysses"):
+            self.assertIsNone(main.calibre_match(title, "", ("http://c", "", "")))
+        self.assertEqual(get.call_count, 1)
+
+
+class Games(Server):
+    def game(self, **over):
+        row = {"id": 5, "title": "Hades", "last_refreshed": datetime.now().isoformat(), **over}
+        self.sql(f"INSERT INTO games({','.join(row)}) VALUES({','.join('?' * len(row))})", *row.values())
+
+    def in_new_york(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+        def restore():
+            os.environ.pop("TZ")
+            if old:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+
+    def test_release_dates_are_the_day_igdb_says(self):
+        self.in_new_york()
+        self.assertEqual(main.igdb_row({"id": 1, "first_release_date": 1758758400})["release_date"], "2025-09-25")
+
+    def test_dates_stored_a_day_early_are_moved_once(self):
+        self.in_new_york()
+        self.sql("DELETE FROM settings WHERE key='igdb_dates_utc'")
+        self.game(release_date="2024-12-31", year=2024)
+        for _ in range(2):
+            with main.db() as con:
+                main.fix_game_release_dates(con)
+        self.assertEqual(self.one("SELECT release_date, year FROM games"), ("2025-01-01", 2025))
+
+    def test_an_igdb_outage_does_not_wipe_time_to_beat(self):
+        self.game(ttb_main=22.5, ttb_checked="2020-01-01")
+        self.patch("igdb", lambda *a, **k: None)
+        main._gm_refresh_ttb(5)
+        self.assertEqual(self.one("SELECT ttb_main, ttb_checked FROM games"), (22.5, "2020-01-01"))
+
+    def test_a_failed_sync_never_shows_the_steam_key(self):
+        self.settings(steam_api_key="SECRETKEY")
+        self.sql("UPDATE users SET features='{\"games\": 1}'")
+        self.sql("INSERT INTO game_accounts(user_id,provider,account_id) VALUES(1,'steam','7656')")
+        self.patch("get", lambda url, params=None, **_: httpx.Response(
+            500, request=httpx.Request("GET", url, params=params)), main.httpx)
+        with self.assertLogs(main.log, "WARNING") as logs:
+            got = main.steam_sync_account(1)
+        shown = [got["error"], *self.one("SELECT last_error FROM game_accounts"), *logs.output]
+        self.assertFalse([s for s in shown if "SECRETKEY" in s], shown)
+
+    def test_forgetting_playstation_takes_its_whole_total_back(self):
+        self.game()
+        self.sql("INSERT INTO game_states(user_id,game_id,state,minutes) VALUES(1,5,'played',700)")
+        self.sql("INSERT INTO game_playtime(user_id,source,ext,minutes,game_id) VALUES(1,'psn','X',600,5)")
+        self.sql("INSERT INTO game_sessions(user_id,game_id,minutes,source) VALUES(1,5,60,'psn')")
+        main.games_unlink("psn", self.user, {"forget": True})
+        self.assertEqual(self.one("SELECT minutes FROM game_states"), (100,))
+
+    def test_deleting_a_session_twice_takes_it_off_once(self):
+        self.game()
+        self.sql("INSERT INTO game_states(user_id,game_id,state,minutes) VALUES(1,5,'playing',100)")
+        self.sql("INSERT INTO game_sessions(id,user_id,game_id,minutes,source) VALUES(1,1,5,30,'manual')")
+
+        def delete(_):
+            try:
+                main.game_edit_session(1, self.user, {"delete": True})
+            except main.HTTPException:
+                pass
+        with main.ThreadPoolExecutor(6) as pool:
+            list(pool.map(delete, range(6)))
+        self.assertEqual(self.one("SELECT minutes FROM game_states"), (70,))
+
+
+if __name__ == "__main__":
+    unittest.main()

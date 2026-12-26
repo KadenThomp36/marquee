@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import http.cookiejar
 import contextvars
 import csv
 import functools
@@ -269,11 +270,13 @@ TMDB = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p"
 _tmdb_lock = threading.Lock()
 
-# One pooled, keep-alive client for the metadata APIs (TMDB, Hardcover, AniList, IGDB).
+# One pooled, keep-alive client for the metadata APIs and the household's own services.
 # A bare httpx.get() opens a fresh TCP+TLS connection every call, which costs 100–300 ms
 # before the API even starts answering; search makes several of these per keystroke.
-_http = httpx.Client(timeout=30, limits=httpx.Limits(max_connections=48,
-                                                     max_keepalive_connections=24))
+# It's shared by everyone, so it keeps no cookies. Account sign-ins (Plex, PlayStation,
+# Nintendo) and anything that changes something elsewhere still use a client of their own.
+_http = httpx.Client(timeout=30, limits=httpx.Limits(max_connections=48, max_keepalive_connections=24),
+                     cookies=http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=[])))
 
 
 # True while answering a request (set by the middleware, copied into worker threads by
@@ -318,7 +321,8 @@ def tmdb(path, **params):
             _tmdb_breaker["down_until"] = 0.0
             return data
         except (httpx.HTTPError, ValueError) as e:      # ValueError: an error page, not JSON
-            if attempt + 1 == attempts:
+            # someone waiting has already waited one timeout: don't start a second
+            if attempt + 1 == attempts or (live and isinstance(e, httpx.TimeoutException)):
                 if live and not isinstance(e, httpx.HTTPStatusError):
                     _tmdb_breaker["down_until"] = time.time() + TMDB_BREAKER_SECONDS
                 if isinstance(e, ValueError):
@@ -814,7 +818,7 @@ def openlibrary(path, **params):
         attempts, timeout = (1, 8) if _in_request.get() else (3, 20)
         for attempt in range(attempts):
             try:
-                r = httpx.get(f"https://openlibrary.org{path}", params=params,
+                r = _http.get(f"https://openlibrary.org{path}", params=params,
                               timeout=timeout, headers=OL_UA, follow_redirects=True)
                 if r.status_code == 404:
                     return {}
@@ -1765,7 +1769,7 @@ def set_banner(user=Depends(current_user), body=Depends(json_body)):
     if body.get("clear"):
         banner = None
     else:
-        url = (body.get("url") or "").strip()
+        url = str(body.get("url") or "").strip()
         if not url.startswith("https://image.tmdb.org/"):
             raise HTTPException(400, "banner must be a TMDB image url")
         banner = url
@@ -2122,7 +2126,7 @@ def trakt_get(path, **params):
         cid = setting(con, "trakt_client_id")
     if not cid:
         return None
-    r = httpx.get(f"https://api.trakt.tv{path}", params=params,
+    r = _http.get(f"https://api.trakt.tv{path}", params=params,
                   headers={"trakt-api-version": "2", "trakt-api-key": cid,
                            "User-Agent": "marquee/1.0"}, timeout=15)
     if r.status_code == 404:
@@ -2180,13 +2184,13 @@ def mal_reviews(title):
     """MyAnimeList reviews via the free Jikan API. Raises httpx.HTTPError on outage/rate-limit."""
     if not title:
         return []
-    s = httpx.get("https://api.jikan.moe/v4/anime",
+    s = _http.get("https://api.jikan.moe/v4/anime",
                   params={"q": title, "limit": 1, "sfw": "true"}, timeout=6)
     s.raise_for_status()
     found = s.json().get("data")
     if not found:
         return []
-    rv = httpx.get(f"https://api.jikan.moe/v4/anime/{found[0]['mal_id']}/reviews", timeout=6)
+    rv = _http.get(f"https://api.jikan.moe/v4/anime/{found[0]['mal_id']}/reviews", timeout=6)
     rv.raise_for_status()
     out = []
     for r in (rv.json().get("data") or [])[:6]:
@@ -2546,7 +2550,7 @@ def scan_available(con, seed=False, only_user=None):
     if not umap:
         return
     try:
-        r = httpx.get(f"{url}/api/v1/request", params={"take": 100, "filter": "available", "sort": "modified"},
+        r = _http.get(f"{url}/api/v1/request", params={"take": 100, "filter": "available", "sort": "modified"},
                       headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         results = r.json().get("results", [])
@@ -2588,7 +2592,7 @@ def list_notifications(user=Depends(current_user)):
 
 @app.post("/api/notifications/read")
 def mark_notifications_read(user=Depends(current_user), body=Depends(json_body)):
-    nid = body.get("id")
+    nid = int_or_400(body["id"], "id") if body.get("id") else None
     now = datetime.now().isoformat()
     with db() as con:
         if nid:
@@ -2612,7 +2616,7 @@ def get_notif_prefs(user=Depends(current_user)):
 
 @app.post("/api/notifications/prefs")
 def set_notif_prefs(user=Depends(current_user), body=Depends(json_body)):
-    t = body.get("type")
+    t = str(body.get("type") or "")
     if t not in NOTIF_DEFAULT:
         raise HTTPException(400, "unknown type")
     val, enabled = body.get("value"), bool(body.get("enabled"))
@@ -2730,7 +2734,7 @@ def push_subscribe(user=Depends(current_user), body=Depends(json_body)):
 
 @app.post("/api/push/unsubscribe")
 def push_unsubscribe(user=Depends(current_user), body=Depends(json_body)):
-    ep = body.get("endpoint")
+    ep = str(body.get("endpoint") or "")
     with db() as con:
         con.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?", (ep, user["id"]))
     return {"ok": True}
@@ -3513,7 +3517,10 @@ def celebrations(user=Depends(current_user), reading: int = 0):
 
 @app.post("/api/celebrations/seen")
 def celebrations_seen(user=Depends(current_user), body=Depends(json_body)):
-    ids = [int_or_400(i, "ids") for i in (body.get("ids") or [])]
+    ids = body.get("ids") or []
+    if not isinstance(ids, list):
+        raise HTTPException(400, "ids must be a list")
+    ids = [int_or_400(i, "ids") for i in ids]
     now = datetime.now().isoformat()
     with db() as con:
         if ids:
@@ -4578,7 +4585,7 @@ def itunes_ebooks(term):
     genres} used for cover art (publisher-supplied = genuine) and genre tags."""
     def fetch():
         try:
-            r = httpx.get("https://itunes.apple.com/search", timeout=15, headers=OL_UA,
+            r = _http.get("https://itunes.apple.com/search", timeout=15, headers=OL_UA,
                           params={"term": term, "entity": "ebook", "limit": 20})
             r.raise_for_status()
             return r.json().get("results") or []
@@ -4976,7 +4983,7 @@ def _household_states(uid, kind, item_id):
 def _mangadex_uuid(al_id, title, loose=False):
     """MangaDex's id for an AniList title, by the AniList link it keeps. `loose` also takes
     a title match: fine for showing chapter names, too weak to store or notify from."""
-    r = httpx.get("https://api.mangadex.org/manga", timeout=20, headers=OL_UA,
+    r = _http.get("https://api.mangadex.org/manga", timeout=20, headers=OL_UA,
                   params={"title": _clean_title(title), "limit": 10})
     r.raise_for_status()
     cands = r.json().get("data") or []
@@ -4995,7 +5002,7 @@ def mangadex_latest(al_id, title, uuid=None):
         uuid = uuid or _mangadex_uuid(al_id, title)
         if not uuid:
             return None
-        f = httpx.get(f"https://api.mangadex.org/manga/{uuid}/feed", timeout=20, headers=OL_UA,
+        f = _http.get(f"https://api.mangadex.org/manga/{uuid}/feed", timeout=20, headers=OL_UA,
                       params={"order[chapter]": "desc", "limit": 5, "translatedLanguage[]": "en"})
         f.raise_for_status()
         for c in f.json().get("data") or []:
@@ -5059,7 +5066,7 @@ def mangadex_chlist(al_id, title, expect=None):
             def feed_pass(extra, cap):
                 offset = 0
                 while offset < cap:
-                    f = httpx.get(f"https://api.mangadex.org/manga/{uuid}/feed", timeout=25,
+                    f = _http.get(f"https://api.mangadex.org/manga/{uuid}/feed", timeout=25,
                                   headers=OL_UA, params={"order[chapter]": "asc", "limit": 500,
                                   "offset": offset, **extra})
                     f.raise_for_status()
@@ -5234,6 +5241,9 @@ def _ol_chapters_for(b):
         det = json.loads(b["details"] or "{}")
     except ValueError:
         det = {}
+    if det.get("toc") and b["chapters"] is None:       # counted before, but never written down
+        with db() as con:
+            con.execute("UPDATE books SET chapters=? WHERE id=? AND chapters IS NULL", (len(det["toc"]), b["id"]))
     if "toc" in det or time.time() - _toc_tried.get(b["id"], 0) < 600:
         return det.get("toc") or [], det
     olid = b["olid"]
@@ -8101,7 +8111,7 @@ _plex_accounts = {"at": 0, "map": {}}
 
 def plex_get(path, token, **params):
     # the token goes in a header: in the URL it would end up in every error message
-    r = httpx.get(f"{PLEX_URL}{path}", params=params,
+    r = _http.get(f"{PLEX_URL}{path}", params=params,
                   headers={"Accept": "application/json", "X-Plex-Token": token}, timeout=20)
     r.raise_for_status()
     return r.json()
@@ -8416,7 +8426,7 @@ def overseerr_user_id(url, key, plex_username):
         return None
     if time.time() - _ov_user_cache["at"] > 3600 or not _ov_user_cache["map"]:
         try:
-            r = httpx.get(f"{url}/api/v1/user?take=100", headers={"X-Api-Key": key}, timeout=15)
+            r = _http.get(f"{url}/api/v1/user?take=100", headers={"X-Api-Key": key}, timeout=15)
             r.raise_for_status()
             _ov_user_cache["map"] = {(u.get("plexUsername") or "").lower(): u["id"]
                                      for u in r.json().get("results", [])}
@@ -8461,7 +8471,7 @@ def request_status(item_type: str, tmdb_id: int, user=Depends(current_user)):
         return {"enabled": False}
     kind = "movie" if item_type == "movie" else "tv"
     try:
-        r = httpx.get(f"{url}/api/v1/{kind}/{tmdb_id}", headers={"X-Api-Key": key}, timeout=15)
+        r = _http.get(f"{url}/api/v1/{kind}/{tmdb_id}", headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         d = r.json()
         info = d.get("mediaInfo") or {}
@@ -8529,7 +8539,7 @@ def _overseerr_failed(e):
 
 
 @app.post("/api/request")
-def make_request(request: Request, user=Depends(current_user), body=Depends(json_body)):
+def make_request(user=Depends(current_user), body=Depends(json_body)):
     item_type, tmdb_id = body.get("item_type"), int_or_400(body.get("item_id"), "item_id")
     if item_type not in ("show", "movie"):
         raise HTTPException(400, "item_type must be show or movie")
@@ -8635,7 +8645,7 @@ def request_detail(item_type: str, tmdb_id: int, user=Depends(current_user)):
         return {"enabled": False}
     kind = "movie" if item_type == "movie" else "tv"
     try:
-        r = httpx.get(f"{url}/api/v1/{kind}/{tmdb_id}", headers={"X-Api-Key": key}, timeout=15)
+        r = _http.get(f"{url}/api/v1/{kind}/{tmdb_id}", headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         d = r.json()
     except (httpx.HTTPError, ValueError):
@@ -8672,7 +8682,7 @@ def request_delete(request_id: int, user=Depends(current_user)):
     if not url or not key:
         raise HTTPException(400, "Overseerr isn't configured")
     try:
-        r = httpx.get(f"{url}/api/v1/request/{request_id}", headers={"X-Api-Key": key}, timeout=15)
+        r = _http.get(f"{url}/api/v1/request/{request_id}", headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         by = (r.json().get("requestedBy") or {}).get("plexUsername") or ""
         if not user["is_admin"] and (not me or not me["plex_username"] or by.lower() != me["plex_username"].lower()):
@@ -8850,7 +8860,7 @@ def sm_call(method, path, base=None, timeout=20, **kw):
     base = base or shelfmark_url()
     if not base:
         raise HTTPException(400, "Book requests aren't set up")
-    r = httpx.request(method, base + path, timeout=timeout, **kw)
+    r = (_http if method == "GET" else httpx).request(method, base + path, timeout=timeout, **kw)
     r.raise_for_status()
     return _sm_json(r.text) if r.content else {}
 
@@ -8977,7 +8987,7 @@ def _calibre_search(query, cfg):
     for k in [k for k, (at, _) in list(_cal_cache.items()) if now - at >= _CAL_TTL]:
         _cal_cache.pop(k, None)
     url, user, pw = cfg
-    r = httpx.get(f"{url}/opds/search/{urllib.parse.quote(query, safe='')}",
+    r = _http.get(f"{url}/opds/search/{urllib.parse.quote(query, safe='')}",
                   auth=(user, pw) if user else None, timeout=10)
     r.raise_for_status()
     out = []
@@ -9337,7 +9347,7 @@ def _sm_match_book(con, book_id):
 
 
 @app.post("/api/book-requests")
-def book_request_create(request: Request, user=Depends(current_user), body=Depends(json_body)):
+def book_request_create(user=Depends(current_user), body=Depends(json_body)):
     if not shelfmark_url():
         raise HTTPException(400, "Book requests aren't set up")
 
@@ -9478,15 +9488,15 @@ def admin_shelfmark_get(_=Depends(admin_user)):
 @app.post("/api/admin/calibre")
 def admin_calibre_set(_=Depends(admin_user), body=Depends(json_body)):
     """Calibre-Web's address and a view-only login, for "already in Calibre"."""
-    url = (body.get("url") or "").strip().rstrip("/")
+    url = str(body.get("url") or "").strip().rstrip("/")
     if url and not re.match(r"^https?://", url):
         raise HTTPException(400, "the URL needs to start with http:// or https://")
     with db() as con:
         con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('calibre_url',?)", (url,))
         if "user" in body:
-            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('calibre_user',?)", ((body.get("user") or "").strip(),))
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('calibre_user',?)", (str(body.get("user") or "").strip(),))
         if body.get("password"):
-            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('calibre_password',?)", (body["password"],))
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('calibre_password',?)", (str(body["password"]),))
         cfg = calibre_cfg(con)
     ok = None
     if cfg:
@@ -9501,7 +9511,7 @@ def admin_calibre_set(_=Depends(admin_user), body=Depends(json_body)):
 
 @app.post("/api/admin/shelfmark")
 def admin_shelfmark_set(_=Depends(admin_user), body=Depends(json_body)):
-    url = (body.get("url") or "").strip().rstrip("/")
+    url = str(body.get("url") or "").strip().rstrip("/")
     if url and not re.match(r"^https?://", url):
         raise HTTPException(400, "the URL needs to start with http:// or https://")
     ok = None
@@ -9545,13 +9555,15 @@ def create_or_update_user(_=Depends(admin_user), body=Depends(json_body)):
     if password and len(password) < 4:
         raise HTTPException(400, "The password needs at least 4 characters.")
     hashed = hash_pw(password) if password else None
+    if body.get("id"):
+        body["id"] = int_or_400(body["id"], "id")
     with db(write=True) as con:
         if body.get("id"):
             if hashed:
                 con.execute("UPDATE users SET pass=? WHERE id=?", (hashed, body["id"]))
             if "plex_username" in body:
                 con.execute("UPDATE users SET plex_username=? WHERE id=?",
-                            (body["plex_username"] or None, body["id"]))
+                            (str(body["plex_username"] or "").strip() or None, body["id"]))
         else:
             username = str(body.get("username") or "").strip()
             if not username or not hashed:
@@ -9561,7 +9573,7 @@ def create_or_update_user(_=Depends(admin_user), body=Depends(json_body)):
                 raise HTTPException(409, "that username is taken")
             cur = con.execute("""INSERT INTO users(username,pass,is_admin,plex_username,created_at)
                 VALUES(?,?,?,?,?)""", (username, hashed,
-                1 if body.get("is_admin") else 0, body.get("plex_username"),
+                1 if body.get("is_admin") else 0, str(body.get("plex_username") or "").strip() or None,
                 datetime.now().isoformat()))
             ensure_default_list(con, cur.lastrowid)
     return {"ok": True}
@@ -10393,7 +10405,7 @@ def admin_games_set(_=Depends(admin_user), body=Depends(json_body)):
     with db() as con:
         for k in ("igdb_client_id", "igdb_client_secret", "riot_api_key", "steam_api_key"):
             if k in body:
-                v = (body.get(k) or "").strip()
+                v = str(body.get(k) or "").strip()
                 con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
                 if k == "riot_api_key" and v:
                     # dev keys die after 24 h — remember when it was set so Settings can say so
@@ -10416,7 +10428,7 @@ def admin_games_set(_=Depends(admin_user), body=Depends(json_body)):
         def t_riot():
             try:
                 r = httpx.get("https://americas.api.riotgames.com/riot/account/v1/accounts/by-riot-id/Riot/NA1",
-                              timeout=15, headers={"X-Riot-Token": body["riot_api_key"].strip()})
+                              timeout=15, headers={"X-Riot-Token": str(body["riot_api_key"]).strip()})
             except httpx.HTTPError:
                 return False
             if r.status_code in (200, 404):
@@ -10437,7 +10449,7 @@ def admin_games_set(_=Depends(admin_user), body=Depends(json_body)):
         def t_steam():
             try:
                 r = httpx.get("https://api.steampowered.com/ISteamWebAPIUtil/GetSupportedAPIList/v1/",
-                              timeout=15, params={"key": body["steam_api_key"].strip()})
+                              timeout=15, params={"key": str(body["steam_api_key"]).strip()})
                 return r.status_code == 200 and "IPlayerService" in r.text
             except httpx.HTTPError:
                 return False
@@ -11505,14 +11517,14 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
             key = setting(con, "riot_api_key")
         if not key:
             raise HTTPException(503, "Riot isn't set up. An admin adds the key in Settings › Household.")
-        puuid, disp = riot_resolve((body.get("riot_id") or "").strip(), region)
+        puuid, disp = riot_resolve(str(body.get("riot_id") or "").strip(), region)
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
                 linked_at,cursor) VALUES(?,?,?,?,?,?,?,NULL)""", (uid, "riot", puuid, disp, region, _key_fp(key), now))
         threading.Thread(target=riot_link_job, args=(uid,), daemon=True).start()
         return {"ok": True, "display": disp}
     if provider == "steam":
-        sid, persona, public = steam_resolve(body.get("profile") or "")
+        sid, persona, public = steam_resolve(str(body.get("profile") or ""))
         if not public:
             raise HTTPException(400, f"{persona}'s Steam profile is private. Set it to Public first.")
         with db() as con:
@@ -11525,12 +11537,12 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
         try:
             if provider == "psn":
                 # the Sony page shows {"npsso":"…"}: take the value whether or not the JSON came along
-                raw = body.get("npsso") or ""
+                raw = str(body.get("npsso") or "")
                 m = re.search(r"[A-Za-z0-9]{64}", raw)
                 tok = psn_sign_in(m.group(0) if m else raw.strip())
                 disp = psn_profile(tok["access"]) or "PlayStation"
             else:
-                tok = nintendo_sign_in(uid, (body.get("link") or "").strip())
+                tok = nintendo_sign_in(uid, str(body.get("link") or "").strip())
                 disp = nintendo_profile(_ns_access(tok)) or "Nintendo"
         except LinkError as e:
             raise HTTPException(400, str(e))

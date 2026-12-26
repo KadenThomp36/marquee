@@ -553,7 +553,7 @@ class ExternalReviews(Database):
         self.addCleanup(main._trakt_id_cache.clear)
         self.down = set()
         self.calls = 0
-        for target, name, fake in ((main.httpx, "get", self.trakt), (main, "tmdb", self.tmdb)):
+        for target, name, fake in ((main._http, "get", self.trakt), (main, "tmdb", self.tmdb)):
             patch = mock.patch.object(target, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
@@ -588,7 +588,7 @@ class ExternalReviews(Database):
         for status, got in ((503, ["tmdb"]), (200, ["mal", "tmdb"])):
             answer = httpx.Response(status, json={"data": [{"mal_id": 1, "review": "mal"}]},
                                     request=httpx.Request("GET", "https://api.jikan.moe"))
-            with mock.patch.object(main.httpx, "get", return_value=answer):
+            with mock.patch.object(main._http, "get", return_value=answer):
                 reviews = main.external_reviews("show", 7, self.user)["reviews"]
             self.assertEqual(sorted(r["body"] for r in reviews), got)
 
