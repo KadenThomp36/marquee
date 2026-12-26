@@ -476,13 +476,72 @@ class Watching(Server):
         main.notif_scan()
         self.assertEqual(self.airing_alerts(), [])
 
-    def test_premiere_alerts_do_not_wait(self):
-        self.airs("2026-12-30")
+    def premiere(self, day="2026-12-30", leads="7"):
+        self.airs(day, leads)
         self.sql("UPDATE episodes SET season=2")
         self.sql("INSERT INTO notif_prefs(user_id,type,enabled) VALUES(1,'new_season',1)")
-        self.at("2026-12-26T00:05:00")
-        main.notif_scan()
-        self.assertEqual(self.airing_alerts(), ["Lost season 2 premieres Dec 30"])
+
+    def scan_at(self, *times):
+        for when in times:
+            self.at(when)
+            self.restart()
+            main.notif_scan()
+            main.airing_tick()
+        return self.airing_alerts()
+
+    def test_a_premiere_found_overnight_waits_for_nine_and_is_sent_once(self):
+        self.premiere()
+        self.assertEqual(self.scan_at("2026-12-26T00:05:00", "2026-12-26T08:59:59"), [])
+        sent = ["Lost season 2 premieres Dec 30"]
+        self.assertEqual(self.scan_at("2026-12-26T09:00:10"), sent)
+        self.assertEqual(self.scan_at("2026-12-26T09:30:00", "2026-12-27T00:05:00", "2026-12-27T09:00:10"), sent)
+
+    def test_a_premiere_found_in_the_day_goes_straight_out(self):
+        self.premiere()
+        self.assertEqual(self.scan_at("2026-12-26T21:40:00"), ["Lost season 2 premieres Dec 30"])
+
+    def test_a_first_season_on_the_watchlist_waits_too(self):
+        self.premiere()
+        self.sql("UPDATE episodes SET season=1")
+        self.sql("DELETE FROM watches")
+        self.assertEqual(self.scan_at("2026-12-26T00:05:00"), [])
+        self.assertEqual(self.scan_at("2026-12-26T09:00:10"), ["Lost premieres Dec 30"])
+
+    def test_a_waiting_premiere_survives_the_server_being_down(self):
+        self.premiere("2026-12-26")
+        self.assertEqual(self.scan_at("2026-12-26T00:05:00"), [])
+        # down until after the premiere itself, and back in the small hours
+        self.assertEqual(self.scan_at("2026-12-28T03:00:00"), [])
+        self.assertEqual(self.scan_at("2026-12-28T09:00:10"), ["Lost season 2 premiered Dec 26"])
+        self.assertEqual(self.scan_at("2026-12-28T10:00:00", "2026-12-29T09:00:10"), ["Lost season 2 premiered Dec 26"])
+
+    def test_a_date_that_moves_while_waiting_is_the_one_sent(self):
+        self.premiere()
+        self.scan_at("2026-12-26T00:05:00")
+        self.sql("UPDATE episodes SET air_date='2027-01-05'")
+        self.assertEqual(self.scan_at("2026-12-26T09:00:10"), ["Lost season 2 premieres Jan 5"])
+
+    def test_a_date_withdrawn_while_waiting_sends_nothing(self):
+        for gone in ("UPDATE episodes SET air_date=NULL", "UPDATE episodes SET air_date='2027-06-01'", "DELETE FROM episodes"):
+            with self.subTest(gone):
+                self.sql("DELETE FROM episodes")
+                self.sql("DELETE FROM shows")
+                self.sql("DELETE FROM follows")
+                self.sql("DELETE FROM watches")
+                self.sql("DELETE FROM notif_prefs")
+                self.premiere()
+                self.scan_at("2026-12-26T00:05:00")
+                self.sql(gone)
+                self.assertEqual(self.scan_at("2026-12-26T09:00:10"), [])
+
+    def test_a_premiere_already_announced_is_not_repeated_after_the_update(self):
+        self.premiere()
+        self.sql("INSERT INTO notif_sent(user_id,dedup) VALUES(1,'newseason:7:2')")
+        self.assertEqual(self.scan_at("2026-12-26T11:00:00", "2026-12-27T00:05:00", "2026-12-27T09:00:10"), [])
+
+    def test_an_old_premiere_is_not_announced_late(self):
+        self.premiere("2026-12-25")
+        self.assertEqual(self.scan_at("2026-12-26T00:05:00", "2026-12-26T09:00:10"), [])
 
     def test_the_two_scans_meeting_at_nine_send_one_alert(self):
         self.airs("2026-12-26", leads="0")
@@ -504,6 +563,14 @@ class Watching(Server):
 
 
 class Books(Server):
+    def test_a_very_slow_pace_is_never_zero(self):
+        self.sql("INSERT INTO books(id,title,author,pages,details) VALUES(1,'Dune','F',320,'{}')")
+        self.sql("INSERT INTO book_states(user_id,book_id,state,progress,started_at) VALUES(1,1,'reading',310,?)", day(-200))
+        self.sql("""INSERT INTO reading_sessions(user_id,kind,item_id,started_at,ended_at,start_pos,end_pos)
+            VALUES(1,'book',1,?,?,309,310)""", day(-20) + "T20:00:00", day(-20) + "T20:30:00")
+        got = main.book_stats(1, self.user)
+        self.assertEqual((got["pace"]["per_day"], got["forecast"]["per_day"], got["forecast"]["days"]), (0.05, 0.05, 210))
+
     def test_an_open_library_outage_is_not_no_chapters(self):
         self.sql("INSERT INTO books(id,title,author,details) VALUES(1,'Dune','Frank Herbert','{\"desc\": \"d\"}')")
         self.patch("openlibrary", mock.Mock(return_value=None))

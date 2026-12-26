@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS notif_prefs(
   user_id INTEGER, type TEXT, enabled INTEGER DEFAULT 0, value TEXT, PRIMARY KEY(user_id, type));
 CREATE TABLE IF NOT EXISTS notif_sent(
   user_id INTEGER, dedup TEXT, created_at TEXT, PRIMARY KEY(user_id, dedup));
+CREATE TABLE IF NOT EXISTS premieres_waiting(   -- found overnight, for the morning's scan to announce
+  user_id INTEGER, show_id INTEGER, season INTEGER, found_on TEXT, PRIMARY KEY(user_id, show_id, season));
 CREATE TABLE IF NOT EXISTS push_subscriptions(
   id INTEGER PRIMARY KEY, user_id INTEGER, endpoint TEXT UNIQUE, p256dh TEXT, auth TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS favorites(
@@ -2509,7 +2511,7 @@ def notify_auto_tracked(con, new_watches):
                    "Played on Plex", f"movie/{mid}")
 
 
-AIRING_HOUR = 9        # "airs today", "airs tomorrow", … wait for the morning, household time
+AIRING_HOUR = 9        # alerts about air dates wait for the morning, household time
 
 
 def scan_airing(con):
@@ -2517,6 +2519,25 @@ def scan_airing(con):
     today = now.date()
     today_s = today.isoformat()
     soon = (today + timedelta(days=14)).isoformat()   # premiere look-ahead window
+    # A premiere found overnight is noted and sent by the first scan after nine. The note is
+    # what still sends it when the server was down past the premiere itself; what it says is
+    # read from the catalogue then, so a date that moved or went is never announced.
+    waiting = {(r["user_id"], r["show_id"], r["season"]): r["found_on"]
+               for r in con.execute("SELECT * FROM premieres_waiting")}
+
+    def premieres(uid, show_id, from_season):
+        for e in con.execute("""SELECT season, air_date FROM episodes WHERE show_id=? AND number=1
+                AND season>=? AND air_date<=? ORDER BY air_date""", (show_id, from_season, soon)).fetchall():
+            if e["air_date"] < min(today_s, waiting.get((uid, show_id, e["season"]), today_s)):
+                continue
+            if now.hour >= AIRING_HOUR:
+                yield e
+            else:
+                con.execute("INSERT OR IGNORE INTO premieres_waiting(user_id,show_id,season,found_on) VALUES(?,?,?,?)",
+                            (uid, show_id, e["season"], today_s))
+
+    def premiere_words(e):
+        return f"{'premieres' if e['air_date'] >= today_s else 'premiered'} {fmt_when(e['air_date'])}"
     prefs = {}
     for f in con.execute("SELECT user_id, show_id FROM follows WHERE archived=0").fetchall():
         uid = f["user_id"]
@@ -2533,12 +2554,10 @@ def scan_airing(con):
             # on the watchlist, not begun: weekly episode pings for a show you haven't
             # started are noise — but a premiere (season 1 included) is the moment it
             # becomes something you can start
-            for e in con.execute("""SELECT season, air_date FROM episodes
-                WHERE show_id=? AND number=1 AND season>0 AND air_date>=? AND air_date<=?
-                ORDER BY air_date""", (f["show_id"], today_s, soon)).fetchall():
-                what = "premieres" if e["season"] == 1 else f"season {e['season']} premieres"
+            for e in premieres(uid, f["show_id"], 1):
+                which = "" if e["season"] == 1 else f"season {e['season']} "
                 push_notif(con, uid, "new_season" if ns_en else "airing",
-                           f"{sname} {what} {fmt_when(e['air_date'])}",
+                           f"{sname} {which}{premiere_words(e)}",
                            "On your watchlist", f"show/{f['show_id']}",
                            dedup=f"newseason:{f['show_id']}:{e['season']}")
             continue
@@ -2556,11 +2575,11 @@ def scan_airing(con):
                                episode_words(e["season"], e["number"]) + (f": {e['title']}" if e["title"] else ""), f"show/{f['show_id']}/e/{e['season']}/{e['number']}",
                                dedup=f"airing:{f['show_id']}:{e['season']}:{e['number']}:{d}")
         if ns_en:
-            for e in con.execute("""SELECT season, air_date FROM episodes
-                WHERE show_id=? AND number=1 AND season>1 AND air_date>=? AND air_date<=?
-                ORDER BY air_date""", (f["show_id"], today_s, soon)).fetchall():
-                push_notif(con, uid, "new_season", f"{sname} season {e['season']} premieres {fmt_when(e['air_date'])}",
+            for e in premieres(uid, f["show_id"], 2):
+                push_notif(con, uid, "new_season", f"{sname} season {e['season']} {premiere_words(e)}",
                            "", f"show/{f['show_id']}", dedup=f"newseason:{f['show_id']}:{e['season']}")
+    if now.hour >= AIRING_HOUR and waiting:
+        con.execute("DELETE FROM premieres_waiting")
 
 
 def scan_available(con, seed=False, only_user=None):
@@ -2598,7 +2617,7 @@ _airing_scan = {"day": None}        # the day the morning scan last ran
 
 def airing_tick():
     """The regular scan comes round every half hour from whenever the server started; this
-    one makes "airs today" and the days-ahead alerts go out at 9:00, or as soon as the server
+    one makes the alerts that waited for the morning go out at 9:00, or as soon as the server
     is back after that."""
     now = datetime.now()
     if now.hour < AIRING_HOUR or _airing_scan["day"] == now.date():
@@ -4402,7 +4421,8 @@ def add_reading_pace(con, uid, items, kind):
         span = max(1, (today - min(window)).days + 1)
         per_day = units / span
         total = (it.get("story_end") or it.get("pages")) if kind == "book" else it.get("chapters")
-        it["pace"] = round(per_day, 1)
+        # never 0: that reads as "no pace yet", or as 210 days at 0 pages a day
+        it["pace"] = round(per_day, 1) or max(0.01, round(per_day, 2))
         if total and per_day > 0 and (it["progress"] or 0) < total:
             left = max(1, round((total - (it["progress"] or 0)) / per_day))
             if left <= FORECAST_MAX_DAYS:
@@ -6889,7 +6909,7 @@ def book_stats(book_id: int, user=Depends(current_user)):
     if st and st["state"] == "reading":
         if paced.get("finish_days"):
             forecast = {"days": paced["finish_days"], "per_day": paced.get("pace"), "unit": "pages"}
-        elif fraction is not None and fraction < 1 and not (end and paced.get("pace")):
+        elif fraction is not None and fraction < 1 and not (end and paced.get("pace") is not None):
             # no page count: the same three-week window, in fractions of the book
             cut = (datetime.now() - timedelta(days=PACE_DAYS)).isoformat()
             recent_rows = [s for s in sessions if s["started_at"] >= cut
