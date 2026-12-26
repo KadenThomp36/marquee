@@ -25,6 +25,7 @@ import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.model.OverseerrAccount
 import dev.kadenthompson.marquee.model.PlexPin
 import dev.kadenthompson.marquee.model.PlexPinPoll
+import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import kotlinx.coroutines.delay
@@ -47,7 +48,14 @@ fun PlexLinkControls(onLinked: suspend () -> Unit, idle: @Composable (start: () 
         val p = pin ?: return@LaunchedEffect
         repeat(200) {
             delay(3000)
-            if (runCatching { session.client?.get<PlexPinPoll>("plex/pin/${p.id}") }.getOrNull()?.linked == true) { onLinked(); pin = null; return@LaunchedEffect }
+            val poll = runCatching { session.client?.get<PlexPinPoll>("plex/pin/${p.id}") }
+            if (poll.getOrNull()?.linked == true) {
+                // In the app's scope: what it reloads can take these controls away, and this effect with them.
+                session.scope.launch { onLinked() }.join()
+                pin = null; return@LaunchedEffect
+            }
+            // 410: Plex dropped the code. Anything else may pass, so keep asking.
+            (poll.exceptionOrNull() as? ApiError.Http)?.takeIf { it.status == 410 }?.let { failure = it.friendly; pin = null; return@LaunchedEffect }
         }
         pin = null; failure = "Plex didn’t confirm it in time. Try again."
     }
