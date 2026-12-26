@@ -546,10 +546,10 @@ function seasonRequestSheet(tmdbId, st, done) {
       ${reqStateBadge(s)}</label>`;
   const sh = sheet(`<div class="sh-t">Request${anyOpen ? " seasons" : ""}</div>
     <div class="rq-overall ${hcls}"><span class="rq-ohead">${head}</span>${oBar}</div>
-    <div class="rqd" id="rqdshow"></div>
     <div class="rq-list">${seasons.map(row).join("") || '<div class="hint">No seasons found.</div>'}</div>
     ${anyOpen ? `<label class="rq-all"><input type="checkbox" id="seasall"><span class="rq-check">${I.check}</span> Select all not on Plex</label>
     <button class="btn pri" data-a="req" disabled>Request selected</button>` : ""}
+    <div class="rqd" id="rqdshow"></div>
     <button class="btn ghost" data-a="cancel">${anyOpen ? "Cancel" : "Close"}</button>`, { cls: "editor rqsheet" });
   reqDetailHTML("show", tmdbId).then(html => {
     const host = $("#rqdshow", sh.el); if (!host || !html) return;
@@ -3114,7 +3114,7 @@ function rsRibbon(d) {
     <svg viewBox="0 0 1000 40" preserveAspectRatio="none"><rect x="0" y="4" width="1000" height="32" fill="var(--panel-2)"/>${back}${ticks}${bars}</svg>
     ${here != null ? `<span class="bk-here" style="left:${here.toFixed(2)}%"></span>` : ""}
     <div class="bk-scale"><span style="left:0">start</span>${[25, 50, 75].filter(p => here == null || Math.abs(p - here) > 16).map(p => `<span style="left:${p}%">${p}%</span>`).join("")}${endF < 1
-        ? `<span style="left:${(endF * 100).toFixed(2)}%" class="bk-send">story ends</span>` : `<span style="left:100%">end</span>`}
+        ? `<span style="left:${(endF * 100).toFixed(2)}%" class="bk-send">story ends</span>` : `<span style="left:100%" class="bk-end">end</span>`}
       ${here != null ? `<b style="left:${here.toFixed(2)}%" class="${here < 12 ? "l" : here > 88 ? "r" : ""}">you’re here</b>` : ""}</div></div>`;
 }
 
@@ -5760,7 +5760,7 @@ function editProfile(p) {
   const s = sheet(`<div class="sh-t">Edit profile</div>
     <label>Display name</label><input id="dn" value="${esc(p.display_name)}" maxlength="40">
     <label>Username</label><input id="un" value="${esc(p.username)}" autocapitalize="none">
-    <label>New password <span class="hint">(leave blank to keep current)</span></label>
+    <label>New password <span class="hint">Leave empty to keep the current one.</span></label>
     <input id="pw" type="password" placeholder="••••••••" autocomplete="new-password">
     <button class="btn pri" data-v="save">Save changes</button>
     <button class="btn ghost" data-v="cancel">Cancel</button>`, { cls: "editor" });
@@ -7417,7 +7417,7 @@ async function reqDetailHTML(itemType, tmdbId) {
       ${x.progress != null ? `<span class="rq-live-bar"><i style="width:${Math.max(3, x.progress)}%"></i></span>` : ""}</div>`).join("")}</div>`);
   if ((d.requests || []).length) out.push(`<div class="rqd-block req"><div class="rqd-h"><span class="brq-dot"></span><b>Requests</b></div>
     ${d.requests.map(rq => `<div class="rqd-req">
-      <div><b>${esc(rq.status)}</b>${rq.is4k ? ", 4K" : ""}${rq.seasons && rq.seasons.length ? `, season${rq.seasons.length > 1 ? "s" : ""} ${rq.seasons.join(", ")}` : ""}
+      <div><b>${esc(rq.status)}${rq.is4k ? " in 4K" : ""}</b>${rq.seasons && rq.seasons.length ? `Season${rq.seasons.length > 1 ? "s" : ""} ${rq.seasons.join(", ")}` : ""}
         <span>${rq.mine ? "You" : esc(rq.requested_by || "Someone")} asked ${fmtDate(rq.created_at)}</span></div>
       ${rq.can_delete ? `<button class="btn ghost sm rqd-del" data-rqdel="${rq.id}">Delete request</button>` : ""}</div>`).join("")}</div>`);
   return out.join("");

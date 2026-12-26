@@ -233,7 +233,7 @@ h1 .cnt{color:var(--mut);font-weight:500;font-size:14px;letter-spacing:0}
   filter:blur(3px) saturate(.85);opacity:.3;
   -webkit-mask:linear-gradient(180deg,#000 0%,#000 50%,transparent 100%);
   mask:linear-gradient(180deg,#000 0%,#000 50%,transparent 100%)}
-.hero{position:relative;display:grid;grid-template-columns:auto 1fr;padding-top:26px;
+.hero{position:relative;display:grid;grid-template-columns:auto 1fr;padding-top:34px;
   grid-template-areas:"poster body" "poster extra";gap:4px 20px;align-items:start;max-width:var(--measure);margin:0 auto}
 .hero .hbody{grid-area:body;min-width:0}
 .hero .hextra{grid-area:extra;min-width:0}
@@ -242,7 +242,7 @@ h1 .cnt{color:var(--mut);font-weight:500;font-size:14px;letter-spacing:0}
 .hero .facts{color:var(--ink-2);font-size:13.5px;line-height:1.9}
 .hero .facts b{color:var(--ink)}
 .actions{margin-top:13px}
-.act-main{display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
+.act-main{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
 .act-main>.btn,.act-main>span>.btn{flex:0 1 auto}
 #mainact{display:contents}
 .act-row{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}
@@ -281,7 +281,7 @@ h1 .cnt{color:var(--mut);font-weight:500;font-size:14px;letter-spacing:0}
 .rq-obar{height:6px;border-radius:99px;background:rgba(0,0,0,.35);overflow:hidden}
 .rq-obar i{display:block;height:100%;border-radius:99px;background:var(--amber)}
 .rq-osub{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
-.rqsheet .rq-list{max-height:46vh;overflow-y:auto;margin-bottom:4px}
+.rqsheet .rq-list{flex:none;margin-bottom:4px}
 /* beat .sheet.editor label{display:block} — these labels must stay horizontal */
 .sheet.editor .rq-row,.sheet.editor .rq-all{display:flex;align-items:center;margin:0}
 .rq-row{display:flex;align-items:center;gap:13px;padding:12px 4px;border-top:1px solid var(--line);cursor:pointer}
@@ -446,7 +446,7 @@ a.cast:hover .cn{color:var(--amber-2)}
 .section .cnt .wn-jw{display:inline-flex;align-items:center;gap:1px;color:var(--mut);transition:color .12s}
 .section .cnt .wn-jw:hover{color:var(--amber-2)}
 .section .cnt .wn-jw svg{width:12px;height:12px;opacity:.8}
-.watchnow{margin-bottom:6px;overflow:hidden}
+.watchnow{margin:16px 0 6px;overflow:hidden}
 .wn-group{margin:0 0 18px}
 .wn-group:last-child{margin-bottom:2px}
 .wn-glabel{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:750;color:var(--mut);margin-bottom:12px}
@@ -1203,7 +1203,7 @@ a.h-row:hover{border-color:var(--line-2)}
 .rate-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 12px;font-size:13.5px;color:var(--ink-2)}
 .rate-num{color:var(--amber);font-weight:800;font-size:16px;min-width:20px}
 .rstars{display:inline-flex;gap:2px;cursor:pointer;
-  background:var(--panel-2);border:1px solid var(--amber-dim);border-radius:9px;padding:5px 8px}
+  padding:5px 0}
 .rstars i{color:#3d3322;width:17px;height:17px;transition:color .1s, transform .1s}
 .rstars.big i{width:24px;height:24px}
 .rstars i svg{width:100%;height:100%}
@@ -1758,8 +1758,8 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
   background:conic-gradient(from 160deg at 50% 0,transparent,rgba(255,240,200,.16) 12deg,transparent 40deg);pointer-events:none}
 .ry-poster{position:relative;width:calc(var(--u)*44);aspect-ratio:2/3;object-fit:cover;border-radius:calc(var(--u)*2.4);
   box-shadow:0 calc(var(--u)*5) calc(var(--u)*12) rgba(0,0,0,.6)}
-.ry-runners{list-style:none;padding:0;margin:calc(var(--u)*3) 0 0;display:grid;grid-template-columns:repeat(4,1fr);gap:calc(var(--u)*2.4);counter-reset:r 1}
-.ry-runners li{counter-increment:r;display:flex;flex-direction:column;gap:calc(var(--u)*1);font-size:calc(var(--u)*2.8);color:var(--ink-2);line-height:1.2;position:relative}
+.ry-runners{list-style:none;padding:0;margin:calc(var(--u)*3) 0 0;display:flex;justify-content:center;gap:calc(var(--u)*2.4);counter-reset:r 1}
+.ry-runners li{flex:0 0 calc(25% - var(--u)*1.8);counter-increment:r;display:flex;flex-direction:column;gap:calc(var(--u)*1);font-size:calc(var(--u)*2.8);color:var(--ink-2);line-height:1.2;position:relative}
 .ry-runners li::before{content:counter(r);position:absolute;top:calc(var(--u)*-1.5);left:calc(var(--u)*-1.5);z-index:1;
   width:calc(var(--u)*5.4);height:calc(var(--u)*5.4);border-radius:50%;background:var(--ink);color:#0c0a07;
   font-family:var(--disp);font-size:calc(var(--u)*3.2);display:grid;place-items:center}
@@ -1915,7 +1915,7 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 .cele.in .cele-rays{opacity:.85}
 @keyframes cele-spin{to{transform:rotate(360deg)}}
 .cele-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.cele-card{position:relative;z-index:2;width:min(430px,100%);max-height:100%;overflow:auto;
+.cele-card{position:relative;z-index:2;width:min(430px,100%);max-height:100%;overflow:hidden auto;scrollbar-width:none;
   text-align:center;padding:26px 22px 20px;border-radius:22px;
   background:linear-gradient(180deg,rgba(31,26,19,.95),rgba(15,13,10,.97));
   box-shadow:0 30px 80px rgba(0,0,0,.65),inset 0 0 0 1px rgba(240,181,68,.35),
@@ -2079,7 +2079,6 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 
 /* ── back crumb inside a hero ── */
 .hero-crumb{position:absolute;top:0;left:0;z-index:4;margin:0;padding:0}
-@media(max-width:700px){.hero{padding-top:34px}}
 
 /* ── tappable cover art ──
    The button is the hero's grid item; the <img> inside fills it. */
@@ -2237,8 +2236,7 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 .scrub-track{position:relative;height:44px;border-radius:99px;background:var(--panel-2);
   box-shadow:inset 0 0 0 1px var(--line-2);touch-action:none;cursor:pointer;overflow:visible}
 .scrub-fill{position:absolute;inset:0 auto 0 0;border-radius:99px;min-width:12px;
-  background:var(--amber);
-  box-shadow:0 0 18px rgba(240,181,68,.25)}
+  background:var(--amber)}
 .scrub-thumb{position:absolute;top:50%;translate:-50% -50%;width:30px;height:30px;border-radius:50%;
   background:var(--amber-2);box-shadow:0 2px 10px rgba(0,0,0,.55),0 0 0 4px rgba(240,181,68,.25);
   pointer-events:none}
@@ -2482,7 +2480,7 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 .bk-scale{position:absolute;left:0;right:0;bottom:0;height:16px;font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 .bk-scale span,.bk-scale b{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .bk-scale span:first-child{transform:none}
-.bk-scale span:nth-child(5){transform:translateX(-100%)}
+.bk-scale .bk-end{transform:translateX(-100%)}
 .bk-scale b{color:var(--amber-2);font-weight:700;background:var(--bg);padding:0 5px}
 .bk-scale b.l{transform:translateX(-4px)}
 .bk-scale b.r{transform:translateX(calc(-100% + 4px))}
@@ -2704,6 +2702,7 @@ body.recap-open,html:has(body.recap-open){overflow:hidden}
 .rq-live-t em+.rq-live-msg{margin-left:2px}
 .brq-tag.ok{color:var(--ok);border-color:rgba(95,191,127,.45);background:rgba(95,191,127,.1)}
 .toggle-row .cal-admin{flex-wrap:wrap;flex:0 1 380px;justify-content:flex-end}
+@media(max-width:700px){.toggle-row .cal-admin{flex:none}}
 .cal-admin input{flex:1 1 150px}
 .cal-admin #caluser,.cal-admin #calpw{flex:1 1 110px}
 
@@ -2834,7 +2833,7 @@ button.brq-title:hover{color:var(--amber-2)}
 .gm-log-t img{width:36px;height:50px;border-radius:6px;object-fit:cover;background:var(--panel-2)}
 .gm-quick{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .gm-note{display:block;margin-top:4px}
-.gm-note input{width:100%;margin-top:6px}
+.gm-note input{width:100%;margin-top:6px;padding:10px 12px;border-radius:10px;border:1px solid var(--line-2);background:var(--panel);color:var(--ink);font-size:14.5px}
 /* Settings › Game accounts */
 .gm-link{padding:12px 0;border-top:1px solid var(--line)}
 .gm-link:first-of-type{border-top:none}
