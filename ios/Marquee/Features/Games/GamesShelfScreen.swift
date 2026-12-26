@@ -19,7 +19,7 @@ struct GamesShelfScreen: View {
                     // The most recently played game on the Playing shelf leads, big.
                     let nowPlaying = query.isEmpty ? shelves.games[GameShelfState.playing.rawValue]?.first : nil
                     if groups.isEmpty {
-                        EmptyLine(query.isEmpty ? "Find a game in Search to start your shelf." : "No games match “\(query)”.")
+                        EmptyLine(query.isEmpty ? "Games you play go here. Add them from Search." : "No games match “\(query)”.")
                     }
                     if let nowPlaying {
                         NowPlayingCard(game: nowPlaying)
@@ -28,7 +28,7 @@ struct GamesShelfScreen: View {
                     ForEach(groups, id: \.0) { state, games in
                         let shown = games.filter { $0.id != nowPlaying?.id }
                         if !shown.isEmpty {
-                            SectionHeader(state.title, count: "\(games.count)")
+                            SectionHeader(state.title, count: "\(shown.count)")
                                 .padding(.top, 4)
                             LazyVGrid(columns: MQ.adaptiveColumns(typeSize, minimum: 100, maximum: 150, spacing: 12),
                                       alignment: .leading, spacing: 18) {
@@ -37,23 +37,22 @@ struct GamesShelfScreen: View {
                         }
                     }
                 } else if let error = data.error {
-                    EmptyLine(error)
-                    Button("Try again") { Task { await load() } }
+                    LoadFailure(message: error) { await load(force: true) }
                 } else {
                     SkeletonBlock(height: 190, radius: MQ.radius)
                 }
-                if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
+                if data.isOffline { StaleFooter(cachedAt: data.cachedAt) }
             }
             .padding(.horizontal, MQ.gutter)
             .padding(.vertical, 8)
         }
-        .refreshable { await load() }
-        .task { await load() }
+        .refreshable { await load(force: true) }
+        .loads { await load() }
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         guard let client = session.client else { return }
-        await data.load(force: true) { try await client.get("games") }
+        await data.load(force: force) { try await client.get("games") }
     }
 }
 
@@ -74,10 +73,8 @@ struct NowPlayingCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
                 VStack(alignment: .leading, spacing: 5) {
-                    Label("Now playing", systemImage: "gamecontroller.fill")
-                        .font(MarqueeFont.body(10, .heavy, relativeTo: .caption2))
-                        .tracking(1.4)
-                        .textCase(.uppercase)
+                    Text("Now playing")
+                        .font(MarqueeFont.body(12, .bold, relativeTo: .caption))
                         .foregroundStyle(Color.mqBrassOnArt)
                     Text(game.title)
                         .font(MarqueeFont.body(20, .bold, relativeTo: .title3))
@@ -145,7 +142,7 @@ struct NowPlayingCard: View {
         if let recent = game.recentMinutes, recent > 0 { parts.append("\(gameHours(recent)) in two weeks") }
         // League puts the day on its last-match line instead
         if lastLine == nil, let lastPlayed { parts.append(lastPlayed) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     static func relative(_ date: Date, short: Bool = false) -> String {
@@ -157,25 +154,19 @@ struct NowPlayingCard: View {
         }
     }
 
-    /// "Victory · Darius 7/2/9" for a League card, coloured by the result.
+    /// "Yesterday: Victory as Darius, 7/2/9" for a League card, coloured by the result.
     private var lastLine: Text? {
         guard let meta = game.last?.meta, meta.product == "lol", let champion = meta.champion else { return nil }
         let name = LeagueArt.displayName(champion)
-        let lead = Text("\(lastPlayed ?? "Last") · ").foregroundStyle(Color.mqInkSoftOnArt)
-        if meta.hidden == true {
-            return lead
-                + Text("Mayhem").foregroundStyle(Color.mqBrassOnArt)
-                + Text(" · \(name)").foregroundStyle(Color.mqInkOnArt)
+        let (word, tint): (String, Color) = if meta.hidden == true { ("Mayhem", Color.mqBrassOnArt) }
+            else if meta.remake == true { ("Remake", Color.mqInkSoftOnArt) }
+            else if meta.win == true { ("Victory", LeagueTone.winOnArt) }
+            else { ("Defeat", LeagueTone.lossOnArt) }
+        var tail = " as \(name)"
+        if meta.hidden != true, meta.remake != true, let k = meta.k, let d = meta.d, let a = meta.a {
+            tail += ", \(k)/\(d)/\(a)"
         }
-        let win = meta.win == true
-        var line = lead
-            + Text(meta.remake == true ? "Remake" : win ? "Victory" : "Defeat")
-                .foregroundStyle(meta.remake == true ? Color.mqInkSoftOnArt : win ? LeagueTone.winOnArt : LeagueTone.lossOnArt)
-            + Text(" · \(name)").foregroundStyle(Color.mqInkOnArt)
-        if let k = meta.k, let d = meta.d, let a = meta.a, meta.remake != true {
-            line = line + Text(" \(k)/\(d)/\(a)").foregroundStyle(Color.mqInkSoftOnArt)
-        }
-        return line
+        return Text("\(Text("\(lastPlayed ?? "Last"):").foregroundStyle(Color.mqInkSoftOnArt)) \(Text(word).foregroundStyle(tint))\(Text(tail).foregroundStyle(Color.mqInkOnArt))")
     }
 }
 
@@ -203,7 +194,7 @@ struct GameTile: View {
                     .overlay(alignment: .topTrailing) {
                         if let minutes = game.minutes, minutes > 0 {
                             Text(gameHours(minutes))
-                                .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                                 .foregroundStyle(Color.mqInkOnArt)
                                 .monospacedDigit()
                                 .padding(.horizontal, 6)

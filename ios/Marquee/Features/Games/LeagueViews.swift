@@ -69,8 +69,8 @@ struct LeagueHeaderCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             stat("\(league.games + (league.hidden ?? 0))", "Games")
                             if let hidden = league.hidden, hidden > 0 {
-                                Text("incl. \(hidden) Mayhem")
-                                    .font(MarqueeFont.body(10.5, .semibold, relativeTo: .caption2))
+                                Text("\(hidden) Mayhem")
+                                    .font(MarqueeFont.body(11, .semibold, relativeTo: .caption2))
                                     .foregroundStyle(Color.mqBrassOnArt)
                             }
                         }
@@ -79,7 +79,7 @@ struct LeagueHeaderCard: View {
                         Text("\(league.wins)W").foregroundStyle(LeagueTone.winOnArt)
                         Text("\(league.losses)L").foregroundStyle(LeagueTone.lossOnArt)
                         if let top = topChampion {
-                            Text("· mostly \(LeagueArt.displayName(top))")
+                            Text("Mostly \(LeagueArt.displayName(top))")
                                 .foregroundStyle(Color.mqInkSoftOnArt)
                                 .lineLimit(1)
                         }
@@ -136,9 +136,7 @@ struct LeagueHeaderCard: View {
                 .foregroundStyle(Color.mqInkOnArt)
                 .monospacedDigit()
             Text(label)
-                .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                .tracking(1.4)
-                .textCase(.uppercase)
+                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                 .foregroundStyle(Color.mqInkSoftOnArt)
         }
         .accessibilityElement(children: .combine)
@@ -181,9 +179,7 @@ struct WinRateRing: View {
                     .monospacedDigit()
                     .minimumScaleFactor(0.6)
                 Text("win rate")
-                    .font(MarqueeFont.body(9, .bold, relativeTo: .caption2))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkSoftOnArt)
                     .minimumScaleFactor(0.6)
             }
@@ -198,18 +194,14 @@ struct WinRateRing: View {
 /// The last ten results, newest first, as W/L pills that fill the card's width.
 struct FormStrip: View {
     let form: [Bool]
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Form · last \(form.count)")
+                Text("Last \(form.count), newest first")
                 Spacer()
-                if !typeSize.isAccessibilitySize { Text("newest first") }
             }
-            .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-            .tracking(1.2)
-            .textCase(.uppercase)
+            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
             .foregroundStyle(Color.mqInkSoftOnArt)
             HStack(spacing: 4) {
                 ForEach(Array(form.enumerated()), id: \.offset) { index, win in
@@ -256,9 +248,9 @@ struct ChampionCard: View {
                 HStack(spacing: 4) {
                     Text("\(Int((champion.winRate * 100).rounded()))%")
                         .foregroundStyle(champion.winRate >= 0.5 ? LeagueTone.winOnArt : LeagueTone.lossOnArt)
-                    Text("· \(champion.games) G").foregroundStyle(Color.mqInkSoftOnArt)
+                    Text("in \(champion.games)").foregroundStyle(Color.mqInkSoftOnArt)
                 }
-                .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -291,7 +283,7 @@ struct MayhemNote: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             MayhemTag()
-            Text("Riot hides Mayhem games, so they're inferred from champion mastery: real champion and time, a typical length, no result.")
+            Text("Riot hides these games, so they're worked out from champion mastery. The length is typical and there's no result.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -303,9 +295,7 @@ struct MayhemNote: View {
 struct MayhemTag: View {
     var body: some View {
         Text("Mayhem")
-            .font(MarqueeFont.body(9.5, .heavy, relativeTo: .caption2))
-            .tracking(0.8)
-            .textCase(.uppercase)
+            .font(MarqueeFont.body(11, .heavy, relativeTo: .caption2))
             .foregroundStyle(Color.mqBrass)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -372,7 +362,7 @@ struct SittingCard: View {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text((sitting.estimated ? "≈ " : "") + MQTime.clock(minutes: sitting.minutes))
+                    Text((sitting.estimated ? "About " : "") + MQTime.clock(minutes: sitting.minutes))
                         .font(MarqueeFont.body(15.5, .bold, relativeTo: .headline))
                         .foregroundStyle(Color.mqBrass)
                         .monospacedDigit()
@@ -428,7 +418,7 @@ struct SittingCard: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(sitting.estimated ? "≈ " : "")\(MQTime.clock(minutes: sitting.activeMinutes)) in matches · "
+            Text("\(sitting.estimated ? "About " : "")\(MQTime.clock(minutes: sitting.activeMinutes)) in matches, "
                  + "\(MQTime.clock(minutes: max(0, sitting.minutes - sitting.activeMinutes))) between games")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
@@ -477,7 +467,7 @@ struct PortraitStrip: View {
             }
             if matches.count > limit {
                 Text("+\(matches.count - limit)")
-                    .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkSoft)
                     .frame(width: size, height: size)
                     .background(Color.mqPanelRaised, in: .circle)
@@ -516,8 +506,8 @@ struct SittingTrack: View {
     }
 }
 
-/// A match inside an opened sitting: the champion's art fading into the panel, a result
-/// accent down the edge, then K/D/A, queue, length and start time.
+/// A match inside an opened sitting: the champion's art fading into the panel, then the
+/// result, K/D/A, queue, length and start time.
 struct LeagueMatchRow: View {
     let match: GamePlaySession
 
@@ -534,12 +524,11 @@ struct LeagueMatchRow: View {
     private var whenLine: String {
         var parts = [(isMayhem ? "~" : "") + "\(match.minutes)m"]
         if let start = MQTime.date(from: match.startedAt) { parts.append(start.formatted(date: .omitted, time: .shortened)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            Rectangle().fill(result.tint).frame(width: 3)
             Group {
                 if typeSize.isAccessibilitySize {
                     // Stacked: at these sizes three columns side by side don't fit.
@@ -582,7 +571,6 @@ struct LeagueMatchRow: View {
                 .mask(LinearGradient(stops: Scrim.stops(from: 1, to: 0, start: 0.15, end: 1),
                                      startPoint: .leading, endPoint: .trailing))
                 .opacity(isMayhem ? 0.7 : 1)
-                .padding(.leading, 3)
                 .accessibilityHidden(true)
         }
         .background(result.tint.opacity(colorScheme == .dark ? 0.08 : 0.06))
@@ -607,9 +595,7 @@ struct LeagueMatchRow: View {
                         .foregroundStyle(Color.mqInkMuted)
                 } else {
                     Text(result.shortLabel)
-                        .font(MarqueeFont.body(10.5, .heavy, relativeTo: .caption2))
-                        .tracking(0.6)
-                        .textCase(.uppercase)
+                        .font(MarqueeFont.body(11, .heavy, relativeTo: .caption2))
                         .foregroundStyle(result.tint)
                         .lineLimit(1)
                         .fixedSize()
@@ -646,7 +632,7 @@ struct LeagueMatchRow: View {
     private func scoreLine(_ k: Int, _ d: Int, _ a: Int) -> String {
         var parts = [String(format: "%.1f KDA", Double(k + a) / Double(max(1, d)))]
         if let cs = meta?.cs { parts.append("\(cs) CS") }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private var accessibilityText: String {
@@ -711,7 +697,7 @@ struct TFTSummaryCard: View {
                 .font(MarqueeFont.body(18, .bold, relativeTo: .title3))
                 .foregroundStyle(Color.mqInk)
                 .monospacedDigit()
-            Text(label).mqEyebrowStyle()
+            Text(label).mqLabelStyle()
         }
         .accessibilityElement(children: .combine)
     }

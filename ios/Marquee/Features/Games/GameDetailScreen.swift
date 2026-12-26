@@ -10,6 +10,8 @@ struct GameDetailScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var detail: GameDetails?
     @State private var errorMessage: String?
+    /// Why the last change didn't go through.
+    @State private var failure: String?
     @State private var busy = false
     @State private var showLog = false
     @State private var loadingOlder = false
@@ -18,7 +20,7 @@ struct GameDetailScreen: View {
     var body: some View {
         MarqueeScreen {
             if session.me?.features?.tracksGames != true {
-                EmptyLine("Enable Video games in Settings to track this title.")
+                EmptyLine("Turn on Video games in Settings to track this.")
             } else if let detail {
                 FoldSpread(spacing: 22, refresh: { await load() }) {
                     hero(detail)
@@ -34,7 +36,6 @@ struct GameDetailScreen: View {
                     if let history = detail.leagueSessions { sittings(history) }
                     recentSessions(detail)
                     if detail.leagueSessions != nil { about(detail) }
-                    if let errorMessage { errorLine(errorMessage) }
                 }
                 .background(alignment: .top) {
                     backdrop(detail).ignoresSafeArea(edges: .top)
@@ -47,6 +48,7 @@ struct GameDetailScreen: View {
         }
         .mqUntitledNavigationBar()
         .task(id: session.me?.features?.tracksGames) { await load() }
+        .failureBanner($failure)
         .onChange(of: detail?.state?.rating, initial: true) { _, new in rating = new }
         .sheet(isPresented: $showLog) {
             GameLogSheet(gameID: gameID) { await load() }
@@ -116,7 +118,7 @@ struct GameDetailScreen: View {
 
     private func byline(_ item: TrackedGame) -> String? {
         [item.year?.value.map(String.init), item.developer].compactMap { $0 }
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func stats(_ detail: GameDetails) -> [StatStrip.Cell] {
@@ -220,10 +222,10 @@ struct GameDetailScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader("Sessions", count: history.count.formatted())
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text((history.estimated ? "≈ " : "") + MQTime.clock(minutes: history.minutes))
+                Text((history.estimated ? "About " : "") + MQTime.clock(minutes: history.minutes))
                     .font(.mqNumeric)
                     .foregroundStyle(Color.mqBrass)
-                Text("in all · a \(history.breakMinutes)-minute break starts a new session")
+                Text("in all")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
             }
@@ -270,8 +272,8 @@ struct GameDetailScreen: View {
     @ViewBuilder
     private func household(_ detail: GameDetails) -> some View {
         if let house = detail.household, !house.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Around the house").mqEyebrowStyle()
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader("Around the house")
                 FlowLayout(spacing: 8, lineSpacing: 8) {
                     ForEach(house) { member in
                         HStack(spacing: 6) {
@@ -286,7 +288,7 @@ struct GameDetailScreen: View {
                                 Text(gameHours(minutes)).font(.mqCaption).foregroundStyle(Color.mqBrass).monospacedDigit()
                             }
                             if let rating = member.rating {
-                                Text("★\(rating)").font(.mqCaption).foregroundStyle(Color.mqBrass)
+                                Text("\(rating)/10").font(.mqCaption).foregroundStyle(Color.mqBrass)
                             }
                         }
                         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -324,7 +326,7 @@ struct GameDetailScreen: View {
                     if let summary = item.summary, !summary.isEmpty { ExpandableText(text: summary) }
                     ForEach(facts, id: \.0) { label, value in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(label).mqEyebrowStyle().frame(width: 84, alignment: .leading)
+                            Text(label).mqLabelStyle().frame(width: 84, alignment: .leading)
                             Text(value).font(.mqCaption).foregroundStyle(Color.mqInkSoft)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -349,20 +351,11 @@ struct GameDetailScreen: View {
         }
         if let ttb = item.ttb, let main = ttb.main {
             var line = "\(gameHours(hours: main)) story"
-            if let extra = ttb.extra { line += " · \(gameHours(hours: extra)) with extras" }
-            if let complete = ttb.complete { line += " · \(gameHours(hours: complete)) to 100%" }
+            if let extra = ttb.extra { line += ", \(gameHours(hours: extra)) with extras" }
+            if let complete = ttb.complete { line += ", \(gameHours(hours: complete)) to 100%" }
             out.append(("To beat", line))
         }
         return out
-    }
-
-    private func errorLine(_ message: String) -> some View {
-        HStack {
-            Text(message).font(.mqSub).foregroundStyle(Color.mqChartRed)
-            Spacer()
-            Button("Retry") { Task { await load() } }.buttonStyle(.mqChip)
-        }
-        .padding(.horizontal, MQ.gutter)
     }
 
     private var skeleton: some View {
@@ -388,7 +381,7 @@ struct GameDetailScreen: View {
         do {
             detail = try await client.get("game/\(gameID)")
             errorMessage = nil
-        } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+        } catch { if detail == nil, !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
     private func loadOlder(before cursor: String) async {
@@ -400,8 +393,7 @@ struct GameDetailScreen: View {
             guard detail?.leagueSessions?.next == cursor else { return }
             detail?.leagueSessions?.groups.append(contentsOf: page.groups)
             detail?.leagueSessions?.next = page.next
-            errorMessage = nil
-        } catch { errorMessage = error.localizedDescription }
+        } catch { failure = error.localizedDescription }
     }
 
     private func setState(_ state: GameShelfState) async {
@@ -411,7 +403,7 @@ struct GameDetailScreen: View {
         do {
             try await client.post("game/\(gameID)/state", body: ["state": state.rawValue], as: Empty.self)
             await load()
-        } catch { errorMessage = error.localizedDescription }
+        } catch { failure = error.localizedDescription }
     }
 
     private func rate(_ value: Int?) async {
@@ -421,7 +413,7 @@ struct GameDetailScreen: View {
             detail?.state?.rating = value
         } catch {
             rating = detail?.state?.rating
-            errorMessage = error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
@@ -473,9 +465,7 @@ struct StatStrip: View {
                 ProgressBar(fraction: fraction, height: 3).frame(width: 46)
             }
             Text(cell.label)
-                .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                .tracking(1.2)
-                .textCase(.uppercase)
+                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                 .foregroundStyle(Color.mqInkMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -511,7 +501,7 @@ private struct GameEventRow: View {
             // Synced play says where it came from; a session you logged needs no badge.
             if event.source != "manual" {
                 Text(event.sourceLabel)
-                    .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkSoft)
                     .padding(.horizontal, 7).padding(.vertical, 2.5)
                     .background(Color.mqPanelRaised, in: .capsule)
@@ -549,9 +539,11 @@ private struct GameLogSheet: View {
                     TextField("1–1440", text: $minutes).keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                 }
-                TextField("Session note (optional)", text: $note, axis: .vertical)
+                TextField("Note", text: $note, axis: .vertical)
                 if let errorMessage { Text(errorMessage).foregroundStyle(Color.mqChartRed) }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.mqGround)
             .disabled(saving)
             .navigationTitle("Log session")
             .navigationBarTitleDisplayMode(.inline)
@@ -577,8 +569,8 @@ private struct GameLogSheet: View {
             try await client.post("game/\(gameID)/session",
                                   body: GameSessionRequest(minutes: minutes, date: MQTime.today(date), note: note),
                                   as: Empty.self)
-            await didSave()
             dismiss()
+            await didSave()
         } catch { errorMessage = error.localizedDescription }
     }
 }

@@ -323,7 +323,7 @@ struct GamePlaySession: Codable, Sendable, Equatable, Identifiable {
             else if let win = meta.win { parts.append(win ? "Victory" : "Defeat") }
             if let k = meta.k, let d = meta.d, let a = meta.a { parts.append("\(k)/\(d)/\(a) KDA") }
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 }
 
