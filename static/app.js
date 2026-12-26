@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261225c";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261225d";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -1959,10 +1959,13 @@ routes.show = async id => {
         if (await setFollow({}, btn)) undoToast(`${s.title} is on your watchlist`, () => { location.hash = "#/shows/watchlist"; }, "See it");
       },
       stopped: () => setFollow({ archived: false }, btn),
-      watchlist: async () => {
-        const at = s.added_at;
-        if (await setFollow({ unfollow: true }, btn)) undoToast("Removed from your watchlist", undoFollow({ added_at: at || undefined }));
-      },
+      watchlist: () => once(btn, async () => {
+        const gone = await removeShow(id, s.title);
+        reload();                         // kept or not, the page may have been behind
+        if (!gone) return;
+        if (gone.undo) undoToast("Removed from your watchlist", () => gone.undo().catch(() => {}).then(reload));
+        else toast(`Removed ${s.title}`);
+      }),
       watching: () => {
         const sh = sheet(`<div class="sh-t">${esc(s.title)}</div>
           <div class="sortopts"><button class="sortopt" data-x="stop"><span>Stop watching<br><small class="hint">Takes it out of Up Next and keeps your history</small></span></button></div>`,
@@ -1977,9 +1980,10 @@ routes.show = async id => {
   paintMain();
   $("#unfollow").onclick = async e => {
     const b = e.currentTarget;
-    if (await ask(`Remove ${esc(s.title)} and all its watch history?`, "Remove", null) !== "primary") return;
-    if (!await once(b, () => api(`/show/${id}/follow`, { body: { unfollow: true } }))) return;
-    libDirty();
+    const gone = await once(b, () => removeShow(id, s.title));
+    if (!gone) return;
+    if (gone.undo) undoToast(`Removed ${s.title}`, () => gone.undo().catch(() => {}));
+    else toast(`Removed ${s.title}`);
     if (!live()) return;
     if (NAV_DEPTH > 0) history.back(); else location.hash = "#/shows";
   };
@@ -2437,7 +2441,7 @@ function libSheet(kind, d, id, act) {
   rows.push(`<button class="sortopt" data-x="list"><span>Add to a list</span>${I.listadd}</button>`);
   rows.push(`<button class="sortopt" data-x="open"><span>Open ${kind === "shows" ? "show" : "film"}</span>${I.chevS}</button>`);
   if (kind === "movies" || k === "watchlist")
-    rows.push(`<button class="sortopt danger" data-x="remove"><span>${kind === "movies" ? "Remove from Library" : "Remove from watchlist"}</span>${I.trash}</button>`);
+    rows.push(`<button class="sortopt danger" data-x="remove"><span>${kind === "movies" ? "Remove from Library" : it.last_watched ? "Remove show and watch history" : "Remove from watchlist"}</span>${I.trash}</button>`);
   const s = sheet(`<div class="lsh-head"><img src="${POSTER(it.poster)}" alt=""><div><div class="sh-t">${esc(it.title)}</div>
       <div class="hint">${libMeta(kind, it, k)}</div></div></div><div class="sortopts">${rows.join("")}</div>`, { cls: "editor" });
   s.el.addEventListener("click", e => {
@@ -2493,7 +2497,7 @@ function libFillProviders(kind, d, root) {
     while (_provBusy < 4 && _provQ.length) {
       const id = _provQ.shift();
       _provBusy++;
-      api(`/watch_providers/${type}/${id}`).then(p => {
+      api(`/watch_providers/${type}/${id}`, { quiet: true }).then(p => {
         const fl = (p && p.flatrate) || [];
         for (const arr of Object.values(d)) if (Array.isArray(arr)) arr.forEach(x => {
           if (x.id === id) { x.prov = fl[0] ? { name: fl[0].name, logo: fl[0].logo } : null; x.prov_known = true; }
@@ -2573,18 +2577,40 @@ function libMovieAction(d, shelf, id, b) {
   }
   libRedraw("movies", d, shelf);
 }
+/* Taking a show off deletes every watch of it, for good, so only a show with nothing watched
+   goes without a question. "Nothing" means no watch at all: `watched` counts aired regular
+   episodes, so a show where only a special was seen reads 0. The answer comes from the server
+   at that moment, not from the page, which may be older than a play Plex has just recorded.
+   Resolves to null (kept), or { undo } where undo is null once there was history to lose. */
+async function removeShow(id, title) {
+  const shelves = await api("/shows", { quiet: true }).catch(() => null);
+  if (!shelves) { toast("Couldn’t check its watch history. Nothing was removed."); return null; }
+  const now = Object.values(shelves).filter(Array.isArray).flat().find(x => x.id === +id);
+  const untouched = !!now && !now.watched && !now.last_watched;
+  if (!untouched && await ask(`Remove ${esc(title)} and all its watch history?`, "Remove", null) !== "primary") return null;
+  if (!await api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => null)) return null;
+  ["/dashboard", "/shows", "/upcoming", "/profile", "/stats"].forEach(k => delete CACHE[k]);
+  return { undo: !untouched ? null : async () => {
+    await api(`/show/${id}/follow`, { body: { added_at: now.added_at || undefined } });
+    if (now.rating) await api(`/show/${id}/follow`, { body: { rating: now.rating } });
+    if (shelves.stopped.includes(now)) await api(`/show/${id}/follow`, { body: { archived: true } });
+  } };
+}
 async function libShowAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
   if (i < 0) return;
   const s = d[k][i];
   delete CACHE["/dashboard"]; delete CACHE["/upcoming"];
   if (b.dataset.a === "remove") {
-    d[k].splice(i, 1);
+    const gone = await removeShow(id, s.title);
+    if (!gone) return;
+    const at = libFind(d, id);
+    if (at[1] > -1) d[at[0]].splice(at[1], 1);
     libRedraw("shows", d, shelf);
-    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libPutBack("shows", d, shelf, s, {}, k, i));
+    if (!gone.undo) { toast(`Removed ${s.title}`); return; }
     undoToast(`Removed ${s.title}`, () => {
       d[k].splice(i, 0, s); libRedraw("shows", d, shelf);
-      api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => libResync("shows"));
+      gone.undo().catch(() => libResync("shows"));
     });
     return;
   }
