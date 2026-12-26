@@ -74,7 +74,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -313,8 +315,8 @@ private fun RoundIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
 private fun RecapTeaser(p: ProfilePayload, isMe: Boolean, open: (Int) -> Unit) {
     val year = p.recapYears.firstOrNull()
     val (title, detail, locked) = when {
-        year != null -> Triple("${if (isMe) "Your" else p.person.shortName + "'s"} $year in review", null, false)
-        isMe && p.recapSoon == true -> Triple("Your ${p.recapYear ?: LocalDate.now().year} in review",
+        year != null -> Triple("${if (isMe) "Your" else p.person.shortName + "'s"} $year Year in Review", null, false)
+        isMe && p.recapSoon == true -> Triple("Your ${p.recapYear ?: LocalDate.now().year} Year in Review",
             "Premieres ${MQTime.date(p.recapRelease)?.let { "${it.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${it.dayOfMonth}" } ?: "in December"}", true)
         else -> return
     }
@@ -418,7 +420,7 @@ fun StatsSection(s: Stats, adv: AdvancedStats?) {
             s.firstWatch?.let { f -> "First logged: ${f.title ?: ""}${f.watchedAt?.let { ", ${MQTime.medium(it)}" } ?: ""}" },
         )
         if (s.monthly.isNotEmpty()) ChartBlock("Month by month", s.monthly.map { it.count.toFloat() }, ends = MQTime.monthKeyLabel(s.monthly.first().ym) to MQTime.monthKeyLabel(s.monthly.last().ym), unit = "episodes")
-        s.heatmap?.takeIf { it.size == 7 }?.let { hm -> Group("The watch clock") { WatchClock(hm) } }
+        s.heatmap?.filter { it.size >= 3 && it[0] in 0..6 && it[1] in 0..23 && it[2] > 0 }?.ifEmpty { null }?.let { hm -> Group("The watch clock") { WatchClock(hm) } }
         if (s.topShows.isNotEmpty()) Group("Most watched") {
             val nav = LocalNav.current
             val max = s.topShows.maxOf { it.eps }.coerceAtLeast(1)
@@ -481,20 +483,25 @@ private fun HBars(title: String, rows: List<Pair<String, Int>>) {
     }
 }
 
-/** Day × hour heatmap. */
+private val weekdays = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+
+/** Weekday by hour, from the server's `[weekday, hour, count]` [cells]: brighter where you watch more. */
 @Composable
-private fun WatchClock(hm: List<List<Int>>) {
-    val max = hm.flatten().maxOrNull()?.coerceAtLeast(1) ?: 1
+private fun WatchClock(cells: List<List<Int>>) {
+    val peak = cells.maxBy { it[2] }
+    val counts = remember(cells) { cells.associate { (d, h, n) -> d * 24 + h to n } }
     val brass = C.brass; val empty = C.panelRaised
-    val days = listOf("S", "M", "T", "W", "T", "F", "S")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Column(verticalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.height(130.dp)) { days.forEach { Text(it, style = T.caption, color = C.inkMuted) } }
+    val height = with(LocalDensity.current) { T.caption.fontSize.toDp() } * 1.5f * 7   // each row fits its letter at any text size
+    Text("Busiest on ${weekdays[peak[0]]}s around ${(peak[1] + 11) % 12 + 1} ${if (peak[1] < 12) "AM" else "PM"}", style = T.caption, color = C.inkMuted)
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.height(height)) { weekdays.forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it.take(1), style = T.caption, color = C.inkMuted) } } }
         Column(Modifier.weight(1f)) {
-            Canvas(Modifier.fillMaxWidth().height(130.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(height)) {
                 val cw = size.width / 24; val ch = size.height / 7
-                hm.forEachIndexed { d, row -> row.forEachIndexed { h, v ->
-                    drawRoundRect(if (v > 0) brass.copy(alpha = 0.15f + 0.85f * v / max) else empty, Offset(h * cw + 1, d * ch + 1), Size(cw - 2, ch - 2), CornerRadius(2f))
-                } }
+                for (d in 0..6) for (h in 0..23) {
+                    val n = counts[d * 24 + h] ?: 0
+                    drawRoundRect(if (n > 0) brass.copy(alpha = 0.15f + 0.85f * n / peak[2]) else empty, Offset(h * cw + 1, d * ch + 1), Size(cw - 2, ch - 2), CornerRadius(2f))
+                }
             }
             Row { hourTicks.forEach { Text(it, style = T.caption, color = C.inkMuted, modifier = Modifier.weight(1f)) } }
         }

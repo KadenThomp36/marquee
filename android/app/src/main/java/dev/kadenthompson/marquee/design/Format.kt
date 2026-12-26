@@ -131,5 +131,6 @@ object LibraryFormat {
         else -> "$votes"
     }
 
-    fun one(d: Double) = String.format(Locale.getDefault(), "%.1f", d)
+    /** One decimal, or two below 0.1, so a small number never reads as nothing. */
+    fun one(d: Double) = String.format(Locale.getDefault(), if (d > 0 && d < 0.1) "%.2f" else "%.1f", d)
 }

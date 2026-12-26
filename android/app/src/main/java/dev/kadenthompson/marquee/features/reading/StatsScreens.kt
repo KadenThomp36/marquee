@@ -151,7 +151,8 @@ private fun MarqueeSign(s: BookStats) {
             val rate = if (f.unit == "pct") "${LibraryFormat.one(f.perDay ?: 0.0)}% a day" else "${LibraryFormat.one(f.perDay ?: 0.0)} pages a day"
             Triple("Finishing around", MQTime.short(f.date).ifEmpty { null }, "${f.days} day${if (f.days == 1) "" else "s"} at your recent $rate" + (f.hoursLeft?.let { ", about ${statDuration((it * 60).roundToInt())} left" } ?: ""))
         }
-        st?.readingState == ReadingState.READING -> Triple("No finish date yet", null,
+        // Nothing left to forecast on the last page, or where the story ends.
+        st?.readingState == ReadingState.READING && (st.fraction ?: 0.0) < 1 -> Triple("No finish date yet", null,
             // A pace but no forecast: the server leaves out dates past a year.
             if (s.pace.perDay != null && s.book.pages != null) "At your recent pace it’s more than a year away." else "A forecast appears after a few sittings in the last three weeks.")
         else -> return
@@ -299,7 +300,7 @@ fun BookBrowseScreen(by: String, name: String) {
                 }
                 if (b.unavailable == true) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(if (b.shelf.isEmpty()) "Hardcover didn’t answer. Try again in a bit." else "Hardcover didn’t answer, so only your own shelf is shown.") }
                 if (b.more.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "The rest of the series", count = "${b.more.size}") }
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "Rest of the series", count = "${b.more.size}") }
                     items(b.more.distinctBy { it.hcId }, key = { "m${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, r.year?.toString() ?: "", r.communityRating,
                         { nav.push(BookRoute(r.hcId, preview = true)) }, badge = if (b.isAuthor) null else SeriesPosition.label(r.seriesPos)) { st, undo ->
                         session.scope.launch {

@@ -73,6 +73,7 @@ data class Stats(
     val yearly: List<YearCount> = emptyList(),
     val topShows: List<TopShow> = emptyList(),
     val genres: List<NamedCount> = emptyList(),
+    /** `[weekday from Sunday, hour, count]` for each hour with something in it. */
     val heatmap: List<List<Int>>? = null,
     val heatYears: Map<String, List<List<Int>>>? = null,
     val streak: Streak = Streak(),
