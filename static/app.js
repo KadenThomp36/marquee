@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261226a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261226b";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -3280,8 +3280,10 @@ function renderBookStats(d) {
       <span class="bk-mq-d">${fmtDay(F.date)}</span>
       <span class="bk-mq-s">${F.days} day${F.days === 1 ? "" : "s"} at your recent ${F.unit === "pct" ? `${F.per_day}% a day` : `${F.per_day} pages a day`}${
         F.hours_left != null ? `, about ${rsDur(F.hours_left * 60)} of reading left` : ""}</span></div>`
-    : st.state === "reading" ? `<div class="bk-mq quiet"><span class="bk-mq-k">No finish date yet</span>
-      <span class="bk-mq-s">${P.per_day && b.pages ? "At your recent pace it’s more than a year away."
+    // nothing to forecast on the last page. Before it, a pace without a forecast means the
+    // server worked the date out and left it off for being over a year away
+    : st.state === "reading" && (st.fraction ?? 0) < 1 ? `<div class="bk-mq quiet"><span class="bk-mq-k">No finish date yet</span>
+      <span class="bk-mq-s">${P.per_day != null && b.pages ? "At your recent pace it’s more than a year away."
         : "A forecast appears after a few sittings in the last three weeks."}</span></div>` : "";
   const live = d.live ? `<div class="rd-livebar bk-live"><span class="rd-pulse"></span>
       <span class="rd-lb-t">Reading since ${fmtTime(d.live.started_at)}</span>
