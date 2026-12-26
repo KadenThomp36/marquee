@@ -305,12 +305,23 @@ class Watching(Server):
         self.assertEqual((a["next_ep"]["season"], a["next_ep"]["number"]), (1, 2))
         self.assertEqual(([x["id"] for x in h["up_to_date"]], [x["id"] for x in h["not_started"]]), ([2], [3]))
 
-    def test_specials_do_not_push_a_list_bar_past_the_end(self):
-        self.show(episodes=((0, 1), (1, 1)))
-        self.sql("INSERT INTO watches VALUES(1,7,0,1,'2020-01-01'),(1,7,1,1,'2020-01-02')")
+    def test_every_screen_counts_the_same_episodes(self):
+        """Aired regular episodes: not specials, not ones to come, not ones TMDB renumbered away."""
+        self.show(episodes=((0, 1), (1, 1), (1, 2)))
+        self.sql("INSERT INTO episodes(show_id,season,number,air_date) VALUES(7,1,3,?),(7,1,4,NULL)", day(3))
+        self.sql("INSERT INTO users(id,username,pass) VALUES(2,'bo','x')")
+        self.sql("INSERT INTO follows(user_id,show_id,added_at,archived) VALUES(1,7,'a',0),(2,7,'a',0)")
+        for s, n in ((0, 1), (1, 1), (1, 3), (1, 9)):
+            self.sql("INSERT INTO watches VALUES(1,7,?,?,'2020-01-01T20:00:00')", s, n)
         with main.db() as con:
             row = main.list_item_row(con, {"item_type": "show", "item_id": 7, "added_at": "a"}, 1)
-        self.assertEqual((row["watched"], row["total"]), (1, 1))
+            card = main.show_summary(con, 1, 7)
+        grid = main.watched_grid("me", "shows", 24, 0, self.user)["items"][0]
+        shelf = main.shows_library(self.user)["watching"][0]
+        house = main.shows_library({"id": 2})["watchlist"][0]["household"][0]
+        self.assertEqual({(row["watched"], row["total"]), (card["watched"], card["aired"]), (grid["watched"], grid["aired"]),
+                          (shelf["watched"], shelf["aired"]), (house["watched"], 2)}, {(1, 2)})
+        self.assertEqual(main.compute_stats(1)["completion"]["in_progress"], 1)
 
     def test_opening_the_app_does_not_need_the_write_lock(self):
         self.show()
@@ -332,8 +343,25 @@ class Watching(Server):
         self.sql("INSERT INTO review_replies(review_id,user_id,body) VALUES(9,3,'hm')")
         self.patch("deliver_push", mock.Mock())
         main.post_reply(9, {"id": 2, "username": "bo"}, {"body": "yes"})
-        self.assertEqual([r["title"] for r in self.sql("SELECT title FROM notifications ORDER BY user_id")],
-                         ["bo replied to your review of Lost S1E2", "bo replied to a review of Lost S1E2"])
+        self.assertEqual([tuple(r) for r in self.sql("SELECT title, body FROM notifications ORDER BY user_id")],
+                         [("bo replied to your review of Lost", "Season 1, episode 2"),
+                          ("bo replied to a review of Lost", "Season 1, episode 2")])
+
+    def test_airing_notices_spell_the_episode_out(self):
+        self.show(air=day(1))
+        self.sql("INSERT INTO follows(user_id,show_id,added_at,archived) VALUES(1,7,'a',0)")
+        self.sql("INSERT INTO watches VALUES(1,7,9,9,'2020-01-01')")
+        self.sql("INSERT INTO notif_prefs(user_id,type,enabled) VALUES(1,'airing',1)")
+        self.patch("deliver_push", mock.Mock())
+        with main.db() as con:
+            main.scan_airing(con)
+        self.assertEqual(tuple(self.sql("SELECT title, body, link FROM notifications ORDER BY id")[0]),
+                         ("Lost airs tomorrow", "Season 1, episode 1: E", "show/7/e/1/1"))
+
+    def test_the_bell_can_ask_for_just_the_count(self):
+        self.sql("INSERT INTO notifications(user_id,title,read_at) VALUES(1,'a',NULL),(1,'b','x'),(1,'c',NULL)")
+        self.assertEqual(main.list_notifications(self.user, 0), {"unread": 2, "items": []})
+        self.assertEqual(len(main.list_notifications(self.user)["items"]), 3)
 
     def test_push_never_goes_to_this_machine(self):
         for url, ok in (("https://fcm.googleapis.com/x", True), ("https://ntfy.example.ts.net/up", True),

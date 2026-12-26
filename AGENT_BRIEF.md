@@ -60,6 +60,11 @@ is expected to feel designed, not generated.
 - **Endpoints:** `@app.get("/api/...")` / `@app.post(...)`. Auth via
   `user=Depends(current_user)` (returns the row; has `user["id"]`, `user["username"]`,
   `user["is_admin"]`). Admin-only: `Depends(admin_user)`.
+  Write handlers as plain `def`, never `async def`: they run on worker threads, so waiting
+  on SQLite or another service doesn't stall everyone. Take a JSON body with
+  `body=Depends(json_body)` (always a dict; bad JSON is a 400 before you're called).
+- **Read-then-write:** use `db(write=True)`, which takes the write lock first, and never call
+  another service inside it, or after your first write in a plain `db()`.
 - **DB access:** `with db() as con:` (a context manager returning a `sqlite3.Connection`
   with `row_factory=sqlite3.Row`). Look at an existing endpoint (e.g. `stats()` ~1747,
   `get_lists()` ~420, `get_profile()` ~350) and copy the shape exactly.

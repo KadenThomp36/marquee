@@ -1619,15 +1619,15 @@ def watched_grid(username: str, kind: str, limit: int = 24, offset: int = 0,
         else:
             total = con.execute("""SELECT COUNT(DISTINCT show_id) c FROM watches
                 WHERE user_id=? AND season>0""", (uid,)).fetchone()["c"]
-            rows = con.execute("""SELECT s.id, s.title, s.poster, s.year, s.status,
-                    COUNT(*) AS watched, MAX(w.watched_at) AS last_watched,
+            rows = con.execute(f"""SELECT s.id, s.title, s.poster, s.year, s.status,
+                    {aired_watched("w.user_id", "s.id")} AS watched, MAX(w.watched_at) AS last_watched,
                     (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.season>0
                        AND e.air_date IS NOT NULL AND e.air_date<=?) AS aired,
                     (SELECT rating FROM follows f WHERE f.user_id=? AND f.show_id=s.id) AS rating
                 FROM watches w JOIN shows s ON s.id=w.show_id
                 WHERE w.user_id=? AND w.season>0
                 GROUP BY s.id ORDER BY last_watched DESC LIMIT ? OFFSET ?""",
-                (today(), uid, uid, limit, offset)).fetchall()
+                (today(), today(), uid, uid, limit, offset)).fetchall()
             items = [{"type": "show", "id": r["id"], "title": r["title"], "poster": r["poster"],
                       "year": r["year"], "rating": r["rating"], "watched": r["watched"],
                       "aired": r["aired"], "ended": (r["status"] or "").lower() in ENDED_STATUSES,
@@ -1790,6 +1790,15 @@ def serve_banner(fn: str):
 
 # ---------------------------------------------------------------- lists
 
+def aired_watched(uid_sql, show_sql):
+    """SQL counting the aired regular episodes of a show someone has watched. Every "12 of 36"
+    counts against what has aired, so the 12 leaves out specials, episodes marked early
+    and ones TMDB has since renumbered. Binds today()."""
+    return f"""(SELECT COUNT(*) FROM watches aw JOIN episodes ae ON ae.show_id=aw.show_id
+        AND ae.season=aw.season AND ae.number=aw.number
+        WHERE aw.user_id={uid_sql} AND aw.show_id={show_sql} AND aw.season>0 AND ae.air_date<=?)"""
+
+
 def list_item_row(con, it, uid):
     """One list item, with the viewer's watch progress + dates so the list can show
     progress bars, an 'ended' badge, and offer watch-based sorting."""
@@ -1802,11 +1811,11 @@ def list_item_row(con, it, uid):
         row = {"type": "show", "id": s["id"], "title": s["title"], "poster": s["poster"],
                "year": s["year"], "added_at": it["added_at"],
                "ended": (s["status"] or "").lower() in ENDED_STATUSES}
-        row["total"] = con.execute(
-            "SELECT COUNT(*) c FROM episodes WHERE show_id=? AND season>0", (s["id"],)).fetchone()["c"]
-        # specials aren't in the total, so they don't count towards it either
-        w = con.execute("""SELECT COALESCE(SUM(season>0),0) c, MIN(watched_at) f, MAX(watched_at) l
-            FROM watches WHERE user_id=? AND show_id=?""", (uid, s["id"])).fetchone()
+        row["total"] = con.execute("""SELECT COUNT(*) c FROM episodes
+            WHERE show_id=? AND season>0 AND air_date<=?""", (s["id"], today())).fetchone()["c"]
+        w = con.execute(f"""SELECT {aired_watched("?1", "?2").replace("?)", "?3)")} c,
+            MIN(watched_at) f, MAX(watched_at) l
+            FROM watches WHERE user_id=?1 AND show_id=?2""", (uid, s["id"], today())).fetchone()
         f = con.execute("SELECT archived FROM follows WHERE user_id=? AND show_id=?",
                         (uid, s["id"])).fetchone()
         row.update({"watched": w["c"], "first_watched": w["f"], "last_watched": w["l"],
@@ -2409,15 +2418,19 @@ def review_link(item_type, item_id):
     return f"show/{item_id}"
 
 
-def _item_title(con, item_type, item_id):
-    """What a review is about, by name: "Severance S1E4" for an episode."""
+def episode_words(season, number):
+    return f"Special {number}" if season == 0 else f"Season {season}, episode {number}"
+
+
+def _review_subject(con, item_type, item_id):
+    """What a review is about: (title or None, "Season 1, episode 4" for an episode else "")."""
+    where = ""
     if item_type == "episode":
-        show_id, season, number = split_episode_id(item_id)
-        s = con.execute("SELECT title FROM shows WHERE id=?", (show_id,)).fetchone()
-        return f"{s['title']} S{season}E{number}" if s and s["title"] else None
+        item_id, season, number = split_episode_id(item_id)
+        item_type, where = "show", episode_words(season, number)
     tbl = {"show": "shows", "movie": "movies", "book": "books", "manga": "manga", "game": "games"}.get(item_type)
     r = tbl and con.execute(f"SELECT title FROM {tbl} WHERE id=?", (item_id,)).fetchone()
-    return r["title"] if r else None
+    return (r["title"] if r else None), where
 
 
 def _actor_name(actor):
@@ -2434,11 +2447,12 @@ def notify_reply(review_id, rv, actor):
                              (review_id,)).fetchall():
             if x["user_id"] != actor["id"]:
                 recips.add(x["user_id"])
-        link, about = review_link(rv["item_type"], rv["item_id"]), _item_title(con, rv["item_type"], rv["item_id"])
+        link = review_link(rv["item_type"], rv["item_id"])
+        about, where = _review_subject(con, rv["item_type"], rv["item_id"])
         of = f" of {about}" if about else ""
         for uid in recips:
             whose = "your" if uid == rv["user_id"] else "a"
-            push_notif(con, uid, "reply", f"{_actor_name(actor)} replied to {whose} review{of}", "", link)
+            push_notif(con, uid, "reply", f"{_actor_name(actor)} replied to {whose} review{of}", where, link)
 
 
 def notify_new_review(item_type, item_id, actor):
@@ -2461,11 +2475,11 @@ def notify_new_review(item_type, item_id, actor):
         else:
             rows = con.execute("SELECT DISTINCT user_id FROM watches WHERE show_id=?", (item_id,)).fetchall()
         verb = "read" if item_type in ("book", "manga") else "played" if item_type == "game" else "watched"
-        about = _item_title(con, item_type, item_id) or f"something you {verb}"
-        link, title = review_link(item_type, item_id), f"{_actor_name(actor)} reviewed {about}"
+        about, where = _review_subject(con, item_type, item_id)
+        link, title = review_link(item_type, item_id), f"{_actor_name(actor)} reviewed {about or f'something you {verb}'}"
         for r in rows:
             if r["user_id"] != actor["id"]:
-                push_notif(con, r["user_id"], "comment", title, "", link)
+                push_notif(con, r["user_id"], "comment", title, where, link)
 
 
 def notify_auto_tracked(con, new_watches):
@@ -2481,15 +2495,15 @@ def notify_auto_tracked(con, new_watches):
         name = row["title"] if row else "a show"
         if len(lst) == 1:
             s, n = lst[0]
-            push_notif(con, uid, "plex", f"Marked {name} S{s}E{n} as watched", "You played it on Plex",
+            push_notif(con, uid, "plex", f"Marked {name} as watched", f"{episode_words(s, n)}, played on Plex",
                        f"show/{show}/e/{s}/{n}")
         else:
             push_notif(con, uid, "plex", f"Marked {len(lst)} episodes of {name} as watched",
-                       "You played them on Plex", f"show/{show}")
+                       "Played on Plex", f"show/{show}")
     for uid, mid in movies:
         row = con.execute("SELECT title FROM movies WHERE id=?", (mid,)).fetchone()
         push_notif(con, uid, "plex", f"Marked {row['title'] if row else 'a movie'} as watched",
-                   "You played it on Plex", f"movie/{mid}")
+                   "Played on Plex", f"movie/{mid}")
 
 
 def scan_airing(con):
@@ -2517,7 +2531,7 @@ def scan_airing(con):
                 what = "premieres" if e["season"] == 1 else f"season {e['season']} premieres"
                 push_notif(con, uid, "new_season" if ns_en else "airing",
                            f"{sname} {what} {fmt_when(e['air_date'])}",
-                           "It's on your watchlist", f"show/{f['show_id']}",
+                           "On your watchlist", f"show/{f['show_id']}",
                            dedup=f"newseason:{f['show_id']}:{e['season']}")
             continue
         if en:
@@ -2530,8 +2544,8 @@ def scan_airing(con):
                     WHERE show_id=? AND air_date=? AND season>0 ORDER BY season, number""",
                     (f["show_id"], target)).fetchall():
                     when = "today" if d == 0 else ("tomorrow" if d == 1 else f"in {d} days")
-                    push_notif(con, uid, "airing", f"{sname} S{e['season']}E{e['number']} airs {when}",
-                               e["title"] or "", f"show/{f['show_id']}/e/{e['season']}/{e['number']}",
+                    push_notif(con, uid, "airing", f"{sname} airs {when}",
+                               episode_words(e["season"], e["number"]) + (f": {e['title']}" if e["title"] else ""), f"show/{f['show_id']}/e/{e['season']}/{e['number']}",
                                dedup=f"airing:{f['show_id']}:{e['season']}:{e['number']}:{d}")
         if ns_en:
             for e in con.execute("""SELECT season, air_date FROM episodes
@@ -2579,10 +2593,13 @@ def notif_scan():
 
 
 @app.get("/api/notifications")
-def list_notifications(user=Depends(current_user)):
+def list_notifications(user=Depends(current_user), limit: int = 60):
+    """The newest `limit` notifications (60 at most) and how many are unread. ?limit=0 is the
+    bell's poll: the same shape with no items."""
+    limit = max(0, min(limit, 60))
     with db() as con:
-        rows = con.execute("SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 60",
-                           (user["id"],)).fetchall()
+        rows = con.execute("SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT ?",
+                           (user["id"], limit)).fetchall() if limit else []
         unread = con.execute("SELECT COUNT(*) c FROM notifications WHERE user_id=? AND read_at IS NULL",
                             (user["id"],)).fetchone()["c"]
     return {"unread": unread, "items": [
@@ -2946,12 +2963,11 @@ def enrich_show_cards(con, uid, items):
     hh = {}
     for r in con.execute(f"""
         SELECT f.show_id, f.user_id, f.archived, f.rating,
-          (SELECT COUNT(*) FROM watches w WHERE w.user_id=f.user_id AND w.show_id=f.show_id
-             AND w.season>0) AS watched,
+          {aired_watched("f.user_id", "f.show_id")} AS watched,
           (SELECT w.season || ':' || w.number FROM watches w WHERE w.user_id=f.user_id
              AND w.show_id=f.show_id AND w.season>0 ORDER BY w.season DESC, w.number DESC
              LIMIT 1) AS last_ep
-        FROM follows f WHERE f.show_id IN ({_ph(ids)}) AND f.user_id<>?""", (*ids, uid)):
+        FROM follows f WHERE f.show_id IN ({_ph(ids)}) AND f.user_id<>?""", (t, *ids, uid)):
         if r["user_id"] not in people:
             continue
         hh.setdefault(r["show_id"], []).append({**people[r["user_id"]],
@@ -7159,18 +7175,19 @@ def compute_stats(uid):
 
         # completion buckets over followed shows
         comp = {"finished": 0, "in_progress": 0, "up_to_date": 0, "dropped": 0, "not_started": 0}
-        for r in con.execute("""
+        for r in con.execute(f"""
             SELECT f.archived, s.status,
               (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.season>0
                  AND e.air_date IS NOT NULL AND e.air_date<=date('now','localtime')) aired,
               (SELECT COUNT(*) FROM watches w WHERE w.user_id=f.user_id AND w.show_id=s.id
-                 AND w.season>0) watched
-            FROM follows f JOIN shows s ON s.id=f.show_id WHERE f.user_id=?""", (uid,)):
+                 AND w.season>0) watched,
+              {aired_watched("f.user_id", "s.id")} watched_aired
+            FROM follows f JOIN shows s ON s.id=f.show_id WHERE f.user_id=?""", (today(), uid)):
             if r["archived"]:
                 comp["dropped"] += 1
             elif r["watched"] == 0:
                 comp["not_started"] += 1
-            elif r["watched"] >= r["aired"]:
+            elif r["watched_aired"] >= r["aired"]:
                 comp["finished" if r["status"] in ("Ended", "Canceled") else "up_to_date"] += 1
             else:
                 comp["in_progress"] += 1
