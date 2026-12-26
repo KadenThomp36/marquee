@@ -81,7 +81,9 @@ async function api(path, opts = {}) {
     let msg = "";
     try { msg = (await r.json()).detail || ""; } catch {}
     if (typeof msg !== "string") msg = "";
-    if (!msg || r.status >= 500) msg = r.status === 502 || r.status === 503
+    // 502 to 504 with words of its own is Marquee saying which outside service let it down.
+    // Without any, it's the proxy, answering while Marquee restarts
+    if (!msg || r.status === 500) msg = r.status === 502 || r.status === 503
       ? "Marquee is restarting. Try again in a moment." : "Something went wrong on the server";
     if (!opts.quiet) toast(msg);
     const err = new Error(msg); err.status = r.status; throw err;
@@ -887,7 +889,7 @@ function errorScreen(e) {
       <h2>${offline ? "You’re offline" : e.status === 404 ? "Nothing here" : "Couldn’t load this"}</h2>
       <p>${offline ? "Marquee can’t reach the server right now."
         : e.status === 404 ? "It may have been removed."
-        : e.status >= 500 || !e.status ? "Something went wrong on the server. Try again in a moment."
+        : e.status === 500 || !e.status ? "Something went wrong on the server. Try again in a moment."
         : esc(e.message)}</p>
       ${e.status === 404 ? `<a class="btn pri" href="#/">Back to Watch Next</a>` : `<button class="btn pri" id="retry">Try again</button>`}</div>`;
   if (!$("#retry")) return;
@@ -2281,7 +2283,7 @@ function libWhen(kind, it) {
   if (kind === "movies") return it.release_date && it.release_date > nowStamp().slice(0, 10)
     ? `<span class="lr-when">Out ${shortDay(it.release_date)}</span>` : "";
   if (!it.aired && it.next_air) return `<span class="lr-when">Premieres ${shortDay(it.next_air)}</span>`;
-  if (it.next_air) return `<span class="lr-when">New ep ${shortDay(it.next_air)}</span>`;
+  if (it.next_air) return `<span class="lr-when">New episode ${shortDay(it.next_air)}</span>`;
   return "";
 }
 /* the big right-hand action: start / next episode / seen it — never on top of the art */
@@ -2320,7 +2322,7 @@ function libTile(kind, it, shelf) {
   const sub = kind === "movies"
     ? (shelf === "watched" && it.watched_at ? fmtDate(it.watched_at.slice(0, 10)) : [it.prov && it.prov.name, hm(it.runtime) || it.year].filter(Boolean).join(GAP))
     : shelf === "watchlist" ? [it.prov ? it.prov.name : it.network, hrs(it.total_min)].filter(Boolean).join(GAP)
-    : shelf === "caught_up" ? (it.next_air ? `New ep ${shortDay(it.next_air)}` : "Up to date")
+    : shelf === "caught_up" ? (it.next_air ? `New episode ${shortDay(it.next_air)}` : "Up to date")
     : shelf === "finished" ? `${it.watched} episode${it.watched === 1 ? "" : "s"}`
     : it.next_ep ? `${sxe(it.next_ep.season, it.next_ep.number)}${GAP}${it.remaining} left` : `${it.watched} / ${it.aired}`;
   const bar = kind === "shows" && (shelf === "watching" || shelf === "stopped") && it.aired;
@@ -2464,10 +2466,10 @@ function libSheet(kind, d, id, act) {
     rows.push(`<button class="sortopt" data-x="punch"><span>Mark ${sxe(ep.season, ep.number)} watched</span>${I.check}</button>`);
   if (kind === "movies" && k === "watchlist")
     rows.push(`<button class="sortopt" data-x="watched"><span>Mark watched</span>${I.check}</button>`);
-  rows.push(`<button class="sortopt" data-x="list"><span>Add to a list</span>${I.listadd}</button>`);
+  rows.push(`<button class="sortopt" data-x="list"><span>Add to list</span>${I.listadd}</button>`);
   rows.push(`<button class="sortopt" data-x="open"><span>Open ${kind === "shows" ? "show" : "movie"}</span>${I.chevS}</button>`);
   if (kind === "movies" || k === "watchlist")
-    rows.push(`<button class="sortopt danger" data-x="remove"><span>${kind === "movies" ? "Remove from Library" : it.last_watched ? "Remove show and watch history" : "Remove from watchlist"}</span>${I.trash}</button>`);
+    rows.push(`<button class="sortopt danger" data-x="remove"><span>${kind === "movies" ? "Remove from library" : it.last_watched ? "Remove show and watch history" : "Remove from watchlist"}</span>${I.trash}</button>`);
   const s = sheet(`<div class="lsh-head"><img src="${POSTER(it.poster)}" alt=""><div><div class="sh-t">${esc(it.title)}</div>
       <div class="hint">${libMeta(kind, it, k)}</div></div></div><div class="sortopts">${rows.join("")}</div>`, { cls: "editor" });
   s.el.addEventListener("click", e => {
@@ -4089,8 +4091,8 @@ function renderReadingStats(d, animate = true) {
     <div class="sub-h" style="margin-top:26px">${name}</div>
     <div class="tiles ${rv}">
       ${tile("big", `${T.month.toLocaleString()}<small class="unit">${unit}</small>`,
-        "in the last 30 days", `${T.week} in the last 7 days, ${T.all.toLocaleString()} all-time`)}
-      ${tile("", s.finished.year, `finished this year`, `${s.finished.all} all-time, ${s.reading_now} in progress`)}
+        "in the last 30 days", `${T.week} in the last 7 days, ${T.all.toLocaleString()} all time`)}
+      ${tile("", s.finished.year, `finished this year`, `${s.finished.all} all time, ${s.reading_now} in progress`)}
       ${tile("", `${s.streak.current}<small class="unit">day${s.streak.current === 1 ? "" : "s"}</small>`, "reading streak", `Best was ${s.streak.longest}`)}
       ${s.pace ? tile("", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
           s.avg_session_min ? `${s.avg_session_min} min a session` : "")
@@ -4407,7 +4409,7 @@ function renderGameStats(d, animate = true) {
     ${!T.games ? `<div class="empty">Nothing played yet. Log a session or link an account to see your hours here.</div>` : `
     <div class="tiles ${rv}">
       ${tile("big", hrsUnit(T.minutes), "hours played", `${gmHrs(T.minutes_26w)} in the last six months`)}
-      ${tile("", T.finished_year, "beaten this year", `${T.finished} all-time${T.completed ? `, ${T.completed} at 100%` : ""}`)}
+      ${tile("", T.finished_year, "beaten this year", `${T.finished} all time${T.completed ? `, ${T.completed} at 100%` : ""}`)}
       ${tile("", T.games, "games on the shelf", "")}
       ${tile("", hrsUnit(d.weeks.slice(-4).reduce((a, w) => a + w.minutes, 0)), "last 4 weeks",
         `${gmHrs(d.weeks.slice(-1)[0].minutes)} this week`)}
@@ -4835,7 +4837,7 @@ function gmAdminHTML(g) {
   if (!g) return "";
   const devKey = g.riot_key_at && (Date.now() - new Date(g.riot_key_at)) > 20 * 3600e3;
   return `<div class="toggle-row sm-admin gm-admin"><span>Video games
-      <span class="hint">IGDB runs the catalogue. Riot and Steam keys let people link their accounts.${devKey ? " <b class=\"amb\">The Riot key is over 20 hours old. A development key has expired by now.</b>" : ""}</span></span>
+      <span class="hint">IGDB runs the catalog. Riot and Steam keys let people link their accounts.${devKey ? " <b class=\"amb\">The Riot key is over 20 hours old. A development key has expired by now.</b>" : ""}</span></span>
     <span class="sm-admin-pick cal-admin">
       <input id="gaigid" placeholder="IGDB client ID" value="${esc(g.igdb_client_id || "")}" autocapitalize="none" spellcheck="false">
       <input id="gaigsec" type="password" placeholder="${g.igdb_secret ? `client secret (${esc(g.igdb_secret)})` : "IGDB client secret"}" autocomplete="new-password">
@@ -4893,17 +4895,17 @@ function renderLists(d, animate = true) {
       <div class="vis-choice" id="vc">
         <button type="button" class="vis-opt on" data-vis="private">
           <span class="vis-ic">${I.lock}</span>
-          <span class="vis-txt"><b>Private</b><i>Only you can see this list</i></span>
+          <span class="vis-txt"><b>Private</b><i>Only you can see this list.</i></span>
           <span class="vis-dot"></span>
         </button>
         <button type="button" class="vis-opt" data-vis="public">
           <span class="vis-ic">${I.globe}</span>
-          <span class="vis-txt"><b>Public</b><i>Household members can see it on your profile</i></span>
+          <span class="vis-txt"><b>Public</b><i>Household members can see this on your profile.</i></span>
           <span class="vis-dot"></span>
         </button>
         <button type="button" class="vis-opt" data-vis="collab">
           <span class="vis-ic">${I.users}</span>
-          <span class="vis-txt"><b>Collaborative</b><i>Everyone in the household can add &amp; remove titles</i></span>
+          <span class="vis-txt"><b>Collaborative</b><i>Household members can see it and add or remove titles.</i></span>
           <span class="vis-dot"></span>
         </button>
       </div>
@@ -4990,7 +4992,7 @@ function tmdbPicker(q, res, active = () => true) {
 // search-and-add sheet for putting titles onto a list (used by owners + collaborators)
 function listAddSheet(listId, onDone) {
   const s = sheet(`<div class="sh-t">Add titles</div>
-    <div class="fav-search"><input id="lq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
+    <div class="fav-search"><input id="lq" placeholder="Search shows and movies…" autocapitalize="none" autocomplete="off"></div>
     <div id="lres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>
     <button class="btn ghost" data-v="done">Done</button>`, { cls: "favpicker" });
   const q = $("#lq", s.el), res = $("#lres", s.el);
@@ -5553,13 +5555,13 @@ function favPicker(onDone) {
   // readers can also pin books / manga — picked from their own shelf (a book only
   // exists in Marquee once it's on someone's shelf, so search would dead-end)
   const f = (ME && ME.features) || {};
-  const modes = [["screen", "Shows & movies"], ...(f.books ? [["book", "Books"]] : []),
+  const modes = [["screen", "Shows and movies"], ...(f.books ? [["book", "Books"]] : []),
     ...(f.manga ? [["manga", "Manga"]] : [])];
   let mode = "screen", shelf = null;
   const s = sheet(`<div class="sh-t">Add a favorite</div>
     ${modes.length > 1 ? `<div class="tabs fav-modes">${modes.map(([m, l]) =>
       `<button data-m="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
-    <div class="fav-search"><input id="fq" placeholder="Search shows & movies…" autocapitalize="none" autocomplete="off"></div>
+    <div class="fav-search"><input id="fq" placeholder="Search shows and movies…" autocapitalize="none" autocomplete="off"></div>
     <div id="fres" class="fav-results"><div class="fav-hint">Type to search TMDB.</div></div>`, { cls: "favpicker" });
   const q = $("#fq", s.el), res = $("#fres", s.el);
   const search = tmdbPicker(q, res, () => mode === "screen");
@@ -5584,7 +5586,7 @@ function favPicker(onDone) {
   $$(".fav-modes button", s.el).forEach(b => b.onclick = async () => {
     mode = b.dataset.m;
     $$(".fav-modes button", s.el).forEach(x => x.classList.toggle("on", x === b));
-    q.placeholder = mode === "screen" ? "Search shows & movies…" : `Filter your ${mode === "book" ? "books" : "manga"}…`;
+    q.placeholder = mode === "screen" ? "Search shows and movies…" : `Filter your ${mode === "book" ? "books" : "manga"}…`;
     if (mode === "screen") { search(true); return; }
     shelfFailed = false;
     res.innerHTML = shelfHTML();
@@ -5702,7 +5704,7 @@ function profileReadingHTML(d, me, first) {
       return `${both ? `<div class="sub-h">${name}</div>` : ""}<div class="empty prd-empty">No ${unit} logged yet.</div>`;
     return `${both ? `<div class="sub-h">${name}</div>` : ""}
       <div class="tiles prd-tiles">
-        ${tile("", s.finished.year, "finished this year", `${s.finished.all} all-time, ${s.reading_now} in progress`)}
+        ${tile("", s.finished.year, "finished this year", `${s.finished.all} all time, ${s.reading_now} in progress`)}
         ${tile("", `${yr.toLocaleString()}<small class="unit">${unit}</small>`, "last 12 months",
           `${T.month.toLocaleString()} in the last 30 days`)}
         ${tile("", `${s.streak.current}<small class="unit">${s.streak.current === 1 ? "day" : "days"}</small>`,
@@ -5994,7 +5996,7 @@ routes.inbox = async () => {
   if (!data) return;
   const host = $("#nlist"); if (!host) return;
   if (!data.items.length)
-    host.innerHTML = `<div class="empty">Replies to your reviews and news about your shows appear here. <a class="tlink" href="#/settings/notifications">Choose what you hear about</a></div>`;
+    host.innerHTML = `<div class="empty">Replies to your reviews and news about your shows appear here. <a class="tlink" href="#/settings/notifications">Choose what you’re notified about</a></div>`;
   else
     host.innerHTML = data.items.map(n => `
       <a class="notif ${n.read ? "" : "unread"}" href="#/${n.link || ""}">
@@ -6179,7 +6181,7 @@ routes.search = () => {
   // one search box for everything you track: TV/film from TMDB, and — for people who
   // read — books (Hardcover) and manga (AniList) in the same results
   const f = ME.features || {};
-  const kinds = [["all", "All"], ["screen", "Shows & movies"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
+  const kinds = [["all", "All"], ["screen", "Shows and movies"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
     ...(f.games ? [["games", "Games"]] : [])];
   let SF = kinds.some(([k]) => k === part(2)) ? part(2) : "all";
   // Each source answers at its own pace (TMDB in ~200 ms, Hardcover/AniList can take a
@@ -6188,7 +6190,7 @@ routes.search = () => {
   // Answers are kept per query so backspacing is instant, and a newer keystroke cancels
   // the requests of the one before so they don't hog the browser's connections.
   const SRC = [
-    { k: "screen", on: true, path: "/search", title: "Shows & movies", more: null, tile: posterTile },
+    { k: "screen", on: true, path: "/search", title: "Shows and movies", more: null, tile: posterTile },
     { k: "books", on: !!f.books, path: "/books/search", title: "Books", more: "books", tile: x => readTile(x, "book") },
     { k: "manga", on: !!f.manga, path: "/manga/search", title: "Manga", more: "manga", tile: x => readTile(x, "manga") },
     { k: "games", on: !!f.games, path: "/games/search", title: "Games", more: "games", tile: gameTile }];
@@ -6745,7 +6747,7 @@ function statsSection(d) {
       ${lineChart(months, mVals, { yearMarks: true, series: "watched", labelFmt: monLabel, valFmt: v => v + (v === 1 ? " watch" : " watches") })}</div>
 
     <div class="chart reveal"><div class="ch-head"><h3>Your watching life</h3></div>
-      <div class="sub">Episodes per year</div>
+      <div class="sub">Episodes a year</div>
       ${lineChart(d.yearly.map(y => y.y), d.yearly.map(y => y.c), { series: "episodes", valFmt: v => v.toLocaleString() + " episodes" })}</div>
 
     <div class="chart reveal"><div class="ch-head"><h3>The watch clock</h3>
@@ -6795,7 +6797,7 @@ function advancedSection(a) {
       ${has("actors") ? `<div class="chart"><h3>Most-watched faces</h3><div class="sub">Titles watched</div>
         ${rankBars(a.actors.map(p => ({ name: p.name, img: p.img, v: p.shows + p.movies,
           label: [p.shows ? p.shows + " show" + (p.shows > 1 ? "s" : "") : "", p.movies ? p.movies + " movie" + (p.movies > 1 ? "s" : "") : ""].filter(Boolean).join(", ") })), { face: true, hue: "pink" })}</div>` : ""}
-      ${has("directors") ? `<div class="chart"><h3>Creators &amp; directors</h3>
+      ${has("directors") ? `<div class="chart"><h3>Creators and directors</h3>
         ${rankBars(a.directors.map(n => ({ name: n.name, v: n.count, label: n.count + " title" + (n.count > 1 ? "s" : "") })), { hue: "aqua" })}</div>` : ""}
     </div>` : "";
   const country = has("countries") ? `
@@ -7263,7 +7265,7 @@ const BRQ_STATE = {
   done: ["ok", "In Calibre", ""],
   pick: ["warn", "Choose a copy", ""],
   failed: ["bad", "Couldn't get it", ""],
-  cancelled: ["off", "Cancelled", ""],
+  cancelled: ["off", "Canceled", ""],
 };
 async function brqEnabled() {
   if (BRQ_ON === null) { try { BRQ_ON = !!(await api("/book-requests/config", { quiet: true })).enabled; } catch { return false; } }
@@ -7298,7 +7300,7 @@ async function brqAct(rid, act, after) {
   if (act === "details") return brqDetailSheet(rid, after);
   try {
     await api(`/book-requests/${rid}/${act}`, { method: "POST", body: {} });
-    toast(act === "cancel" ? "Request cancelled" : "Looking for copies again");
+    toast(act === "cancel" ? "Request canceled" : "Looking for copies again");
   } catch {}
   after && after();
 }
@@ -7383,7 +7385,7 @@ async function mountBookRequest(slot, bookId) {
       } catch (err) {
         b.disabled = false; b.innerHTML = `${BRQ_ICO}<span>Request ebook</span>`;
         slot.insertAdjacentHTML("beforeend", `<span class="rq-live bad"><span class="rq-live-t"><span class="brq-dot"></span>
-          <b>${esc(err.message || "Couldn't request it.")}</b></span><span class="rq-live-acts"><a href="#/requests">Search for it instead</a></span></span>`);
+          <b>${esc(err.message || "Couldn't request it.")}</b></span><span class="rq-live-acts"><a href="#/requests">Search for it</a></span></span>`);
       }
     };
     return;
@@ -7567,7 +7569,7 @@ async function brqDetailSheet(rid, after) {
     a.disabled = true;
     try {
       await api(`/book-requests/${rid}/${what}`, { method: "POST", body: {} });
-      toast({ delete: "Request deleted", cancel: "Download cancelled", retry: "Looking for another copy" }[what]);
+      toast({ delete: "Request deleted", cancel: "Download canceled", retry: "Looking for another copy" }[what]);
       sh.close(); after && after();
     } catch { a.disabled = false; }
   });
@@ -7588,7 +7590,7 @@ function pollImport(elId, missWord, done) {
     try { s = await api("/import/status", { quiet: true }); } catch { return; }
     if (!ME) { clearInterval(poll); return; }
     const miss = s.errors?.length ? `, ${s.errors.length} ${missWord}` : "";
-    say(s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}${s.waiting ? ". Paused until the catalogue answers again." : ""}`
+    say(s.state === "running" ? `${s.done || 0} of ${s.total || "?"} imported${miss}${s.waiting ? ". Paused until the catalog answers again." : ""}`
       : s.state === "done" ? `Finished${miss}`
       : s.error || (s.state === "idle" ? "The import stopped before it finished. Import the same file again." : "That file couldn’t be imported."));
     if (s.state !== "running") { clearInterval(poll); done(s.state); }
@@ -8400,7 +8402,7 @@ function celeShow(c, done) {
         `<span><b>${v}</b>${l}</span>`).join("")}</div>
       <div class="cele-nth">${P.nth}</div>
       <div class="cele-acts">
-        <button class="btn pri" data-a="ok">Nice</button>
+        <button class="btn pri" data-a="ok">Take a bow</button>
         <a class="btn" href="${P.href}" data-a="go">${P.go}</a>
       </div>
       <div class="cele-timer"></div>
