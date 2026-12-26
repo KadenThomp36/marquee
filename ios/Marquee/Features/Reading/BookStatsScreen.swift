@@ -397,9 +397,10 @@ private struct MarqueeSign: View {
                            line: "\(stats.totals.days) day\(stats.totals.days == 1 ? "" : "s") of reading, \(BookStatsFormat.duration(stats.totals.minutes)) in all")
         }
         if let forecast = stats.forecast, let date = MQTime.date(from: forecast.date) {
-            let rate = forecast.unit == "pct"
-                ? "\((forecast.perDay ?? 0).formatted(.number.precision(.fractionLength(0...1))))% a day"
-                : "\((forecast.perDay ?? 0).formatted(.number.precision(.fractionLength(0...1)))) pages a day"
+            let perDay = forecast.perDay ?? 0
+            // One decimal would call a very slow pace "0 pages a day".
+            let amount = perDay.formatted(.number.precision(.fractionLength(0...(perDay < 0.1 ? 2 : 1))))
+            let rate = forecast.unit == "pct" ? "\(amount)% a day" : "\(amount) pages a day"
             var line = "\(forecast.days) day\(forecast.days == 1 ? "" : "s") at your recent \(rate)"
             if let hours = forecast.hoursLeft {
                 line += ", about \(BookStatsFormat.duration(Int((hours * 60).rounded()))) of reading left"
@@ -410,8 +411,9 @@ private struct MarqueeSign: View {
         // On the last page there's nothing left to forecast.
         if state?.readingState == .reading, (state?.fraction ?? 0) < 1 {
             return Content(kicker: "No finish date yet", date: nil,
-                           // A pace with no date is one the server left out for being too far off.
-                           line: (stats.pace.perDay ?? 0) > 0 && stats.book.pages != nil
+                           // A pace with no date is one the server left out for being too far off,
+                           // even when the pace itself rounds to 0.
+                           line: stats.pace.perDay != nil && stats.book.pages != nil
                                ? "At your recent pace it\u{2019}s more than a year away."
                                : "A forecast appears after a few sittings in the last three weeks.")
         }
