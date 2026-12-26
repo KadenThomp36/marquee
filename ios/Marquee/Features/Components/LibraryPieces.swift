@@ -104,6 +104,7 @@ extension View {
 /// puts it away; otherwise it leaves after a few seconds.
 struct FailureHost: ViewModifier {
     @Binding var message: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
@@ -128,7 +129,10 @@ struct FailureHost: ViewModifier {
                     .padding(.bottom, 6)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .accessibilityHint("Dismisses this message")
-                    .task(id: current) {
+                    // Counts only while the app is in front: linking Plex fails while you're in
+                    // Safari, and the reason has to still be here when you come back.
+                    .task(id: scenePhase == .active ? current : nil) {
+                        guard scenePhase == .active else { return }
                         try? await Task.sleep(for: .seconds(6))
                         guard !Task.isCancelled else { return }
                         message = nil
