@@ -2689,20 +2689,21 @@ def push_pubkey(user=Depends(current_user)):
         return {"enabled": PUSH_OK, "key": setting(con, "vapid_public")}
 
 
-def _public_https(url):
-    """Is this an https address on the internet, by name? Push services always are."""
+def _push_endpoint_ok(url):
+    """Will the server POST to this address? A push service can be on the household's own
+    network (a self-hosted UnifiedPush one), but never on this machine itself."""
     try:
         u = urllib.parse.urlsplit(str(url))
         host = (u.hostname or "").rstrip(".").lower()
     except ValueError:
         return False
-    if u.scheme != "https" or "." not in host or host.endswith((".local", ".internal", ".lan", ".home", ".arpa", ".ts.net")):
+    if u.scheme not in ("http", "https") or not host or host == "localhost" or host.endswith(".localhost"):
         return False
     try:
-        ipaddress.ip_address(host)
-        return False
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return not host.replace(".", "").isdigit()
+        return not host.replace(".", "").isdigit()       # 2130706433 is 127.0.0.1
+    return not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast)
 
 
 @app.post("/api/push/subscribe")
@@ -2711,7 +2712,7 @@ def push_subscribe(user=Depends(current_user), body=Depends(json_body)):
     ep, keys = sub.get("endpoint"), (sub.get("keys") or {})
     if not ep or not keys.get("p256dh") or not keys.get("auth"):
         raise HTTPException(400, "bad subscription")
-    if not _public_https(ep):       # the server POSTs to this address, so not to one on its own network
+    if not _push_endpoint_ok(ep):
         raise HTTPException(400, "bad subscription")
     with db() as con:
         con.execute("""INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,created_at)
@@ -2821,25 +2822,37 @@ def home(user):
     out = {"watch_next": [], "stale": [], "up_to_date": [], "not_started": [], "archived": []}
     with db() as con:
         rows = con.execute("""
-          SELECT s.*, f.archived, f.rating, f.added_at,
-            (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.season>0
-               AND e.air_date IS NOT NULL AND e.air_date<=?) AS aired,
-            (SELECT COUNT(DISTINCT e.season) FROM episodes e WHERE e.show_id=s.id
-               AND e.season>0) AS seasons,
-            (SELECT COUNT(*) FROM watches w WHERE w.user_id=? AND w.show_id=s.id AND w.season>0) AS watched,
-            (SELECT COUNT(*) FROM watches w JOIN episodes e ON e.show_id=w.show_id
-               AND e.season=w.season AND e.number=w.number
-             WHERE w.user_id=? AND w.show_id=s.id AND w.season>0
-               AND e.air_date IS NOT NULL AND e.air_date<=?) AS watched_aired,
-            (SELECT MAX(w.watched_at) FROM watches w WHERE w.user_id=? AND w.show_id=s.id) AS last_watched,
-            (SELECT MIN(e.air_date) FROM episodes e WHERE e.show_id=s.id AND e.season>0
-               AND e.air_date>?) AS next_air
-          FROM follows f JOIN shows s ON s.id=f.show_id WHERE f.user_id=?""",
-          (t, uid, uid, t, uid, t, uid)).fetchall()
+          SELECT s.id, s.title, s.poster, s.year, s.status, s.avg_runtime,
+                 f.archived, f.rating, f.added_at
+          FROM follows f JOIN shows s ON s.id=f.show_id WHERE f.user_id=?""", (uid,)).fetchall()
+        # each of these is one pass over the shelf; asked per show, SQLite walked this
+        # member's whole history once for every show they follow
+        eps = {r["show_id"]: r for r in con.execute("""
+          SELECT e.show_id, COUNT(DISTINCT e.season) AS seasons, SUM(COALESCE(e.air_date<=?1,0)) AS aired,
+                 SUM(COALESCE(e.air_date<=?1,0) AND w.user_id IS NOT NULL) AS watched_aired,
+                 MIN(CASE WHEN e.air_date>?1 THEN e.air_date END) AS next_air
+          FROM follows f JOIN episodes e ON e.show_id=f.show_id AND e.season>0
+          LEFT JOIN watches w ON w.user_id=f.user_id AND w.show_id=e.show_id AND w.season=e.season
+            AND w.number=e.number
+          WHERE f.user_id=?2 GROUP BY e.show_id""", (t, uid))}
+        seen = {r["show_id"]: r for r in con.execute("""
+          SELECT show_id, SUM(season>0) AS watched, MAX(watched_at) AS last_watched
+          FROM watches WHERE user_id=? GROUP BY show_id""", (uid,))}
+        # the row MIN() picks supplies the other columns: the first aired episode not watched
+        nexts = {r["show_id"]: {k: r[k] for k in ("season", "number", "title", "air_date")}
+                 for r in con.execute("""
+          SELECT e.show_id, e.season, e.number, e.title, e.air_date, MIN(e.season*1000000+e.number)
+          FROM follows f JOIN episodes e ON e.show_id=f.show_id AND e.season>0 AND e.air_date<=?
+          WHERE f.user_id=? AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.user_id=f.user_id
+            AND w.show_id=e.show_id AND w.season=e.season AND w.number=e.number)
+          GROUP BY e.show_id""", (t, uid))}
         stale_cut = (datetime.now() - timedelta(days=STALE_DAYS)).isoformat()
         fresh_cut = (date.today() - timedelta(days=STALE_DAYS)).isoformat()  # "recently aired"
+        none = {"seasons": 0, "aired": 0, "watched_aired": 0, "next_air": None,
+                "watched": 0, "last_watched": None}
         for r in rows:
-            nxt = _next_episode(con, uid, r["id"], t)
+            r = {**none, **dict(r), **dict(eps.get(r["id"]) or {}), **dict(seen.get(r["id"]) or {})}
+            nxt = nexts.get(r["id"])
             item = {
                 "id": r["id"], "title": r["title"], "poster": r["poster"], "year": r["year"],
                 "status": r["status"], "rating": r["rating"], "avg_runtime": r["avg_runtime"],
@@ -3200,7 +3213,8 @@ def show_summary(con, uid, show_id):
            AND e.season=w.season AND e.number=w.number
          WHERE w.user_id=? AND w.show_id=s.id AND w.season>0
            AND e.air_date IS NOT NULL AND e.air_date<=?) AS watched,
-        (SELECT MAX(w.watched_at) FROM watches w WHERE w.user_id=? AND w.show_id=s.id) AS last_watched,
+        -- the + keeps SQLite off the by-date index, which it would walk through every other show
+        (SELECT MAX(+w.watched_at) FROM watches w WHERE w.user_id=? AND w.show_id=s.id) AS last_watched,
         (SELECT MIN(e.air_date) FROM episodes e WHERE e.show_id=s.id AND e.season>0
            AND e.air_date>?) AS next_air
       FROM shows s LEFT JOIN follows f ON f.show_id=s.id AND f.user_id=?
