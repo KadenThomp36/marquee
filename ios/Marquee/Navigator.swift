@@ -71,6 +71,12 @@ public final class Navigator {
         return pending
     }
 
+    /// Whoever pairs next starts on Next, not on the last person's tab.
+    func reset() {
+        selected = .next
+        pending = nil
+    }
+
     private func tab(for route: Route) -> Destination {
         switch route {
         case .show, .episode, .watchlist: .next

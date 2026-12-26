@@ -155,6 +155,7 @@ public final class Session {
         requestConfig = nil
         bookRequestConfig = nil
         celebrationQueue = []
+        Navigator.shared.reset()
         signedOutReason = reason
         phase = .unpaired
     }
