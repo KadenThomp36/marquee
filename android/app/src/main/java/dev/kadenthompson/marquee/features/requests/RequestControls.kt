@@ -7,12 +7,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,12 +21,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,18 +67,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.PrimaryButton
@@ -96,12 +99,12 @@ import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.Session
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.OffsetDateTime
-import java.time.ZoneId
 
 /** How a request feels, as a colour. Shared by film, TV and book requests. */
 enum class RequestTone { IDLE, WAITING, WORKING, READY, PARTIAL, ATTENTION, FAILED, MUTED }
@@ -215,12 +218,10 @@ fun RequestProgressTrack(
     tone: RequestTone = RequestTone.WORKING, indeterminate: Boolean = false, height: Dp = 7.dp, modifier: Modifier = Modifier,
 ) {
     val f by animateFloatAsState(fraction.coerceIn(0f, 1f), spring(0.85f), label = "rt")
-    val sweep by rememberInfiniteTransition(label = "sw").animateFloat(0f, 0.68f, infiniteRepeatable(tween(1250), RepeatMode.Reverse), label = "s")
     val col = tone.color()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(C.panelRaised).border(0.5.dp, C.hairline, CircleShape)) {
-            if (indeterminate) Box(Modifier.offset(x = maxWidth * sweep).width(maxWidth * 0.32f).fillMaxHeight()
-                .background(Brush.horizontalGradient(listOf(col.copy(alpha = 0f), col, col.copy(alpha = 0f)))))
+        Box(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(C.panelRaised)) {
+            if (indeterminate) Sweep(col)
             else if (f > 0) Box(Modifier.fillMaxWidth(f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(col.copy(alpha = 0.65f), col))))
         }
         val e = RequestEta.readable(eta)
@@ -230,6 +231,16 @@ fun RequestProgressTrack(
             percent?.let { Text("$it%", style = T.body(11.5f, 600).copy(fontFeatureSettings = "tnum"), color = col) }
             e?.let { Text(it, style = T.body(11.5f, 600), color = C.inkMuted) }
         }
+    }
+}
+
+/** Back and forth while there's no percentage to show. Only here, so a bar that has one isn't animating for nothing. */
+@Composable
+private fun Sweep(col: Color) {
+    val at = rememberInfiniteTransition(label = "sw").animateFloat(0f, 0.68f, infiniteRepeatable(tween(1250), RepeatMode.Reverse), label = "s")
+    Canvas(Modifier.fillMaxSize()) {
+        val x = size.width * at.value; val w = size.width * 0.32f
+        drawRect(Brush.horizontalGradient(listOf(col.copy(alpha = 0f), col, col.copy(alpha = 0f)), startX = x, endX = x + w), Offset(x, 0f), Size(w, size.height))
     }
 }
 
@@ -257,7 +268,7 @@ fun RequestButton(status: RequestStatus, onClick: () -> Unit) {
     val canMore = seasons.any { it.isSelectable }
     when {
         status.state == RequestState.AVAILABLE && !canMore ->
-            RequestStatusPill(status.state.pillLabel, status.state.icon, RequestTone.READY, modifier = Modifier.clip(CircleShape).clickable(onClick = onClick))
+            RequestStatusPill(status.state.pillLabel, status.state.icon, RequestTone.READY, modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick))
         status.state == RequestState.NONE -> ChipButton("Request", Icons.Filled.Download, on = true, onClick = onClick)
         else -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val label = when {
@@ -265,7 +276,7 @@ fun RequestButton(status: RequestStatus, onClick: () -> Unit) {
                 (status.state == RequestState.AVAILABLE || status.state == RequestState.PARTIAL) && canMore -> "Request more"
                 else -> status.state.pillLabel
             }
-            RequestStatusPill(label, status.shownState.icon, status.shownState.tone, modifier = Modifier.clip(CircleShape).clickable(onClick = onClick))
+            RequestStatusPill(label, status.shownState.icon, status.shownState.tone, modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick))
             status.download?.let { RequestProgressTrack(it.fraction, it.progress, it.eta, height = 5.dp, modifier = Modifier.widthIn(max = 210.dp)) }
         }
     }
@@ -299,15 +310,16 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
     val all = selectable.isNotEmpty() && selected.size == selectable.size
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    fun request() = scope.launch {
+    // Sent in the app's scope, so swiping the sheet away can't hide what came of it; the closing animation is the sheet's.
+    fun request() = session.scope.launch {
         val c = session.client ?: return@launch
         busy = true; failure = null
         val nums = selected.sorted()
         try {
             if (sample == null) c.send("request", body("item_type" to "show", "item_id" to showId, "seasons" to nums))
             selected = emptySet(); confirmed = nums
-            onDone(); delay(1600); sheet.hide(); onDismiss()
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+            onDone(); scope.launch { delay(1600); sheet.hide(); onDismiss() }
+        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
@@ -327,11 +339,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                         else -> "Not on Plex yet"
                     }
                     Column(Modifier.fillMaxWidth().mqPanel(16.dp).padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(headline, style = T.headline, color = C.ink, modifier = Modifier.weight(1f))
-                            val shown = status.shownState
-                            RequestStatusPill(shown.pillLabel, shown.icon, shown.tone, compact = true)
-                        }
+                        Text(headline, style = T.headline, color = C.ink)
                         if (seasons.size > 1) SeasonStrip(seasons)
                         status.download?.let { RequestProgressTrack(it.fraction, it.progress, it.eta, if (it.active > 1) "${it.active} downloads running" else null) }
                         val counts = listOfNotNull(
@@ -340,14 +348,14 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                         if (counts.isNotEmpty()) Text(counts.joinToString(", "), style = T.caption, color = C.inkMuted)
                     }
                     RequestDetailsPanel("show", showId, sample, onChanged = onDone)
-                    if (seasons.isNotEmpty()) Eyebrow(if (selectable.isEmpty()) "Seasons" else "Request more")
+                    if (seasons.isNotEmpty()) Label("Seasons")
                     if (selectable.isNotEmpty()) Row(
-                        Modifier.fillMaxWidth().mqPanel(16.dp).clickable { selected = if (all) emptySet() else selectable.map { it.number }.toSet(); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+                        Modifier.fillMaxWidth().mqPanel(16.dp).toggleable(all, role = Role.Checkbox) { selected = if (all) emptySet() else selectable.map { it.number }.toSet(); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
                             .padding(horizontal = 15.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(if (all) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, null, tint = if (all) C.brass else C.hairlineBold, modifier = Modifier.size(22.dp))
-                        Text(if (all) "Clear selection" else "Select every season not on Plex", style = T.sub, color = C.ink, modifier = Modifier.weight(1f))
+                        Text(if (all) "Clear selection" else "Select all not on Plex", style = T.sub, color = C.ink, modifier = Modifier.weight(1f))
                         Text("${selectable.size}", style = T.numeric, color = C.inkMuted)
                     }
                     if (seasons.isNotEmpty()) Column(Modifier.fillMaxWidth().mqPanel(16.dp)) {
@@ -355,7 +363,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                             val isSel = s.number in selected
                             Row(
                                 Modifier.fillMaxWidth().background(if (isSel) C.brassSoft else Color.Transparent)
-                                    .clickable(enabled = s.isSelectable) { selected = if (isSel) selected - s.number else selected + s.number; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+                                    .toggleable(isSel, enabled = s.isSelectable, role = Role.Checkbox) { selected = if (isSel) selected - s.number else selected + s.number; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
                                     .padding(horizontal = 15.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
@@ -364,7 +372,7 @@ fun SeasonRequestSheet(showId: Int, status: RequestStatus, onDismiss: () -> Unit
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("Season ${s.number}", style = T.body(15f, 700), color = C.ink)
                                     Text(listOfNotNull("${s.episodes} episode${if (s.episodes == 1) "" else "s"}",
-                                        if (s.state == RequestState.DOWNLOADING) RequestEta.readable(s.eta) else null).joinToString(" · "), style = T.caption, color = C.inkMuted)
+                                        if (s.state == RequestState.DOWNLOADING) RequestEta.readable(s.eta) else null).joinToString(", "), style = T.caption, color = C.inkMuted)
                                 }
                                 if (!s.isSelectable) SeasonRequestPill(s)
                             }
@@ -396,35 +404,31 @@ fun MovieRequestSheet(movieId: Int, status: RequestStatus, onDismiss: () -> Unit
     var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shown = status.shownState
-    fun request() = scope.launch {
+    fun request() = session.scope.launch {
         val c = session.client ?: return@launch
         busy = true; failure = null
         try {
             c.send("request", body("item_type" to "movie", "item_id" to movieId))
-            sent = true; onDone(); delay(1600); sheet.hide(); onDismiss()
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+            sent = true; onDone(); scope.launch { delay(1600); sheet.hide(); onDismiss() }
+        } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Box {
             Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
                 SheetTitle(if (status.state == RequestState.NONE) "Request" else "Request details") { scope.launch { sheet.hide(); onDismiss() } }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(when (shown) {
-                            RequestState.NONE -> "Not on Plex yet"; RequestState.AVAILABLE -> "Ready to watch"; RequestState.DOWNLOADING -> "On its way"
-                            RequestState.UNKNOWN -> "Overseerr didn’t answer"; else -> "Requested"
-                        }, style = T.body(19f, 700), color = C.ink, modifier = Modifier.weight(1f))
-                        RequestStatusPill(shown.pillLabel, shown.icon, shown.tone)
-                    }
-                    status.download?.let { RequestProgressTrack(it.fraction, it.progress, it.eta) }
                     Text(when (shown) {
-                        RequestState.NONE -> "Ask Overseerr for it and it lands on Plex once it’s downloaded. Everyone in the house can see the request."
+                        RequestState.NONE -> "Not on Plex yet"; RequestState.AVAILABLE, RequestState.PARTIAL -> "On Plex"; RequestState.DOWNLOADING -> "Downloading"
+                        RequestState.UNKNOWN -> "Overseerr didn’t answer"; else -> "Requested"
+                    }, style = T.body(19f, 700), color = C.ink)
+                    status.download?.let { RequestProgressTrack(it.fraction, it.progress, it.eta) }
+                    when (shown) {
+                        RequestState.NONE -> "It goes on Plex once it’s downloaded. Everyone in the house can see the request."
                         RequestState.PENDING -> "Waiting for approval in Overseerr."
-                        RequestState.PROCESSING -> "Approved. Radarr is looking for a copy."
-                        RequestState.DOWNLOADING -> "Downloading now. It appears on Plex when it finishes."
-                        RequestState.PARTIAL, RequestState.AVAILABLE -> "It’s on Plex."
-                        RequestState.UNKNOWN -> "The request server didn’t answer. Try again in a bit."
-                    }, style = T.sub, color = C.inkSoft)
+                        RequestState.PROCESSING -> "Approved. Looking for a copy."
+                        RequestState.UNKNOWN -> "Try again in a bit."
+                        else -> null
+                    }?.let { Text(it, style = T.sub, color = C.inkSoft) }
                     RequestDetailsPanel("movie", movieId, onChanged = onDone)
                     failure?.let { ErrorLine(it) }
                 }
@@ -473,10 +477,10 @@ object RequestDetailText {
         val parts = listOfNotNull(
             f.resolution?.takeIf { it.isNotEmpty() }?.let { if (f.mixed == true) "Mostly $it" else it },
             f.hdr?.takeIf { it.isNotEmpty() }, f.video?.takeIf { it.isNotEmpty() }, f.audio?.takeIf { it.isNotEmpty() }, f.size?.takeIf { it.isNotEmpty() })
-        return if (parts.isEmpty()) (if (isShow) "On Plex" else "On Plex, details unknown") else parts.joinToString(" · ")
+        return if (parts.isEmpty()) (if (isShow) "On Plex" else "On Plex, details unknown") else parts.joinToString(", ")
     }
     fun detail(f: PlexFile, isShow: Boolean): String = if (isShow) f.episodes?.let { "$it episode${if (it == 1) "" else "s"}" } ?: ""
-    else listOfNotNull(f.container?.takeIf { it.isNotEmpty() }, f.bitrate?.takeIf { it.isNotEmpty() }, f.copies?.takeIf { it > 1 }?.let { "$it copies" }).joinToString(" · ")
+    else listOfNotNull(f.container?.takeIf { it.isNotEmpty() }, f.bitrate?.takeIf { it.isNotEmpty() }, f.copies?.takeIf { it > 1 }?.let { "$it copies" }).joinToString(", ")
 }
 
 private fun OverseerrRequest.pillSpec(): Triple<String, ImageVector, RequestTone> {
@@ -497,7 +501,7 @@ private fun OverseerrRequest.pillSpec(): Triple<String, ImageVector, RequestTone
 fun RequestDetailSection(title: String, count: Int? = null, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Eyebrow(title)
+            Label(title)
             if (count != null && count > 1) Text("$count", style = T.caption, color = C.inkMuted)
         }
         Column(Modifier.fillMaxWidth().mqPanel(16.dp)) { content() }
@@ -534,7 +538,7 @@ fun RequesterRow(name: String?, isMine: Boolean, whenRaw: String?, extras: List<
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val ago = RequestWhen.relative(whenRaw)
                 Text(if (ago.isEmpty()) "$who asked" else "$who asked $ago", style = T.body(15f, 700), color = C.ink)
-                if (extras.isNotEmpty()) Text(extras.joinToString(" · "), style = T.caption, color = C.inkMuted)
+                if (extras.isNotEmpty()) Text(extras.joinToString(", "), style = T.caption, color = C.inkMuted)
             }
             pill?.invoke()
         }
@@ -548,7 +552,6 @@ fun RequesterRow(name: String?, isMine: Boolean, whenRaw: String?, extras: List<
 @Composable
 fun RequestDetailsPanel(itemType: String, itemId: Int, sample: RequestDetail? = null, onChanged: suspend () -> Unit = {}) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var detail by remember { mutableStateOf(sample) }
     var loaded by remember { mutableStateOf(sample != null) }
@@ -603,7 +606,7 @@ fun RequestDetailsPanel(itemType: String, itemId: Int, sample: RequestDetail? = 
             confirmButton = {
                 TextButton({
                     confirming = null
-                    scope.launch {
+                    session.scope.launch {
                         failure = null
                         if (sample != null) { detail = detail?.copy(requests = detail?.requests?.filterNot { it.id == r.id }); return@launch }
                         val c = session.client ?: return@launch
@@ -626,7 +629,7 @@ fun RequestDetailsPanel(itemType: String, itemId: Int, sample: RequestDetail? = 
 private fun DownloadRow(d: RequestDownload) {
     Column {
         RequestFactRow(Icons.Filled.DownloadForOffline, RequestTone.WORKING, d.title ?: "A release",
-            listOfNotNull(d.season?.let { s -> d.episode?.let { "S$s · E$it" } ?: "Season $s" }, d.size?.takeIf { it.isNotEmpty() }).joinToString(" · "), dense = true)
+            listOfNotNull(d.season?.let { s -> d.episode?.let { "S$s E$it" } ?: "Season $s" }, d.size?.takeIf { it.isNotEmpty() }).joinToString(", "), dense = true)
         RequestProgressTrack((d.progress ?: 0) / 100f, d.progress, d.eta,
             note = if (d.progress == null) d.status?.replaceFirstChar { it.uppercase() } else null,
             indeterminate = d.progress == null, height = 5.dp, modifier = Modifier.padding(start = 53.dp, end = 14.dp, bottom = 12.dp))

@@ -3,7 +3,7 @@ package dev.kadenthompson.marquee.features.detail
 import android.content.Intent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,14 +31,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -74,36 +75,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import dev.kadenthompson.marquee.design.Avatar
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.DetailSection
 import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.ExpandableText
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.PrimaryButton
 import dev.kadenthompson.marquee.design.RemoteImage
+import dev.kadenthompson.marquee.design.Score
 import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StarRating
 import dev.kadenthompson.marquee.design.T
@@ -127,16 +133,20 @@ import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
+import dev.kadenthompson.marquee.session.say
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-/** A soft, blurred wash of the backdrop behind a detail hero. */
+/** A soft wash of the backdrop behind a detail hero. It scrolls away with the page. */
 @Composable
-fun BackdropWash(url: String?, height: androidx.compose.ui.unit.Dp = 380.dp, alpha: Float = 0.28f) {
+fun BackdropWash(url: String?, scroll: ScrollState, alpha: Float = 0.28f) {
     val resolved = artUrl(url) ?: return
-    Box(Modifier.fillMaxWidth().height(height)) {
-        AsyncImage(resolved, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().blur(3.dp), alpha = if (C.isDark) alpha else alpha * 0.55f)
+    val ctx = LocalContext.current
+    // Decoded tiny and scaled up: soft without a blur to render on every frame.
+    val small = remember(resolved) { ImageRequest.Builder(ctx).data(resolved).size(96).build() }
+    Box(Modifier.fillMaxWidth().height(380.dp).graphicsLayer { translationY = -scroll.value.toFloat() }) {
+        AsyncImage(small, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = if (C.isDark) alpha else alpha * 0.55f)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to C.ground.copy(alpha = 0.2f), 0.55f to C.ground.copy(alpha = 0.6f), 1f to C.ground)))
     }
 }
@@ -148,48 +158,31 @@ fun WhereToWatch(providers: WatchProviders?, isOnPlex: Boolean) {
     val uri = LocalUriHandler.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val p = providers ?: return
-    val groups = listOf(Triple("flatrate", if (isOnPlex) "Also streaming" else "Stream", p.flatrate), Triple("rent", "Rent", p.rent), Triple("buy", "Buy", p.buy))
-        .filter { it.third.isNotEmpty() }
+    val groups = listOf((if (isOnPlex) "Also streaming" else "Stream") to p.flatrate, "Rent" to p.rent, "Buy" to p.buy).filter { it.second.isNotEmpty() }
     if (!isOnPlex && groups.isEmpty()) return
-    val unique = groups.flatMap { g -> g.third.mapNotNull { it.name } }.distinct()
+    val unique = groups.flatMap { g -> g.second.mapNotNull { it.name } }.distinct()
     val summary = when {
-        isOnPlex -> "Ready to play on your Plex"
-        unique.isEmpty() -> "Nothing listed in the US right now"
+        isOnPlex -> "On your Plex"
         unique.size <= 2 -> unique.joinToString(", ")
         else -> "${unique.take(2).joinToString(", ")} and ${unique.size - 2} more"
     }
     val rot by animateFloatAsState(if (expanded) 90f else 0f, label = "r")
-    DetailSection("Where to watch", p.region ?: "US") {
+    DetailSection("Where to watch") {
         Column(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp).animateContentSize()) {
-            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(C.brassSoft), contentAlignment = Alignment.Center) {
-                    Icon(if (isOnPlex) Icons.Filled.LiveTv else Icons.Filled.ConfirmationNumber, null, tint = if (isOnPlex) C.plex else C.brass, modifier = Modifier.size(17.dp))
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(if (isOnPlex) "On your Plex" else if (expanded) "Where to watch" else "See where to watch", style = T.body(14f, 700), color = C.ink)
-                    Text(summary, style = T.caption, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(Icons.Filled.ChevronRight, null, tint = if (expanded) C.brass else C.inkMuted, modifier = Modifier.rotate(rot))
+            Row(Modifier.fillMaxWidth().clickable(enabled = groups.isNotEmpty(), role = Role.Button) { expanded = !expanded }.padding(13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(if (isOnPlex) Icons.Filled.LiveTv else Icons.Filled.ConfirmationNumber, null, tint = if (isOnPlex) C.plex else C.brass, modifier = Modifier.size(20.dp))
+                Text(summary, style = T.body(14f, 700), color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (groups.isNotEmpty()) Icon(Icons.Filled.ChevronRight, if (expanded) "Hide" else "Show all", tint = C.inkMuted, modifier = Modifier.rotate(rot))
             }
             if (expanded) Column(Modifier.padding(start = 13.dp, end = 13.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (isOnPlex) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.brassSoft).padding(11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Icon(Icons.Filled.LiveTv, null, tint = C.plex)
-                    Column(Modifier.weight(1f)) {
-                        Text("On your Plex", style = T.body(13.5f, 700), color = C.ink)
-                        Text("Ready to play now${if (groups.isEmpty()) "" else " — also streaming below"}", style = T.caption, color = C.inkSoft)
-                    }
-                    Icon(Icons.Filled.Check, null, tint = C.brass)
-                }
-                groups.forEach { (key, label, list) ->
+                groups.forEach { (label, list) ->
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (key == "flatrate") C.brass else C.inkMuted)); Eyebrow(label)
-                        }
+                        Label(label)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { list.forEach { ProviderTile(it) } }
                     }
                 }
                 p.link?.let { link ->
-                    Row(Modifier.clickable { runCatching { uri.openUri(link) } }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.clickable(role = Role.Button) { runCatching { uri.openUri(link) } }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Open on JustWatch", style = T.caption, color = C.brass); Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = C.brass, modifier = Modifier.size(13.dp))
                     }
                 }
@@ -201,7 +194,7 @@ fun WhereToWatch(providers: WatchProviders?, isOnPlex: Boolean) {
 @Composable
 private fun ProviderTile(p: Provider) {
     Column(Modifier.width(62.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        RemoteImage(p.logo, Modifier.size(46.dp).clip(RoundedCornerShape(11.dp)).border(1.dp, C.hairline, RoundedCornerShape(11.dp)))
+        RemoteImage(p.logo, Modifier.size(46.dp).clip(RoundedCornerShape(11.dp)))
         Text(p.name ?: "", style = T.body(10f, 500), color = C.inkSoft, maxLines = 2, textAlign = TextAlign.Center)
     }
 }
@@ -211,7 +204,7 @@ private fun ProviderTile(p: Provider) {
 @Composable
 fun FavoriteChip(itemType: String, itemId: Int) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
     val haptic = LocalHapticFeedback.current
     var on by remember { mutableStateOf(false) }
     LaunchedEffect(itemType, itemId) {
@@ -219,10 +212,10 @@ fun FavoriteChip(itemType: String, itemId: Int) {
     }
     ChipButton(if (on) "Favourited" else "Favourite", if (on) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, on = on) {
         val was = on; on = !on; haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
-        scope.launch {
+        session.scope.launch {
             val c = session.client ?: return@launch
             runCatching { if (was) c.sendDelete("favorites/$itemType/$itemId") else c.send("favorites", body("item_type" to itemType, "item_id" to itemId)) }
-                .onFailure { on = was }
+                .onFailure { on = was; session.handle(it); snackbar.say("Couldn't save: ${it.friendly}") }
         }
     }
 }
@@ -232,14 +225,14 @@ fun AddToListChip(itemType: String, itemId: Int, title: String) {
     val session = LocalSession.current
     var open by remember { mutableStateOf(false) }
     val count = session.listCount(itemType, itemId)
-    ChipButton(if (count > 0) "On ${if (count == 1) "a list" else "$count lists"}" else "List", if (count > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, on = count > 0) { open = true }
+    ChipButton(if (count > 0) "On ${if (count == 1) "a list" else "$count lists"}" else "Add to list", if (count > 0) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, on = count > 0) { open = true }
     if (open) AddToListSheet(itemType, itemId, title) { open = false }
 }
 
 @Composable
 fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -> Unit) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     var rows by remember { mutableStateOf<List<ItemListRow>?>(null) }
     var newName by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -250,13 +243,14 @@ fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -
     }
     LaunchedEffect(Unit) { load() }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.ground) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
+        Column(Modifier.navigationBarsPadding().imePadding().padding(bottom = 16.dp)) {
             SheetTitle("Add to list", "Done", onDismiss)
             Text(title, style = T.sub, color = C.inkMuted, modifier = Modifier.padding(horizontal = MQ.gutter))
             Spacer(Modifier.height(12.dp))
-            Column(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp)) {
+            if (rows == null && failure == null) Skeleton(Modifier.padding(horizontal = MQ.gutter), 100.dp, 16.dp)
+            else Column(Modifier.weight(1f, fill = false).padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp).verticalScroll(rememberScrollState())) {
                 (rows ?: emptyList()).forEachIndexed { i, r ->
-                    Row(Modifier.fillMaxWidth().clickable {
+                    Row(Modifier.fillMaxWidth().toggleable(r.has, role = Role.Checkbox) {
                         failure = null
                         rows = rows?.map { if (it.id == r.id) it.copy(has = !r.has) else it }
                         scope.launch {
@@ -268,7 +262,7 @@ fun AddToListSheet(itemType: String, itemId: Int, title: String, onDismiss: () -
                         Icon(if (r.has) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, null, tint = if (r.has) C.brass else C.hairlineBold)
                         Column(Modifier.weight(1f)) {
                             Text(r.name, style = T.body(15f, 600), color = C.ink)
-                            if (r.collab == true && r.owner != null) Text("${r.owner}'s collab list", style = T.caption, color = C.inkMuted)
+                            if (r.collab == true && r.owner != null) Text("${r.owner}'s list", style = T.caption, color = C.inkMuted)
                         }
                     }
                     if (i < (rows?.lastIndex ?: 0)) HorizontalDivider(color = C.hairline)
@@ -338,11 +332,11 @@ fun ArtworkGallery(itemType: String, itemId: Int, title: String, onDismiss: () -
                     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onDismiss) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
                         Text(title, style = T.headline, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text("${pager.currentPage + 1} / ${images.size}", style = T.caption, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(end = 12.dp))
+                        Text("${pager.currentPage + 1} of ${images.size}", style = T.caption, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(end = 12.dp))
                     }
                     HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { i ->
                         Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-                            AsyncImage(images[i].full ?: images[i].thumb, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().aspectRatio(images[i].aspect).clip(RoundedCornerShape(12.dp)))
+                            AsyncImage(images[i].full ?: images[i].thumb, "${if (images[i].isWide) "Backdrop" else "Poster"} ${i + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         }
                     }
                     LazyRow(contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -355,7 +349,7 @@ fun ArtworkGallery(itemType: String, itemId: Int, title: String, onDismiss: () -
                     }
                 }
             } else {
-                Text(if (failed || art != null) "No artwork to show." else "Loading artwork…", style = T.sub, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.align(Alignment.Center))
+                Text(if (failed) "Couldn't load the artwork." else if (art != null) "No artwork to show." else "Loading artwork…", style = T.sub, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.align(Alignment.Center))
                 IconButton(onDismiss, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
             }
         }
@@ -371,7 +365,7 @@ fun ArtworkGallery(itemType: String, itemId: Int, title: String, onDismiss: () -
 @Composable
 fun RatingsPanel(r: ShowRatings) {
     var sel by rememberSaveable { mutableIntStateOf(-1) }
-    val shown = if (sel < 0) r.episodes else r.episodes.filter { it.season == sel }
+    val shown = remember(r, sel) { if (sel < 0) r.episodes else r.episodes.filter { it.season == sel } }
     val brass = C.brass; val hair = C.hairline; val muted = C.inkMuted; val ground = C.panel
     DetailSection("Ratings", if (r.source == "imdb") "IMDb" else "TMDB") {
         Column(Modifier.padding(horizontal = MQ.gutter).fillMaxWidth().mqPanel(16.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -380,44 +374,45 @@ fun RatingsPanel(r: ShowRatings) {
                 r.seasonAvg.forEach { a -> SeasonTile("S${a.season}", a.avg, sel == a.season) { sel = a.season } }
             }
             if (shown.size >= 2) {
-                val lo = (shown.minOf { it.rating } - 0.5).coerceAtLeast(0.0).let { Math.floor(it) }
-                val hi = (shown.maxOf { it.rating } + 0.3).coerceAtMost(10.0).let { Math.ceil(it) }
+                val lo = Math.floor((shown.minOf { it.rating } - 0.5).coerceAtLeast(0.0))
+                val hi = Math.ceil((shown.maxOf { it.rating } + 0.3).coerceAtMost(10.0))
+                val best = shown.indices.maxBy { shown[it].rating }
                 Box(Modifier.fillMaxWidth().height(170.dp)) {
-                    Canvas(Modifier.fillMaxSize().padding(start = 26.dp, top = 6.dp, bottom = 6.dp)) {
+                    // Cached: a long-running show is hundreds of points, and this sits in a scrolling page.
+                    Spacer(Modifier.fillMaxSize().padding(start = 26.dp, top = 6.dp, bottom = 6.dp).drawWithCache {
                         val w = size.width; val h = size.height
-                        fun y(v: Double) = (h - (v - lo) / (hi - lo).coerceAtLeast(0.5) * h).toFloat()
-                        // grid
-                        var g = lo
-                        while (g <= hi) { drawLine(hair, Offset(0f, y(g)), Offset(w, y(g)), 1f); g += 1.0 }
                         val step = w / (shown.size - 1)
-                        // one path per season so lines break between seasons
-                        shown.groupBy { it.season }.forEach { (_, eps) ->
-                            val path = Path()
-                            val fill = Path()
-                            eps.forEachIndexed { i, e ->
-                                val x = shown.indexOf(e) * step; val yy = y(e.rating)
-                                if (i == 0) { path.moveTo(x, yy); fill.moveTo(x, h); fill.lineTo(x, yy) } else { path.lineTo(x, yy); fill.lineTo(x, yy) }
-                                if (i == eps.lastIndex) { fill.lineTo(x, h); fill.close() }
+                        fun at(i: Int) = Offset(i * step, (h - (shown[i].rating - lo) / (hi - lo).coerceAtLeast(0.5) * h).toFloat())
+                        // A line per season, so it breaks between them.
+                        val line = Path(); val fill = Path()
+                        shown.indices.forEach { i ->
+                            val p = at(i)
+                            val first = i == 0 || shown[i - 1].season != shown[i].season
+                            val last = i == shown.lastIndex || shown[i + 1].season != shown[i].season
+                            if (first) { line.moveTo(p.x, p.y); fill.moveTo(p.x, h) } else line.lineTo(p.x, p.y)
+                            fill.lineTo(p.x, p.y)
+                            if (last) { fill.lineTo(p.x, h); fill.close() }
+                        }
+                        val wash = Brush.verticalGradient(listOf(brass.copy(alpha = 0.22f), Color.Transparent))
+                        val dot = minOf(2.dp.toPx(), step * 0.6f).coerceAtLeast(1.dp.toPx())
+                        onDrawBehind {
+                            var g = lo
+                            while (g <= hi) { val y = (h - (g - lo) / (hi - lo).coerceAtLeast(0.5) * h).toFloat(); drawLine(hair, Offset(0f, y), Offset(w, y), 1f); g += 1.0 }
+                            drawPath(fill, wash)
+                            drawPath(line, brass, style = Stroke(1.dp.toPx()))
+                            shown.forEachIndexed { i, e ->
+                                if (e.isImdb) drawCircle(MqColors.rating(Math.round(e.rating).toInt()), dot, at(i))
+                                else { drawCircle(ground, dot, at(i)); drawCircle(muted, dot, at(i), style = Stroke(0.6.dp.toPx())) }
                             }
-                            drawPath(fill, Brush.verticalGradient(listOf(brass.copy(alpha = 0.22f), Color.Transparent)))
-                            drawPath(path, brass, style = Stroke(2.2f))
+                            drawCircle(brass, 4.dp.toPx(), at(best), style = Stroke(1.dp.toPx()))
                         }
-                        shown.forEachIndexed { i, e ->
-                            val c = Offset(i * step, y(e.rating))
-                            if (e.isImdb) drawCircle(MqColors.rating(Math.round(e.rating).toInt()), 4.2f, c)
-                            else { drawCircle(ground, 4.2f, c); drawCircle(muted, 4.2f, c, style = Stroke(1.6f)) }
-                        }
-                        // emphasised best episode
-                        shown.maxByOrNull { it.rating }?.let { b -> val i = shown.indexOf(b); drawCircle(brass, 7f, Offset(i * step, y(b.rating)), style = Stroke(2f)) }
-                    }
+                    })
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-                        Text(LibraryFormat.one(hi), style = T.body(10f, 600), color = muted)
-                        Text(LibraryFormat.one(lo), style = T.body(10f, 600), color = muted)
+                        Text("${hi.toInt()}", style = T.body(10f, 600), color = muted)
+                        Text("${lo.toInt()}", style = T.body(10f, 600), color = muted)
                     }
                 }
-                shown.maxByOrNull { it.rating }?.let { b ->
-                    Text("Best: S${b.season} · E${b.number}${b.title?.let { " $it" } ?: ""} — ${LibraryFormat.one(b.rating)}", style = T.caption, color = C.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                shown[best].let { b -> Text("Best: S${b.season} E${b.number}${b.title?.let { " $it" } ?: ""}, ${LibraryFormat.one(b.rating)}", style = T.caption, color = C.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
             if (r.isMixed) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(C.chartGreen)); Text("IMDb", style = T.caption, color = C.inkMuted)
@@ -432,9 +427,9 @@ private fun SeasonTile(label: String, avg: Double?, selected: Boolean, onClick: 
     val col = avg?.let { MqColors.rating(Math.round(it).toInt()) } ?: C.brass
     Column(
         Modifier.clip(RoundedCornerShape(9.dp)).background(if (selected) C.brassSoft else C.panelRaised)
-            .border(1.dp, if (selected) C.brassDim else C.hairline, RoundedCornerShape(9.dp)).clickable(onClick = onClick)
+            .selectable(selected, role = Role.Tab, onClick = onClick).heightIn(min = 44.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
         Text(label, style = T.body(10.5f, 700), color = if (selected) C.brass else C.inkSoft)
         avg?.let { Text(LibraryFormat.one(it), style = T.body(13f, 800).copy(fontFeatureSettings = "tnum"), color = col) }
@@ -445,15 +440,16 @@ private fun SeasonTile(label: String, avg: Double?, selected: Boolean, onClick: 
 
 /** Household reviews and the community's, veiled until you've watched it. */
 @Composable
-fun ReviewsSection(itemType: String, itemId: Long, subject: String, earned: Boolean) {
+fun ReviewsSection(itemType: String, itemId: Long, earned: Boolean) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     val snackbar = LocalSnackbar.current
     // Null until the first answer: "none yet" and "couldn't ask" must not look alike.
     var loaded by remember { mutableStateOf<List<Review>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var external by remember { mutableStateOf<List<ExternalReview>>(emptyList()) }
     var revealed by rememberSaveable { mutableStateOf(false) }
+    var allExternal by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Review?>(null) }
     var writing by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<Review?>(null) }
@@ -481,16 +477,18 @@ fun ReviewsSection(itemType: String, itemId: Long, subject: String, earned: Bool
                 }
                 val others = reviews.filter { !it.mine }
                 if (others.isNotEmpty()) {
-                    if (hiding) SpoilerCover(if (others.size == 1) "1 review" else "${others.size} reviews", subject) { revealed = true }
+                    if (hiding) SpoilerCover(if (others.size == 1) "1 review" else "${others.size} reviews") { revealed = true }
                     else others.forEach { r -> ReviewCard(r, onReply = { replyTo = r }) }
                 }
-                if (reviews.isEmpty()) Text("No reviews from the house yet — be the first.", style = T.sub, color = C.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp))
             }
         }
         if (external.isNotEmpty()) DetailSection("From the community", "${external.size}") {
             Column(Modifier.padding(horizontal = MQ.gutter), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (hiding) SpoilerCover(if (external.size == 1) "1 comment" else "${external.size} comments", subject) { revealed = true }
-                else external.take(12).forEach { ExternalReviewCard(it) }
+                if (hiding) SpoilerCover(if (external.size == 1) "1 comment" else "${external.size} comments") { revealed = true }
+                else {
+                    external.take(if (allExternal) external.size else 5).forEach { ExternalReviewCard(it) }
+                    if (external.size > 5 && !allExternal) ChipButton("Show all ${external.size}") { allExternal = true }
+                }
             }
         }
     }
@@ -509,7 +507,7 @@ fun ReviewsSection(itemType: String, itemId: Long, subject: String, earned: Bool
             confirmButton = { TextButton({
                 deleting = null
                 scope.launch {
-                    runCatching { session.client?.sendDelete("review/${r.id}") }.onFailure { scope.launch { snackbar.showSnackbar(it.friendly) } }
+                    runCatching { session.client?.sendDelete("review/${r.id}") }.onFailure { scope.launch { snackbar.say("Couldn't delete it: ${it.friendly}") } }
                     load()
                 }
             }) { Text("Delete", color = C.velvet) } },
@@ -517,19 +515,14 @@ fun ReviewsSection(itemType: String, itemId: Long, subject: String, earned: Bool
     }
 }
 
+/** Stands in for something that gives the story away: what it is, and a way to see it anyhow. */
 @Composable
-fun SpoilerCover(what: String, subject: String, onReveal: () -> Unit) {
-    var confirm by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().mqPanel(16.dp).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(42.dp).clip(CircleShape).background(C.brassFill), contentAlignment = Alignment.Center) { Icon(Icons.Filled.VisibilityOff, null, tint = C.brassOnFill) }
-        Text("SPOILERS AHEAD", style = T.wordmark(18f), color = C.ink)
-        Text("$what for $subject. You haven't watched it yet.", style = T.caption, color = C.inkMuted, textAlign = TextAlign.Center)
-        ChipButton("Show anyway") { confirm = true }
+fun SpoilerCover(what: String, onReveal: () -> Unit) {
+    Row(Modifier.fillMaxWidth().mqPanel().padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Filled.VisibilityOff, null, tint = C.inkMuted, modifier = Modifier.size(18.dp))
+        Text("$what hidden until you've watched it", style = T.sub, color = C.inkSoft, modifier = Modifier.weight(1f))
+        ChipButton("Show", onClick = onReveal)
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, containerColor = C.panelRaised,
-        title = { Text("Show spoilers?", style = T.headline, color = C.ink) },
-        confirmButton = { TextButton({ confirm = false; onReveal() }) { Text("Show them", color = C.brass) } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Keep hidden", color = C.inkSoft) } })
 }
 
 @Composable
@@ -551,9 +544,9 @@ private fun ReviewCard(r: Review, onEdit: (() -> Unit)? = null, onDelete: (() ->
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            onReply?.let { Text("Reply", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(onClick = it)) }
-            onEdit?.let { Text("Edit", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(onClick = it)) }
-            onDelete?.let { Text("Delete", style = T.body(12f, 700), color = C.velvet, modifier = Modifier.clickable(onClick = it)) }
+            onReply?.let { Text("Reply", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 4.dp)) }
+            onEdit?.let { Text("Edit", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 4.dp)) }
+            onDelete?.let { Text("Delete", style = T.body(12f, 700), color = C.velvet, modifier = Modifier.clickable(role = Role.Button, onClick = it).padding(vertical = 4.dp)) }
         }
     }
 }
@@ -563,9 +556,9 @@ private fun ExternalReviewCard(r: ExternalReview) {
     Column(Modifier.fillMaxWidth().mqPanel().padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(r.author ?: "Someone", style = T.body(13f, 700), color = C.ink, modifier = Modifier.weight(1f))
-            Text(r.source.uppercase(), style = T.eyebrow, color = C.inkMuted)
-            r.rating?.let { Text("★ $it", style = T.body(12f, 700), color = C.brass) }
-            r.likes?.takeIf { it > 0 }?.let { Text("♥ $it", style = T.body(12f, 600), color = C.inkMuted) }
+            Text(r.source.replaceFirstChar { it.uppercase() }, style = T.caption, color = C.inkMuted)
+            r.rating?.let { Score(it.toDouble()) }
+            r.likes?.takeIf { it > 0 }?.let { Text("$it like${if (it == 1) "" else "s"}", style = T.caption, color = C.inkMuted) }
         }
         ExpandableText(r.body, lines = 6, style = T.caption)
     }
@@ -575,7 +568,7 @@ private fun ExternalReviewCard(r: ExternalReview) {
 @Composable
 private fun ReviewEditor(existing: Review?, onDismiss: () -> Unit, onSave: suspend (Int?, String) -> String?) {
     var rating by remember { mutableStateOf(existing?.rating) }
-    TextEditorSheet(if (existing == null) "Write a review" else "Edit your review", "Post", existing?.body ?: "", "What did you think?", minHeight = 140.dp,
+    TextEditorSheet(if (existing == null) "Write a review" else "Edit your review", if (existing == null) "Post review" else "Save", existing?.body ?: "", "What did you think?", minHeight = 140.dp,
         allowBlank = rating != null, header = { StarRating(rating) { rating = it } }, onDismiss = onDismiss) { text -> onSave(rating, text) }
 }
 
@@ -585,8 +578,9 @@ fun TextEditorSheet(
     title: String, action: String, initial: String = "", placeholder: String? = null, minHeight: androidx.compose.ui.unit.Dp = 110.dp,
     allowBlank: Boolean = false, header: @Composable () -> Unit = {}, onDismiss: () -> Unit, onSave: suspend (String) -> String?,
 ) {
+    val session = LocalSession.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf(initial) }
+    var text by rememberSaveable { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -597,7 +591,10 @@ fun TextEditorSheet(
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = minHeight), placeholder = placeholder?.let { { Text(it, color = C.inkMuted) } },
                 shape = RoundedCornerShape(11.dp), colors = mqFieldColors())
             failure?.let { ErrorLine(it) }
-            PrimaryButton(action, { scope.launch { busy = true; failure = onSave(text.trim()); if (failure == null) { sheet.hide(); onDismiss() }; busy = false } }, enabled = allowBlank || text.isNotBlank(), busy = busy)
+            PrimaryButton(action, {
+                // The app's scope sends it, so swiping the sheet away can't leave it half-saved; this one only closes the sheet.
+                session.scope.launch { busy = true; failure = onSave(text.trim()); busy = false; if (failure == null) scope.launch { sheet.hide(); onDismiss() } }
+            }, enabled = allowBlank || text.isNotBlank(), busy = busy)
         }
     }
 }

@@ -16,7 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.BuildConfig
 import dev.kadenthompson.marquee.design.C
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.ScreenScaffold
 import dev.kadenthompson.marquee.design.T
@@ -52,11 +52,11 @@ fun RequestStatesGallery() {
     ScreenScaffold("Request states", { nav.popBackStack() }) { pad ->
         if (!BuildConfig.DEBUG) return@ScreenScaffold
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = pad.calculateTopPadding()).padding(MQ.gutter), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Eyebrow("Films and TV (Overseerr)")
+            Label("Films and TV (Overseerr)")
             samples.forEach { (label, s) -> Text(label, style = T.caption, color = C.inkMuted); RequestButton(s) { sheet = true } }
-            Eyebrow("Books (Shelfmark)")
+            Label("Books (Shelfmark)")
             BookRequestPhase.entries.forEach { PhasePill(it) }
-            Eyebrow("Details panel")
+            Label("Details panel")
             RequestDetailsPanel("show", 0, sample = detail)
         }
     }
