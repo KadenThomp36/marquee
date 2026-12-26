@@ -90,6 +90,7 @@ async function api(path, opts = {}) {
   if (data && data.celebrate && data.celebrate.length) celebrate(data.celebrate);
   return data;
 }
+const WARM = {};      // started by boot() for the first screen to pick up
 const LOADING = {};   // path -> the newest request for it, so a slow older answer can't replace it
 function load(path, opts) {
   const p = LOADING[path] = api(path, opts).then(d => { if (LOADING[path] === p) CACHE[path] = d; return d; })
@@ -98,7 +99,7 @@ function load(path, opts) {
 }
 function cached(path) {
   const stale = CACHE[path], live = routeGuard();
-  const fresh = load(path, { quiet: true });
+  const fresh = WARM[path] || load(path, { quiet: true });
   return {
     stale,
     /* call cb(freshData) only if the user is still on this screen AND the data changed;
@@ -192,7 +193,7 @@ function sparks(el) {
 function avatarHTML(u, cls = "") {
   const name = u.display_name || u.username || "?";
   if (u.avatar) return `<span class="avatar ${cls}"><img src="${esc(u.avatar)}" alt=""></span>`;
-  const initial = name.trim()[0].toUpperCase();
+  const initial = esc(([...name.trim()][0] || "?").toUpperCase());
   const hue = [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
   return `<span class="avatar ${cls}" style="--ah:${hue}">${initial}</span>`;
 }
@@ -265,6 +266,7 @@ function cropImage(file) {
         out.toBlob(b => { resolve(b); s.close(); }, "image/jpeg", 0.85);
       });
     };
+    img.onerror = () => { URL.revokeObjectURL(url); toast("That image couldn’t be read. Try a JPG or PNG."); resolve(null); };
     img.src = url;
   });
 }
@@ -411,6 +413,10 @@ const ST_LABEL = { none: "Not on server", pending: "Requested", processing: "Pro
 /* Download progress is live data — while something is actually downloading, keep
    asking Overseerr so the bar moves instead of sitting where it was when the page
    loaded. Stops as soon as it finishes, the page changes, or the app is backgrounded. */
+// the request button and "Where to watch" both want this as a page opens: one answer serves both
+const _reqStatus = {};
+const reqStatus = (type, id) => _reqStatus[type + id] = _reqStatus[type + id]
+  || api(`/request/status/${type}/${id}`, { quiet: true }).finally(() => delete _reqStatus[type + id]);
 const DL_POLL_MS = 8000;
 let _dlTimer = null;
 function stopReqPolling() { clearTimeout(_dlTimer); _dlTimer = null; }
@@ -419,7 +425,7 @@ async function mountRequest(slot, itemType, tmdbId, { poll = true } = {}) {
   if (!slot) return;
   if (!(await ensureSeer())?.enabled) return;
   let st;
-  try { st = await api(`/request/status/${itemType}/${tmdbId}`); } catch { return; }
+  try { st = await reqStatus(itemType, tmdbId); } catch { return; }
   if (!slot.isConnected) return;             // navigated away mid-flight
   paintReq(slot, itemType, tmdbId, st);
   if (itemType === "show") paintSeasonStates(st.seasons || []);
@@ -641,7 +647,7 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
   };
   async function loadExternal() {
     let ext;
-    try { ext = (await api(`/external_reviews/${itemType}/${itemId}`)).reviews; } catch { return; }
+    try { ext = (await api(`/external_reviews/${itemType}/${itemId}`, { quiet: true })).reviews; } catch { return; }
     const host = $("#ext-reviews", wrap);
     if (!host || !ext || !ext.length) return;
     host.innerHTML = `
@@ -756,12 +762,21 @@ function swapTo(hash) {
   history.replaceState(history.state, "", hash);
   parseHash();
 }
+// the same, for a screen that has already redrawn itself
+function setAddress(hash) {
+  history.replaceState(history.state, "", hash);
+  NAV_HASH = hash;
+  if (NAV_TRAIL[NAV_DEPTH]) NAV_TRAIL[NAV_DEPTH].hash = hash;
+}
 // the session ended: whatever was loading must not paint over the login form
+let SIGNED_OUT = false;       // the form is up (or on its way): later 401s mustn't redraw it mid-typing
 function signedOut() {
   ME = null;
   ROUTE_SEQ++;
   closeOverlays();
-  if (!$("#loginform")) routes.login();
+  if (SIGNED_OUT) return;
+  SIGNED_OUT = true;
+  routes.login();
 }
 function parseHash() {
   if (!ME) return routes.login();
@@ -1002,7 +1017,7 @@ routes.login = async (mode = "login") => {
     $("#go").disabled = true;
     try {
       ME = await api(isReg ? "/register" : "/login", { body: { username: u, password: p }, quiet: true });
-      resetUserState();
+      resetUserState(); SIGNED_OUT = false;
       boot();                                // the address is untouched, so a shared link survives login
     } catch (e) {
       $("#go").disabled = false;
@@ -1461,7 +1476,7 @@ function ask(title, primary, secondary) {
 async function ratingsPanel(id) {
   const host = $("#show-ratings"); if (!host) return;
   let d;
-  try { d = await api(`/show/${id}/ratings`); } catch { return; }
+  try { d = await api(`/show/${id}/ratings`, { quiet: true }); } catch { return; }
   const eps = d.episodes || [];
   if (eps.length < 4) { host.innerHTML = ""; return; }
   const rs = eps.map(e => e.rating);
@@ -1545,12 +1560,14 @@ async function ratingsPanel(id) {
 async function watchNow(itemType, id, hostId) {
   const host = document.getElementById(hostId); if (!host) return;
   let d;
-  try { d = await api(`/watch_providers/${itemType}/${id}`); } catch { return; }
+  const got = api(`/watch_providers/${itemType}/${id}`, { quiet: true });
   // Does Plex already have it? Reuse the Overseerr status (only when a server is configured).
   let onPlex = false;
+  got.catch(() => {});
   if ((await ensureSeer())?.enabled) {
-    try { const st = await api(`/request/status/${itemType}/${id}`); onPlex = st.status === "available"; } catch {}
+    try { onPlex = (await reqStatus(itemType, id)).status === "available"; } catch { /* the button says so */ }
   }
+  try { d = await got; } catch { return; }
   const groups = [
     ["flatrate", onPlex ? "Also streaming" : "Stream"],
     ["rent", "Rent"],
@@ -2347,7 +2364,7 @@ function renderLibrary(kind, d, shelf, animate = true) {
   wireLibHead(kind);
   $$(".tabs button").forEach(b => b.onclick = () => {
     libSave(kind + ".shelf", b.dataset.t);
-    history.replaceState(history.state, "", `#/${kind}/${b.dataset.t}`);
+    setAddress(`#/${kind}/${b.dataset.t}`);
     renderLibrary(kind, d, b.dataset.t);
   });
   if ($("#libq")) $("#libq").oninput = e => { LIBQ = e.target.value; regrid(); };
@@ -2614,7 +2631,7 @@ routes.library = () => {
   const pref = libPref("kind", "shows");
   const kind = pref === "movies" ? "movies" : pref === "reading" && (f.books || f.manga) ? "reading"
     : pref === "games" && f.games ? "games" : "shows";
-  history.replaceState(history.state, "", `#/${kind}`);
+  setAddress(`#/${kind}`);
   routes[kind]();
 };
 
@@ -5187,7 +5204,8 @@ routes.movie = async id => {
           <div class="facts">${m.year || ""}${i.directors?.length ? ` · dir. ${esc(i.directors.join(", "))}` : ""}</div>
           <div class="actions">
             <div class="act-main">
-              <button class="btn ${m.state === "watched" ? "" : "pri"}" id="mwatch">${I.check} ${m.state === "watched" ? "Watched" : "Mark watched"}</button>
+              <button class="btn" id="mwatch"></button>
+              <button class="btn" id="mwl"></button>
               <span id="reqslot" data-req="movie:${id}"></span>
             </div>
             <div class="act-row">
@@ -5208,26 +5226,38 @@ routes.movie = async id => {
     </div>`;
   if ($("#ov")) $("#ov").onclick = () => $("#ov").classList.toggle("clamp");
   if ($("#artbtn")) $("#artbtn").onclick = () => openGallery("movie", id, m.title);
-  $("#mwatch").onclick = () => {
-    const b = $("#mwatch");
-    const on = b.classList.contains("pri");
-    const paint = w => {
-      b.innerHTML = `${I.check} ${w ? "Watched" : "Mark watched"}`;
-      b.classList.toggle("pri", !w);
-    };
-    paint(on);
-    if (on) sparks(b);
-    delete CACHE["/movies"]; delete CACHE["/dashboard"];
-    api(`/movie/${id}/state`, { body: { state: on ? "watched" : "none" } })
-      .then(() => { m.state = on ? "watched" : null; }, () => paint(m.state === "watched"));
+  const bw = $("#mwatch"), bl = $("#mwl");
+  const paint = () => {
+    const seen = m.state === "watched", want = m.state === "watchlist";
+    bw.innerHTML = `${I.check} ${seen ? "Watched" : "Mark watched"}`;
+    bw.classList.toggle("pri", !seen);
+    bl.hidden = seen;
+    bl.innerHTML = want ? `${I.check} On your watchlist` : `${I.plus} Add to watchlist`;
+    bl.classList.toggle("on-wl", want);
   };
+  paint();
+  // drawn at once, put back if the server says no
+  const setState = (state, extra = {}) => {
+    const was = m.state;
+    m.state = state === "none" ? null : state; paint();
+    ["/movies", "/dashboard", "/upcoming", "/profile", "/stats"].forEach(k => delete CACHE[k]);
+    return api(`/movie/${id}/state`, { body: { state, ...extra } })
+      .then(() => true, () => { m.state = was; if (bw.isConnected) paint(); });
+  };
+  bw.onclick = async () => {
+    if (m.state !== "watched") { sparks(bw); setState("watched"); return; }
+    if (await ask(`Mark ${esc(m.title)} unwatched? Its watch date and rating are lost.`, "Mark unwatched", null) === "primary")
+      setState("none");
+  };
+  bl.onclick = () => setState(m.state === "watchlist" ? "none" : "watchlist");
   $("#maddlist").onclick = () => addToListMenu("movie", +id, m.title);
   ensureListSet().then(() => { const b = $("#maddlist"); if (b) paintListBtn(b); });
   $("#mshare").onclick = () => share(m.title, `movie/${id}`);
   wireFavChip("movie", +id);
   mountRequest($("#reqslot"), "movie", +id);
   watchNow("movie", +id, "watch-now");
-  $("#movie-reviews").appendChild(await reviewsBlock("movie", +id, { watched: m.state === "watched" }));
+  reviewsBlock("movie", +id, { watched: m.state === "watched" })
+    .then(el => { const c = $("#movie-reviews"); if (c) c.appendChild(el); });
 };
 
 /* ---------- person / actor ---------- */
@@ -5238,12 +5268,8 @@ routes.person = async id => {
   if (!p) return;
   navHere(p.name);
   const age = (b, d) => {
-    if (!b) return "";
-    const end = d ? new Date(d) : new Date();
-    let a = end.getFullYear() - new Date(b).getFullYear();
-    const m = end.getMonth() - new Date(b).getMonth();
-    if (m < 0 || (m === 0 && end.getDate() < new Date(b).getDate())) a--;
-    return a;
+    const [by, bmd] = [+b.slice(0, 4), b.slice(5, 10)], end = d || nowStamp();
+    return +end.slice(0, 4) - by - (end.slice(5, 10) < bmd ? 1 : 0);
   };
   const meta = [
     p.known_for && `Known for ${esc(p.known_for)}`,
@@ -5340,17 +5366,16 @@ routes.watched = async (username, kind = "shows") => {
   if (!["shows", "movies", "books", "manga"].includes(kind)) kind = "shows";
   const me = !username || username.toLowerCase() === (ME.username || "").toLowerCase();
   const who = me ? "me" : username;
-  view.innerHTML = `<div class="page-head">${crumb(me ? "#/profile" : `#/u/${username}`, "Profile")}</div>
+  view.innerHTML = `<div class="page-head">${crumb(me ? "#/profile" : `#/u/${encodeURIComponent(username)}`, "Profile")}</div>
     ${skRows(3)}`;
-  let d;
-  try { d = await api(`/watched/${encodeURIComponent(who)}/${kind}?limit=48`); }
-  catch { view.innerHTML = `<div class="empty">Couldn’t load that.</div>`; return; }
-  if (seg()[0] !== "watched" && seg()[2] !== "watched") return;
+  const live = routeGuard();
+  const d = await screenData(`/watched/${encodeURIComponent(who)}/${kind}?limit=48`);
+  if (!d) return;
   const name = me ? "You" : (d.user.display_name || d.user.username);
   const kinds = watchedKinds(d.user.features);
   const what = kinds.length > 2 ? "watched & read" : "watched";
   navHere(`${name} · ${what}`);
-  view.innerHTML = `<div class="page-head">${crumb(me ? "#/profile" : `#/u/${username}`, "Profile")}</div>
+  view.innerHTML = `<div class="page-head">${crumb(me ? "#/profile" : `#/u/${encodeURIComponent(username)}`, "Profile")}</div>
     <h1>${me ? what[0].toUpperCase() + what.slice(1) : esc(name) + "’s " + what}</h1>
     <div class="tabs">${kinds.map(([k, l]) =>
       `<button class="${kind === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
@@ -5370,6 +5395,7 @@ routes.watched = async (username, kind = "shows") => {
       b.disabled = true; b.textContent = "Loading…";
       const more = await api(`/watched/${encodeURIComponent(who)}/${kind}?limit=48&offset=${next}`)
         .catch(() => null);
+      if (!live()) return;
       if (!more) { b.disabled = false; b.textContent = "Load more"; return; }
       items = items.concat(more.items);
       next = more.next;
@@ -5387,12 +5413,15 @@ routes.watched = async (username, kind = "shows") => {
 /* ---------- profile hub (identity · favorites · stats · recap · other members) ---------- */
 const PIN_ICON = `<svg viewBox="0 0 24 24" fill="none"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 14v7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
-let FAVSET = null;
-async function ensureFavSet() {
-  if (FAVSET) return FAVSET;
-  try { FAVSET = new Set((await api("/favorites")).favorites.map(f => f.type + ":" + f.id)); }
-  catch { FAVSET = new Set(); }
-  return FAVSET;
+let FAVSET = null, _favReq = null;         // like LISTSET: a failed fetch is asked again next time
+function ensureFavSet() {
+  if (FAVSET) return Promise.resolve(FAVSET);
+  if (_favReq) return _favReq;
+  const p = _favReq = api("/favorites", { quiet: true }).then(d => {
+    if (_favReq === p) { _favReq = null; if (!FAVSET) syncFavSet(d.favorites); }
+    return FAVSET || new Set();
+  }, () => { if (_favReq === p) _favReq = null; return new Set(); });
+  return p;
 }
 function syncFavSet(favs) { FAVSET = new Set(favs.map(f => f.type + ":" + f.id)); }
 
@@ -5533,7 +5562,7 @@ function favPicker(onDone) {
   setTimeout(() => q.focus(), 80);
 }
 
-window.toggleFavorite = async (itemType, itemId) => {
+async function toggleFavorite(itemType, itemId) {
   const key = itemType + ":" + itemId, set = await ensureFavSet(), on = set.has(key);
   try {
     if (on) { await api(`/favorites/${itemType}/${itemId}`, { method: "DELETE" }); set.delete(key); toast("Removed from favorites"); }
@@ -5541,7 +5570,7 @@ window.toggleFavorite = async (itemType, itemId) => {
   } catch { return; }
   delete CACHE["/profile"];
   return set.has(key);
-};
+}
 
 // favorite chip for show / movie detail pages (id="favchip" in the action row)
 async function wireFavChip(type, id) {
@@ -5553,7 +5582,7 @@ async function wireFavChip(type, id) {
     const lbl = $("#favchiplbl"); if (lbl) lbl.textContent = on ? "Favorited" : "Favorite";
   };
   paint((await ensureFavSet()).has(key));
-  chip.onclick = async () => { const on = await toggleFavorite(type, id); if (on !== undefined) paint(on); };
+  chip.onclick = () => once(chip, async () => { const on = await toggleFavorite(type, id); if (on !== undefined) paint(on); });
 }
 
 function recapTeaser(me, p) {
@@ -5720,9 +5749,11 @@ routes.profile = async (username) => {
         const blob = await cropImage(f);
         if (!blob) return;
         const fd = new FormData(); fd.append("file", new File([blob], "avatar.jpg", { type: "image/jpeg" }));
-        const r = await api("/profile/avatar", { method: "POST", body: fd });
+        const r = await api("/profile/avatar", { method: "POST", body: fd }).catch(() => null);
+        if (!r) return;
         ME.avatar = r.avatar; p.avatar = r.avatar; delete CACHE["/profile"];
-        $("#avwrap").querySelector(".avatar").outerHTML = avatarHTML({ ...p, avatar: r.avatar }, "xl");
+        const av = $("#avwrap .avatar");
+        if (av) av.outerHTML = avatarHTML(p, "xl");
         paintAvatars(); toast("Photo updated");
       };
       $("#editprof").onclick = () => editProfile(p);
@@ -5734,7 +5765,8 @@ routes.profile = async (username) => {
       });
       $("#signout").onclick = async () => {
         if (await ask("Sign out of Marquee on this device?", "Sign out", null) !== "primary") return;
-        await api("/logout", { body: {} }).catch(() => {}); ME = null; resetUserState(); routes.login(); };
+        await disablePush();       // or the next person on this device keeps getting your alerts
+        await api("/logout", { body: {} }).catch(() => {}); resetUserState(); signedOut(); };
     }
     wireFavorites(view, me);
     loadWatchedRails(p.username, me, view, p.features);
@@ -5753,6 +5785,7 @@ routes.profile = async (username) => {
 };
 
 function editProfile(p) {
+  const live = routeGuard();
   const s = sheet(`<div class="sh-t">Edit profile</div>
     <label>Display name</label><input id="dn" value="${esc(p.display_name)}" maxlength="40">
     <label>Username</label><input id="un" value="${esc(p.username)}" autocapitalize="none">
@@ -5763,15 +5796,16 @@ function editProfile(p) {
   s.el.addEventListener("click", async e => {
     if (e.target.closest('[data-v="cancel"]')) return s.close();
     if (e.target.closest('[data-v="save"]')) {
-      const body = { display_name: $("#dn", s.el).value, username: $("#un", s.el).value };
+      const body = { display_name: $("#dn", s.el).value.trim(), username: $("#un", s.el).value.trim() || p.username };
       if ($("#pw", s.el).value) body.password = $("#pw", s.el).value;
-      try {
+      once(e.target.closest('[data-v="save"]'), async () => {
         await api("/profile", { body });
         ME.display_name = body.display_name || body.username;
         ME.username = body.username;
         delete CACHE["/profile"];
-        s.close(); toast("Profile saved"); routes.profile();
-      } catch {}
+        paintAvatars();
+        s.close(); toast("Profile saved"); if (live()) routes.profile();
+      });
     }
   });
 }
@@ -5795,7 +5829,7 @@ async function bannerSheet(p, onSet) {
 
   const pick = async o => {
     try { await api("/profile/banner", { body: { url: o.backdrop } }); onSet(o.backdrop); s.close(); }
-    catch { toast("Couldn't set banner"); }
+    catch { /* api() already said why */ }
   };
   const setActive = c => {
     if (c === active) return;
@@ -5882,7 +5916,7 @@ async function bannerSheet(p, onSet) {
       const fd = new FormData(); fd.append("file", f);
       const r = await api("/profile/banner/upload", { method: "POST", body: fd });
       onSet(r.banner); s.close(); toast("Banner updated");
-    } catch (e) { toast(e.message || "Upload failed"); }
+    } catch { /* api() already said why */ }
   };
   if ($("#bnclear", s.el)) $("#bnclear", s.el).onclick = async () => {
     try { await api("/profile/banner", { body: { clear: true } }); onSet(null); s.close(); } catch {}
@@ -5895,9 +5929,9 @@ const gearIcon = () => `<svg class="ico" viewBox="0 0 24 24"><path d="M12 8.6a3.
 /* ---------- notifications ---------- */
 const NOTIF_ICON = { reply: I.reply, comment: I.edit, airing: I.bell, available: I.check, new_season: I.star, plex: I.eye };
 async function refreshBell() {
-  const el = $("#topbell"); if (!el) return;
-  let n = 0;
-  try { n = (await api("/notifications")).unread || 0; } catch { /* ignore */ }
+  const el = $("#topbell"); if (!el || !ME || document.hidden) return;
+  let n;
+  try { n = (await api("/notifications", { quiet: true })).unread || 0; } catch { return; }
   el.innerHTML = `${I.bell}${n ? `<span class="ndot">${n > 9 ? "9+" : n}</span>` : ""}`;
 }
 routes.inbox = async () => {
@@ -6068,10 +6102,11 @@ function searchPlaceholder() {
 }
 routes.search = () => {
   navHere("Search");
+  const part = i => { try { return decodeURIComponent(seg()[i] || ""); } catch { return ""; } };
   view.innerHTML = `<h1>Discover</h1>
     <div class="searchbar"><span class="s-ico"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg></span>
       <input id="q" type="search" enterkeyhint="search" placeholder="${
-        searchPlaceholder()}" autocomplete="off"></div>
+        searchPlaceholder()}" autocomplete="off" value="${esc(part(1))}"></div>
     <div id="sfilt"></div>
     <div id="res"></div>`;
   const q = $("#q");
@@ -6084,14 +6119,19 @@ routes.search = () => {
     else box.innerHTML = Array.from({ length: 3 }, () => `<div class="drow">
       <div class="sk line-sk" style="width:200px;margin-bottom:10px"></div>
       <div class="rail">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk" style="width:120px;flex:none"></div>`).join("")}</div></div>`).join("");
-    c.refresh(() => seg()[0] === "search" && !q.value.trim(), renderDiscover);
+    c.refresh(d => { if (idle()) renderDiscover(d); }, () => {
+      if (!idle()) return;
+      box.innerHTML = `<div class="empty">Couldn’t load suggestions. <button class="tlink">Try again</button></div>`;
+      $(".tlink", box).onclick = showDiscover;
+    });
   };
+  const idle = () => q.value.trim().length < 2;
   // one search box for everything you track: TV/film from TMDB, and — for people who
   // read — books (Hardcover) and manga (AniList) in the same results
   const f = ME.features || {};
   const kinds = [["all", "All"], ["screen", "Shows & films"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
     ...(f.games ? [["games", "Games"]] : [])];
-  let SF = "all";
+  let SF = kinds.some(([k]) => k === part(2)) ? part(2) : "all";
   // Each source answers at its own pace (TMDB in ~200 ms, Hardcover/AniList can take a
   // second or more), so results paint as soon as the first ones land, the rest get a
   // short grace period to join in the right order, and anything slower is added below.
@@ -6107,6 +6147,8 @@ routes.search = () => {
   let ctl = null, gen = 0;
   const runSearch = async () => {
     const term = q.value.trim(), my = ++gen;
+    // the search lives in the address, so Back from a result (or a reload) returns to it
+    setAddress(`#/search/${encodeURIComponent(term)}${SF === "all" ? "" : "/" + SF}`);
     if (ctl) ctl.abort();
     ctl = new AbortController();
     const signal = ctl.signal;
@@ -6135,14 +6177,17 @@ routes.search = () => {
       wireGameTiles(el, (got.games || []).slice(0, cap));
     };
     const live = () => my === gen && q.isConnected;
-    const noneMsg = `<div class="empty">No matches for “${esc(term)}”.</div>`;
+    const failed = [];
+    const none = () => failed.length === srcs.length ? `<div class="empty">Couldn’t search. Try again in a moment.</div>`
+      : `<div class="empty">No matches for “${esc(term)}”.${failed.length
+        ? ` ${failed.map(s => s.title).join(" and ")} couldn’t be searched.` : ""}</div>`;
     // first paint: every source that's in, best match first (so a book title leads with books)
     const paint = () => {
       const ready = srcs.filter(s => s.k in got).sort((a, b) => top(b.k) - top(a.k));
       ready.forEach(s => shown.add(s.k));
       const html = ready.map(secHTML).join("");
       box.classList.remove("stale");
-      box.innerHTML = html || (srcs.some(s => !(s.k in got)) ? skel() : noneMsg);
+      box.innerHTML = html || (srcs.some(s => !(s.k in got)) ? skel() : none());
       if (html) wire(box);
     };
     // a straggler: added under what's already on screen, never shuffling it
@@ -6151,7 +6196,7 @@ routes.search = () => {
       const html = secHTML(s);
       const any = box.querySelector(".ssec");
       if (!html) {
-        if (!any && srcs.every(x => x.k in got)) box.innerHTML = noneMsg;
+        if (!any && srcs.every(x => x.k in got)) box.innerHTML = none();
         return;
       }
       if (!any) box.innerHTML = "";
@@ -6167,8 +6212,9 @@ routes.search = () => {
     else if (fresh) box.innerHTML = skel();
     else box.classList.add("stale");
     await Promise.all(todo.map(async s => {
-      const d = await api(`${s.path}?q=${encodeURIComponent(term)}`, { quiet: s.k !== "screen", signal }).catch(() => null);
+      const d = await api(`${s.path}?q=${encodeURIComponent(term)}`, { quiet: true, signal }).catch(() => null);
       if (!live()) return;
+      if (!d) failed.push(s);
       if (d) memo.set(`${s.k}:${term}`, d.results || []);
       got[s.k] = (d && d.results) || [];
       if (painted) { append(s); return; }
@@ -6179,11 +6225,12 @@ routes.search = () => {
   };
   q.oninput = () => {
     clearTimeout(t);
-    if (q.value.trim().length < 2) { gen++; if (ctl) ctl.abort(); box.classList.remove("stale"); showDiscover(); return; }
+    if (q.value.trim().length < 2) { gen++; if (ctl) ctl.abort(); box.classList.remove("stale");
+      $("#sfilt").innerHTML = ""; setAddress("#/search"); showDiscover(); return; }
     t = setTimeout(runSearch, 180);
   };
   q.onkeydown = e => { if (e.key === "Enter" && q.value.trim().length >= 2) { clearTimeout(t); runSearch(); q.blur(); } };
-  showDiscover();
+  if (idle()) showDiscover(); else runSearch();
 };
 
 /* ---------- history ---------- */
@@ -6720,7 +6767,7 @@ function advancedSection(a) {
 }
 
 /* stats now live on the profile — keep old #/stats links working */
-routes.stats = () => { history.replaceState(null, "", "#/profile"); parseHash(); };
+routes.stats = () => swapTo("#/profile");
 
 /* ---------- year in review: a night at the pictures ---------- */
 // A story-format slideshow told like a film: a countdown leader rolls it in, every
@@ -6735,9 +6782,8 @@ routes.recap = async (username, year) => {
   const path = me ? `/recap/${yr}${preview ? "?preview=1" : ""}` : `/profile/${encodeURIComponent(username)}/recap/${yr}`;
   const who = me ? "profile" : "u/" + encodeURIComponent(username);
   view.innerHTML = `<div class="recap-load">${skRows(2)}</div>`;
-  let d; try { d = await api(path); } catch { location.hash = "#/" + who; return; }
-  if (seg()[0] !== "recap" && seg()[0] !== "u") return;
-  renderRecapLanding(d, me, username, who, yr);
+  const d = await screenData(path);
+  if (d) renderRecapLanding(d, me, username, who, yr);
 };
 
 const RY_FIRST = (me, username) => me ? "Your" : esc((username || "").split(" ")[0] || "Their") + "’s";
@@ -7077,7 +7123,6 @@ function openRecap(d, opts = {}) {
     <button class="ry-side next" aria-label="Next">${I.chevR}</button>`;
   document.body.appendChild(ov);
   document.body.classList.add("recap-open");
-  const lastFocus = document.activeElement;
   requestAnimationFrame(() => ov.classList.add("in"));
   let idx = -1;
   const cur = () => $$(".ry-slide", ov)[idx];
@@ -7098,20 +7143,15 @@ function openRecap(d, opts = {}) {
   const onKey = e => {
     if (e.key === "ArrowRight" || (e.key === " " && !e.target.closest("button"))) { e.preventDefault(); next(); }
     else if (e.key === "ArrowLeft") prev();
-    else if (e.key === "Escape") close();
   };
-  const close = () => {
+  const close = overlay(ov, () => {
     document.removeEventListener("keydown", onKey);
-    ov.classList.remove("in");
-    setTimeout(() => ov.remove(), 240);
     document.body.classList.remove("recap-open");
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
-    opts.onClose && opts.onClose();
-  };
+  });
   const next = () => { if (locked()) { const q = $(".ry-quiz", cur()); q.classList.add("nudge"); setTimeout(() => q.classList.remove("nudge"), 400); return; }
     if (idx >= n - 1) close(); else show(idx + 1); };
   const prev = () => show(idx - 1);
-  $(".ry-close", ov).onclick = close;
+  $(".ry-close", ov).onclick = () => close();
   $(".ry-side.prev", ov).onclick = prev;
   $(".ry-side.next", ov).onclick = next;
   $$(".ry-seg", ov).forEach(s => s.onclick = e => { e.stopPropagation(); show(+s.dataset.i); });
@@ -7152,11 +7192,12 @@ function openRecap(d, opts = {}) {
 // marked seen on the server, so it won't pop again here or on their phone.
 async function checkRecapPopup() {
   try {
-    if (document.querySelector(".ry")) return;
-    const r = await api("/recap");
+    const r = await api("/recap", { quiet: true });
     if (!r || !r.autoshow) return;
-    const d = await api("/recap/" + r.autoshow);
-    if (!d || !d.has_data || document.querySelector(".ry")) return;
+    const d = await api("/recap/" + r.autoshow, { quiet: true });
+    if (!d || !d.has_data) return;
+    while (ME && (CELE_BUSY || OVERLAYS.length)) await new Promise(ok => setTimeout(ok, 500));   // its own moment
+    if (!ME) return;
     openRecap(d, { me: true, username: ME.username });
     api("/recap/" + r.autoshow + "/seen", { method: "POST", body: {} }).catch(() => {});
   } catch { /* never block boot on the recap */ }
@@ -8084,7 +8125,7 @@ const REDUCED = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 async function checkCelebrations() {
   if (!ME || document.hidden) return;
   try {
-    const d = await api("/celebrations?reading=1");
+    const d = await api("/celebrations?reading=1", { quiet: true });
     if (d.celebrations && d.celebrations.length) celebrate(d.celebrations);
   } catch { /* offline — they keep until next time */ }
 }
@@ -8094,6 +8135,7 @@ function celebrate(list) {
   if (!CELE_BUSY) celeNext();
 }
 function celeNext() {
+  if (CELE_Q.length && $(".ry")) { CELE_BUSY = true; setTimeout(celeNext, 1000); return; }   // the recap is playing
   const c = CELE_Q.shift();
   if (!c) { CELE_BUSY = false; return; }
   CELE_BUSY = true;
@@ -8159,6 +8201,7 @@ function celeShow(c, done) {
   const P = celeParts(c);
   const wrap = document.createElement("div");
   wrap.className = `cele ${P.cls}`;
+  wrap.setAttribute("role", "dialog"); wrap.setAttribute("aria-label", P.title);
   wrap.innerHTML = `
     ${P.bg ? `<div class="cele-bg" style="background-image:url('${esc(P.bg)}')"></div>` : ""}
     <div class="cele-rays"></div>
@@ -8196,21 +8239,16 @@ function celeShow(c, done) {
   }
   requestAnimationFrame(() => wrap.classList.add("in"));
 
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
+  const close = overlay(wrap, () => {
     clearTimeout(autoT);
     stopConfetti();
-    wrap.classList.remove("in");
     wrap.classList.add("out");
     document.body.style.overflow = "";
-    setTimeout(() => wrap.remove(), 420);
     api("/celebrations/seen", { body: { ids: [c.id] } }).catch(() => {});
     done();
-  };
+  }, 420);
   const autoT = setTimeout(close, REDUCED() ? 4200 : 9000);
-  wrap.onclick = close;   // a tap on the link still navigates
+  wrap.onclick = () => close();   // a tap on the link still navigates
 }
 
 /* Canvas confetti — foil rectangles + discs, gravity, flutter. Two bursts, then it
@@ -8296,32 +8334,42 @@ async function checkBuild() {
    person the last one's list marks, favourites or reading filters */
 function resetUserState() {
   Object.keys(CACHE).forEach(k => delete CACHE[k]);
-  LISTSET = null; FAVSET = null; _membersCache = null;
+  LISTSET = _listSetReq = FAVSET = _favReq = _membersCache = BRQ_ON = SEER = null;
   RD_VIEW = { sort: "recent", author: "", series: "", genre: "", origin: "" }; RD_SEARCH = {};
   LIBQ = "";
 }
+// what the first screen will ask for: fetched alongside /me instead of after it
+const FIRST = { "": "/dashboard", upcoming: "/upcoming", shows: "/shows", movies: "/movies", lists: "/lists",
+  reading: "/reading", games: "/games", profile: "/profile" };
 async function boot() {
   if (location.pathname !== "/")    // shared pretty URL (/list/3 …) → hash route
     history.replaceState(null, "", "/#/" + location.pathname.replace(/^\/+/, ""));
-  if (await checkBuild()) return;   // stale build → reloading with fresh code
-  try { ME = await api("/me"); }
-  catch (e) {
-    if (e.message === "auth") return;          // api() already put the login form up
-    errorScreen(e);
+  const first = seg()[1] ? null : FIRST[seg()[0]];
+  if (first) { WARM[first] = load(first, { quiet: true }); WARM[first].catch(() => {}); }
+  const [stale, me] = await Promise.all([checkBuild(), api("/me", { quiet: true }).catch(e => e)]);
+  if (stale) return;                // stale build → reloading with fresh code
+  if (me instanceof Error) {
+    if (me.message === "auth") return;         // signedOut() already put the login form up
+    errorScreen(me);
     // nobody is signed in yet, so the router would answer with the login form
-    $(".page-head", view).remove(); $("#retry").onclick = boot;
+    $(".page-head", view)?.remove(); if ($("#retry")) $("#retry").onclick = boot;
     return;
   }
+  ME = me;
   topbar.hidden = false; tabbar.hidden = false;
   paintAvatars();
   parseHash();
+  delete WARM[first];
   refreshBell();
   clearInterval(boot._bell); boot._bell = setInterval(refreshBell, 60000);   // one, however many logins
-  setTimeout(checkRecapPopup, 1400);   // December: auto-present this year's recap once
-  setTimeout(checkCelebrations, 900);  // anything finished while the app was closed
+  setTimeout(async () => {
+    await checkCelebrations();       // anything finished while the app was closed
+    checkRecapPopup();               // then, in December, this year's recap, once
+  }, 900);
   ensureListSet();
-  setTimeout(() => ["/dashboard", "/upcoming", "/movies", "/lists", "/stats"].forEach(p =>
-    api(p).then(d => { CACHE[p] = d; }).catch(() => {})), 600);
+  // the other tabs, so they open instantly; whatever this screen already asked for is skipped
+  setTimeout(() => ["/dashboard", "/upcoming", "/shows", "/movies", "/profile"].forEach(p => {
+    if (ME && !CACHE[p] && !LOADING[p]) load(p, { quiet: true }).catch(() => {}); }), 1200);
 }
 /* Service worker: installable PWA + offline shell. Registered from root ("/sw.js") so its
    scope covers navigations. It's network-first for HTML and SWR for versioned assets, so it
@@ -8333,6 +8381,7 @@ if ("serviceWorker" in navigator)
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !ME) return;
   checkBuild();
+  refreshBell();
   checkCelebrations();   // Plex may have finished a season for you while you were away
   const slot = $("#reqslot");                // and a download may have moved on
   if (slot && slot.dataset.req) {
