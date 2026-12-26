@@ -74,7 +74,7 @@ async function api(path, opts = {}) {
     if (opts.method && opts.method !== "GET") toast(navigator.onLine ? "Couldn’t reach Marquee — not saved" : "You’re offline — not saved");
     throw e;
   }
-  if (r.status === 401 && path !== "/login") { ME = null; routes.login(); throw new Error("auth"); }
+  if (r.status === 401 && path !== "/login") { signedOut(); throw new Error("auth"); }
   if (!r.ok) {
     let msg = "";
     try { msg = (await r.json()).detail || ""; } catch {}
@@ -90,23 +90,39 @@ async function api(path, opts = {}) {
   if (data && data.celebrate && data.celebrate.length) celebrate(data.celebrate);
   return data;
 }
+const LOADING = {};   // path -> the newest request for it, so a slow older answer can't replace it
+function load(path, opts) {
+  const p = LOADING[path] = api(path, opts).then(d => { if (LOADING[path] === p) CACHE[path] = d; return d; })
+    .finally(() => { if (LOADING[path] === p) delete LOADING[path]; });
+  return p;
+}
 function cached(path) {
   const stale = CACHE[path], live = routeGuard();
-  const fresh = api(path).then(d => { CACHE[path] = d; return d; });
+  const fresh = load(path, { quiet: true });
   return {
     stale,
-    /* call cb(freshData, animate=false) only if the user is still there AND data changed;
+    /* call cb(freshData) only if the user is still on this screen AND the data changed;
        onFail(error) only when there was nothing cached to show in the meantime */
-    refresh(isCurrent, cb, onFail) {
+    refresh(cb, onFail) {
       fresh.then(d => {
-        if (!isCurrent()) return;
+        if (!live()) return;
         if (stale && JSON.stringify(d) === JSON.stringify(stale)) return;   // no double flash
         cb(d);
       }, e => {
-        if (onFail && !stale && live() && isCurrent() && e.message !== "auth") onFail(e);
+        if (!live() || e.message === "auth") return;
+        if (stale) toast("Couldn’t refresh. Showing what was saved.");
+        else if (onFail) onFail(e);
       });
     },
   };
+}
+// run a button's work once: taps while it's still saving do nothing
+async function once(btn, fn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try { return await fn(); }
+  catch { /* api() already said why */ }
+  finally { btn.disabled = false; }
 }
 // numbers that came from the database go into markup as numbers, never as text
 const num = v => (v == null || v === "" || isNaN(+v)) ? "" : +v;
@@ -263,27 +279,53 @@ async function share(title, path) {
   catch { toast(url); }
 }
 
-function sheet(innerHTML, { cls = "", onClose = () => {} } = {}) {
+/* whatever covers the page (sheets, artwork, the recap, a celebration), as close functions,
+   newest last. Escape closes the top one; leaving the screen closes them all. */
+const OVERLAYS = [];
+addEventListener("keydown", e => { if (e.key === "Escape" && OVERLAYS.length) OVERLAYS.at(-1)(); });
+function overlay(el, onClose = () => {}, fadeMs = 240) {
+  const opener = document.activeElement;
+  let open = true;
+  const close = now => {
+    if (!open) return;
+    open = false;
+    OVERLAYS.splice(OVERLAYS.indexOf(close), 1);
+    el.classList.remove("show", "in");
+    if (now === true) el.remove(); else setTimeout(() => el.remove(), fadeMs);
+    if (opener && opener.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
+    onClose();
+  };
+  OVERLAYS.push(close);
+  return close;
+}
+const closeOverlays = () => [...OVERLAYS].reverse().forEach(close => close(true));
+
+function sheet(innerHTML, { cls = "", onClose } = {}) {
   const el = document.createElement("div");
   el.className = "sheetwrap";
-  el.innerHTML = `<div class="sheet ${cls}">${innerHTML}</div>`;
+  el.innerHTML = `<div class="sheet ${cls}" role="dialog" aria-modal="true" tabindex="-1">${innerHTML}</div>`;
   document.body.appendChild(el);
+  const box = el.firstElementChild, title = $(".sh-t", box);
+  if (title) box.setAttribute("aria-label", title.textContent.trim());
   requestAnimationFrame(() => el.classList.add("show"));
-  const onKey = e => { if (e.key === "Escape") close(); };
-  const close = () => { removeEventListener("keydown", onKey); el.classList.remove("show"); setTimeout(() => el.remove(), 240); onClose(); };
-  addEventListener("keydown", onKey);
+  const close = overlay(el, onClose);
+  if (!box.contains(document.activeElement)) box.focus({ preventScroll: true });
   el.addEventListener("click", e => { if (e.target === el) close(); });
   return { el, close };
 }
 
 /* Which titles already sit on one of your lists — one small fetch, reused by every
    tile and detail page so "is this on a list?" is answerable at a glance. */
-let LISTSET = null;
-async function ensureListSet() {
-  if (LISTSET) return LISTSET;
-  try { LISTSET = new Map(Object.entries((await api("/lists/members")).members)); }
-  catch { LISTSET = new Map(); }
-  return LISTSET;
+let LISTSET = null, _listSetReq = null;   // a failed fetch isn't kept, so the next screen asks again
+function ensureListSet() {
+  if (LISTSET) return Promise.resolve(LISTSET);
+  if (_listSetReq) return _listSetReq;
+  const p = _listSetReq = api("/lists/members", { quiet: true }).then(d => {
+    const set = new Map(Object.entries(d.members));
+    if (_listSetReq === p) { LISTSET = set; _listSetReq = null; }
+    return set;
+  }, () => { if (_listSetReq === p) _listSetReq = null; return new Map(); });
+  return p;
 }
 function listCount(type, id) { return (LISTSET && LISTSET.get(`${type}:${id}`)) || 0; }
 function listMark(type, id) {
@@ -300,7 +342,7 @@ function paintListMarks(root = document) {
 }
 // after any list edit: refetch the set, then repaint the marks already on screen
 async function refreshListSet() {
-  LISTSET = null;
+  LISTSET = _listSetReq = null;
   await ensureListSet();
   paintListMarks();
 }
@@ -690,25 +732,36 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
 
 /* ---------- router ---------- */
 const routes = {};
-function seg() { return location.hash.replace(/^#\/?/, "").split("/"); }
+function seg() { return location.hash.replace(/^#\/?/, "").split("?")[0].split("/"); }
 /* every navigation gets a number; a screen that awaited the network checks it's still
    the current one before painting, so a slow show page can't land on top of Movies */
 let ROUTE_SEQ = 0;
 const routeGuard = () => { const n = ROUTE_SEQ; return () => n === ROUTE_SEQ; };
-function parseHash() {
-  const p = seg();
-  if (!ME) return routes.login();
+// a tab inside a screen: same history entry (Back still leaves the screen), new address
+function swapTo(hash) {
+  history.replaceState(history.state, "", hash);
+  parseHash();
+}
+// the session ended: whatever was loading must not paint over the login form
+function signedOut() {
+  ME = null;
   ROUTE_SEQ++;
-  $$(".sheetwrap").forEach(el => el.remove());   // navigating away dismisses any open sheet
-  $$(".lightbox").forEach(el => el.remove());
-  document.body.style.overflow = "";             // a lightbox closed by Back left the page locked
+  closeOverlays();
+  if (!$("#loginform")) routes.login();
+}
+function parseHash() {
+  if (!ME) return routes.login();
+  const y = navScroll();
+  const p = seg();
+  ROUTE_SEQ++;
+  closeOverlays();
   // screen-level handlers are assigned per screen; clear them so Home's punch handler
   // can't fire on Reading's cards (and the show page's long-press can't outlive it)
   view.onclick = view.onpointerdown = view.onpointerup = view.onpointermove =
     view.onpointercancel = view.oncontextmenu = null;
   stopReqPolling();
   window.scrollTo(0, 0);
-  navDepth();
+  const shown = view.firstElementChild;
   if (p[0] === "show" && p[2] === "e") routes.episode(p[1], p[3], p[4]);
   else if (p[0] === "show") routes.show(p[1]);
   else if (p[0] === "movie") routes.movie(p[1]);
@@ -723,9 +776,12 @@ function parseHash() {
   else if (p[0] === "u" && p[2] === "recap") routes.recap(p[1], p[3]);
   else if (p[0] === "u") routes.profile(p[1]);
   else if (p[0] === "recap") routes.recap(null, p[1]);
-  else (routes[p[0]] || routes.home)(p[1]);
+  else if (!p[0]) routes.home();
+  else if (Object.hasOwn(routes, p[0]) && p[0] !== "login") routes[p[0]](p[1]);
+  else errorScreen({ status: 404 });
+  if (y) restoreScroll(y, shown);
   const active = { list: "lists", movie: "library", movies: "library", shows: "library", show: "home", u: "profile",
-    recap: "profile", stats: "profile", watched: "profile", book: "library",
+    recap: "profile", settings: "profile", requests: "profile", watched: "profile", book: "library",
     books: "library", manga: "library", reading: "library", games: "library", game: "library" }[p[0]] || p[0] || "home";
   $$("#nav a, #tabbar a, .gear, .bell").forEach(a =>
     a.classList.toggle("on", a.dataset.r === active));
@@ -802,15 +858,12 @@ function lightbox(imgs, start, title) {
     [1, -1].forEach(d => { const p = imgs[(i + d + imgs.length) % imgs.length];
       if (p) { const pre = new Image(); pre.src = p.full; } });   // neighbours ready
   };
-  const close = () => {
-    el.classList.remove("show");
+  const close = overlay(el, () => {
     document.body.style.overflow = "";
     removeEventListener("keydown", onKey);
-    setTimeout(() => el.remove(), 200);
-  };
+  }, 200);
   const onKey = e => {
-    if (e.key === "Escape") close();
-    else if (e.key === "ArrowRight") show(i + 1);
+    if (e.key === "ArrowRight") show(i + 1);
     else if (e.key === "ArrowLeft") show(i - 1);
   };
   addEventListener("keydown", onKey);
@@ -843,6 +896,35 @@ function lightbox(imgs, start, title) {
 let NAV_DEPTH = 0, NAV_FIRST = true;
 const NAV_TRAIL = [];       // NAV_TRAIL[depth] = {hash, label}
 
+/* Work out where this screen sits in history, and how far down it was when it was left:
+   Back from a film returns to the row you tapped, not the top of the list. */
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+const NAV_SCROLL = [];      // NAV_SCROLL[depth] = {hash, y}
+let NAV_HASH = null;
+function navScroll() {
+  if (NAV_HASH !== null) NAV_SCROLL[NAV_DEPTH] = { hash: NAV_HASH, y: window.scrollY };
+  const returning = typeof history.state?.mqd === "number";
+  navDepth();
+  NAV_HASH = location.hash;
+  const at = NAV_SCROLL[NAV_DEPTH];
+  if (!returning) NAV_SCROLL.length = NAV_DEPTH;
+  return returning && at && at.hash === NAV_HASH ? at.y : 0;
+}
+// screens fill in as their data lands, so keep aiming until it fits or the reader scrolls
+function restoreScroll(y, before) {
+  const live = routeGuard(), until = performance.now() + 2500;
+  let theirs = false;
+  const stop = () => { theirs = true; };
+  const ev = ["wheel", "touchstart", "pointerdown", "keydown"];
+  ev.forEach(n => addEventListener(n, stop, { passive: true, once: true }));
+  const step = () => {
+    if (theirs || !live() || performance.now() > until) { ev.forEach(n => removeEventListener(n, stop)); return; }
+    if (view.firstElementChild !== before && Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+    requestAnimationFrame(step);
+  };
+  step();
+}
+
 function navDepth() {
   const st = history.state;
   if (st && typeof st.mqd === "number") NAV_DEPTH = st.mqd;
@@ -857,6 +939,7 @@ function navDepth() {
 function navHere(label) {
   NAV_TRAIL[NAV_DEPTH] = { hash: location.hash || "#/", label };
   NAV_TRAIL.length = NAV_DEPTH + 1;      // forward entries are stale once you branch
+  document.title = `${label} – Marquee`;
 }
 const navPrev = () => (NAV_DEPTH > 0 ? NAV_TRAIL[NAV_DEPTH - 1] : null);
 /* A crumb that means "back where I came from": it follows real history when there is
@@ -1065,6 +1148,7 @@ function replaceReadCard(card, it) {
   card.replaceWith(n.firstElementChild);
 }
 async function homeReadAction(card, a) {
+  const live = routeGuard();
   const kind = card.dataset.kind, id = +card.dataset.id;
   const it = ((CACHE["/dashboard"] || {}).reading || []).find(x => x.id === id && x.kind === kind);
   if (!it) return;
@@ -1084,10 +1168,10 @@ async function homeReadAction(card, a) {
     if (total && body.progress >= total) homeReadFinish(it, kind);
     return;
   }
-  const live = (RD_ACTIVE || []).find(x => x.item_id === id && x.kind === kind);
-  if (live) {        // mid-session, logging progress IS ending the session
-    rdEndSession({ ...live, cur: it.progress, item_state: it.state },
-      () => { delete CACHE["/dashboard"]; if (seg()[0] === "") routes.home(); });
+  const ses = (RD_ACTIVE || []).find(x => x.item_id === id && x.kind === kind);
+  if (ses) {         // mid-session, logging progress IS ending the session
+    rdEndSession({ ...ses, cur: it.progress, item_state: it.state },
+      () => { delete CACHE["/dashboard"]; if (live()) routes.home(); });
     return;
   }
   rdScrubber({ kind, title: it.title, cover: it.cover, total, pages: it.pages, chapters: it.chapters,
@@ -1101,9 +1185,10 @@ async function homeReadAction(card, a) {
 }
 // stepping onto the last chapter asks rather than assumes — ongoing series end there too
 async function homeReadFinish(it, kind) {
+  const live = routeGuard();
   if (await ask(`That’s the last chapter of ${esc(it.title)}. Mark it finished?`, "Finished it", null) !== "primary") return;
   await api(`/${kind}/${it.id}/state`, { body: { state: "finished", progress: it.progress } }).catch(() => {});
-  delete CACHE["/dashboard"]; if (seg()[0] === "") routes.home();
+  delete CACHE["/dashboard"]; if (live()) routes.home();
 }
 function calCard(e) {
   return `<a class="wcard" href="#/show/${e.show_id}/e/${e.season}/${e.number}">
@@ -1147,10 +1232,11 @@ function renderHome(d, animate = true) {
             ${r.body ? `<div class="hrev-x">${esc(r.body)}</div>` : ""}</div></a>`).join("")}</div>` : ""}`;
 
   anchorUpRail();
+  const live = routeGuard();
   if ((d.reading || []).length)                   // which of those is being read right now
     api("/reading/active").then(a => {
       RD_ACTIVE = a.sessions || [];
-      if (seg()[0] !== "") return;
+      if (!live()) return;
       $$(".rcard").forEach(c => { const it = d.reading.find(x => x.id === +c.dataset.id && x.kind === c.dataset.kind);
         if (it) replaceReadCard(c, it); });
       rdTickTimers();
@@ -1168,16 +1254,17 @@ function renderHome(d, animate = true) {
     }
   };
   if (rc) paintRecs(rc);
-  else api("/discover").then(dd => { CACHE["/discover"] = dd; if (seg()[0] === "") paintRecs(dd); }).catch(() => {});
+  else load("/discover", { quiet: true }).then(dd => { if (live()) paintRecs(dd); }).catch(() => {});
 }
 
 function homePunchHandler() {
+  const live = routeGuard();
   view.onclick = async e => {
     const gp = e.target.closest(".gmcard .rpunch");
     if (gp) {
       e.preventDefault();
       const it = ((CACHE["/dashboard"] || {}).playing || []).find(x => x.id === +gp.closest(".gmcard").dataset.id);
-      if (it) gmLogSheet(it, () => { delete CACHE["/dashboard"]; routes.home(); });
+      if (it) gmLogSheet(it, () => { delete CACHE["/dashboard"]; if (live()) routes.home(); });
       return;
     }
     const rp = e.target.closest(".rpunch"), rb = !rp && e.target.closest(".rc-bar");
@@ -1249,7 +1336,7 @@ routes.home = () => {
   if (c.stale) renderHome(c.stale);
   else view.innerHTML = `<div class="home-hi"><h1>Loading…</h1></div>
     <div class="hrail">${Array.from({ length: 5 }, () => `<div class="sk" style="width:168px;aspect-ratio:2/3;flex:none;border-radius:14px"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "", d => renderHome(d, !c.stale), errorScreen);
+  c.refresh(d => renderHome(d, !c.stale), errorScreen);
 };
 
 /* ---------- upcoming ---------- */
@@ -1293,7 +1380,7 @@ routes.upcoming = () => {
   const c = cached("/upcoming");
   if (c.stale) renderUpcoming(c.stale);
   else view.innerHTML = `<h1>Upcoming</h1>${skRows(7)}`;
-  c.refresh(() => seg()[0] === "upcoming", d => renderUpcoming(d, !c.stale), errorScreen);
+  c.refresh(d => renderUpcoming(d, !c.stale), errorScreen);
 };
 
 /* ---------- show page ---------- */
@@ -2390,8 +2477,7 @@ function wireLibHead(kind) {
   $$(".libswitch button", view).forEach(b => b.onclick = () => {
     if (b.dataset.k === kind) return;
     libSave("kind", b.dataset.k);
-    history.replaceState(history.state, "", `#/${b.dataset.k}`);
-    routes[b.dataset.k]();
+    swapTo(`#/${b.dataset.k}`);
   });
 }
 const READ_LABEL = () => { const f = (ME && ME.features) || {};
@@ -2482,7 +2568,7 @@ function libRoute(kind, shelf) {
   if (c.stale) renderLibrary(kind, c.stale, shelf);
   else view.innerHTML = `<div class="lib-head"><h1>Library</h1></div>
     <div class="lrows">${Array.from({ length: 6 }, () => `<div class="sk lrow-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === kind, d => renderLibrary(kind, d, seg()[1] || shelf, !c.stale), errorScreen);
+  c.refresh(d => renderLibrary(kind, d, seg()[1] || shelf, !c.stale), errorScreen);
 }
 routes.shows = shelf => libRoute("shows", shelf);
 routes.movies = shelf => libRoute("movies", shelf);
@@ -2614,7 +2700,8 @@ function renderRDetail(d) {
   const st = d.state || {};
   const total = kind === "book" ? bkEnd(it) : it.chapters;
   const unit = kind === "book" ? "pages" : "chapters";
-  const rerun = () => (kind === "book"
+  const here = routeGuard();
+  const rerun = () => here() && (kind === "book"
     ? (d.tracked ? routes.book(it.id) : routes.bookhc(it.hc_id))
     : routes.manga(it.id));
   const live = d.tracked && RD_ACTIVE.find(s => s.item_id === it.id && s.kind === kind);
@@ -2740,11 +2827,10 @@ function renderRDetail(d) {
       started_at: st.started_at, finished_at: st.finished_at, mode: st.mode });
     return sh;
   });
-  const here = routeGuard();
   const post = body => { syncShelf();
     return api(`/${kind}/${it.id}/state`, { body }).catch(() => {
       delete CACHE["/reading"];                  // it holds the change that wasn't saved
-      if (here()) rerun();
+      rerun();
     }); };
   if (d.tracked) {
     $$("#rdtstates .rd-st").forEach(b => b.onclick = () => {
@@ -2833,7 +2919,7 @@ function renderRDetail(d) {
       if (st.state !== "reading") { st.state = "reading"; if (!st.started_at) st.started_at = nowStamp(); syncShelf(); }
       const a = await api("/reading/active").catch(() => null);
       if (a) RD_ACTIVE = a.sessions || [];
-      renderRDetail(d);
+      if (here()) renderRDetail(d);
     };
     if ($("#sesend")) $("#sesend").onclick = () =>
       rdEndSession({ ...live, pages: kind === "book" ? it.pages : null,
@@ -2864,6 +2950,7 @@ function renderRDetail(d) {
       if (!r) { b.disabled = false; return; }
       toast(`${it.title} \u2014 on the shelf`);
       delete CACHE["/reading"]; delete CACHE["/reading/stats"];
+      if (!here()) return;
       if (kind === "book") { it.id = r.id; routes.book(r.id); } else rerun();
     });
   }
@@ -2936,11 +3023,10 @@ function rdSessionSheet(sess, ctx, rerun) {
   };
 }
 async function loadRDetail(kind, id) {
-  const live = routeGuard();
   const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
   const [d, a] = await Promise.all([screenData(`/${kind}/${id}`, un), api("/reading/active").catch(() => null)]);
   if (a) RD_ACTIVE = a.sessions || [];
-  if (d && live() && seg()[0] === kind) renderRDetail(d);
+  if (d) renderRDetail(d);
 }
 routes.book = id => id ? loadRDetail("book", id) : routes.reading("books");
 /* ---------- one book's reading, in depth (#/book/<id>/stats) ----------
@@ -3135,7 +3221,7 @@ function renderBookStats(d) {
         <div class="bk-tls">${rsTimeline(d)}</div>
       </div>
     </div>`}`;
-  const rerun = () => routes.bookStats(b.id);
+  const here = routeGuard(), rerun = () => { if (here()) routes.bookStats(b.id); };
   const more = $(".bk-chmore", view);
   if (more) more.onclick = () => { $(".bk-chs", view).classList.remove("capped"); more.remove(); };
   $$(".bk-tl", view).forEach(row => row.onclick = () => {
@@ -3149,12 +3235,13 @@ routes.bookStats = async id => {
   if (!id) return routes.reading("books");
   const un = deferSkeleton(`<div class="sk" style="height:180px;border-radius:18px;margin-bottom:14px"></div>${skRows(4)}`);
   const d = await screenData(`/book/${id}/stats`, un);
-  if (d && seg()[0] === "book" && seg()[2] === "stats") renderBookStats(d);
+  if (d) renderBookStats(d);
 };
 routes.bookhc = hcid => hcid ? loadRDetail("book", `hc/${hcid}`) : routes.reading("books");
 /* Matching a shelf title to Hardcover is guesswork — a workbook, a boxed set or a
    "Summary of…" can win. This is the manual override: pick the real book. */
 async function rdFixMatch(it) {
+  const live = routeGuard();
   const s = sheet(`<div class="rd-menu"><div class="sh-t">Which book is it?</div>
     <div class="hint" style="padding:0 10px 8px">Matching ${esc(it.title)} — your progress,
       dates and reviews stay put.</div>
@@ -3177,16 +3264,16 @@ async function rdFixMatch(it) {
     b.disabled = true;
     const res = await api(`/book/${it.id}/rematch`, { body: { hc_id: x.hc_id } }).catch(() => null);
     s.close();
-    if (!res) { toast("Couldn’t switch that one"); return; }
+    if (!res) return;
     toast(`Now tracking ${x.title}`);
     delete CACHE["/reading"]; delete CACHE["/reading/stats"];
-    routes.book(it.id);
+    if (live()) routes.book(it.id);
   });
 }
 
 /* ---- everything by an author / everything in a series ---- */
 function renderBrowse(d) {
-  const isA = d.by === "author";
+  const isA = d.by === "author", live = routeGuard();
   navHere(d.name);
   const h = d.header || {};
   const shelf = d.shelf || [], more = d.more || [];
@@ -3239,17 +3326,15 @@ function renderBrowse(d) {
     toast(`${x.title} — ${b.dataset.a === "reading" ? "started" : "on the shelf"}`);
     x._added = true;
     delete CACHE["/reading"]; delete CACHE["/reading/stats"];
-    renderBrowse(d);
+    if (live()) renderBrowse(d);
   });
 }
 routes.bookBrowse = async (by, raw) => {
   const name = decodeURIComponent(raw || "");
   if (!name) return routes.reading("books");
   const un = deferSkeleton(`<div class="sk" style="height:120px;border-radius:18px"></div>${skRows(1)}`);
-  try {
-    const d = await api(`/books/browse?by=${by}&name=${encodeURIComponent(name)}`);
-    un(); if (seg()[0] === "books") renderBrowse(d);
-  } catch { un(); view.innerHTML = `<div class="empty">Couldn’t load ${esc(name)}.</div>`; }
+  const d = await screenData(`/books/browse?by=${by}&name=${encodeURIComponent(name)}`, un);
+  if (d) renderBrowse(d);
 };
 routes.manga = id => id ? loadRDetail("manga", id) : routes.reading("manga");
 
@@ -3640,10 +3725,7 @@ function rdGroupSheet(all, kind, apply) {
 // Books / Manga / Stats are one screen: swap in place, but keep the URL honest so a
 // reload (or Back from a book) lands on the same tab
 function wireReadingTabs() {
-  $$(".tabs.rdtabs button", view).forEach(b => b.onclick = () => {
-    history.replaceState(history.state, "", `#/reading/${b.dataset.t}`);
-    routes.reading(b.dataset.t);
-  });
+  $$(".tabs.rdtabs button", view).forEach(b => b.onclick = () => swapTo(`#/reading/${b.dataset.t}`));
 }
 function readingTabs(tab, f) {
   const pills = [];
@@ -3713,13 +3795,15 @@ function renderReading(d, tab, animate = true) {
 
   // hard = refetch everything; soft = redraw from local data (modals & quick actions
   // patch items in place, so closing a sheet never reloads the library)
-  const hard = () => { delete CACHE["/reading"]; delete CACHE["/reading/stats"]; routes.reading(tab); };
+  // Undo can arrive from another screen: the data is put right either way, but only drawn here.
+  const live = routeGuard();
+  const hard = () => { delete CACHE["/reading"]; delete CACHE["/reading/stats"]; if (live()) routes.reading(tab); };
   const SHELVES = ["reading", "want", "paused", "finished", "dnf"];
   const regroup = it => {
     SHELVES.forEach(k => { const i = dd[k].indexOf(it); if (i > -1) dd[k].splice(i, 1); });
     if (SHELVES.includes(it.state)) dd[it.state].unshift(it);
   };
-  const soft = () => { renderReading(d, tab, false); paintLive(hard); };
+  const soft = () => { if (live()) { renderReading(d, tab, false); paintLive(hard); } };
   if ($("#rddates")) $("#rddates").onclick = () =>
     rdDatesWizard([...dd.reading, ...dd.finished].filter(rdNeedsDates), kind, soft,
       [...dd.reading, ...dd.want, ...dd.finished]);
@@ -3791,11 +3875,13 @@ function renderReading(d, tab, animate = true) {
       else addResult(x, b.dataset.a, b);
     });
   };
+  let qTimer;
   const doSearch = async () => {
+    clearTimeout(qTimer);
     const q = $("#rdq").value.trim(); if (!q) return;
     $("#rdresults").innerHTML = `<div class="hint" style="margin:10px 0">Searching…</div>`;
     const r = await api(`/${tab === "books" ? "books" : "manga"}/search?q=${encodeURIComponent(q)}`, { quiet: true }).catch(() => null);
-    if ($("#rdq")?.value.trim() !== q) return;   // stale response — user kept typing
+    if (!live() || $("#rdq")?.value.trim() !== q) return;   // moved on, or kept typing
     if (!r) {
       RD_SEARCH = {};
       $("#rdresults").innerHTML = `<div class="empty">Couldn’t search — try again in a moment.</div>`;
@@ -3806,7 +3892,6 @@ function renderReading(d, tab, animate = true) {
   };
   $("#rdgo").onclick = doSearch;
   $("#rdq").onkeydown = e => { if (e.key === "Enter") doSearch(); };
-  let qTimer;
   $("#rdq").oninput = () => {                    // search as you type
     clearTimeout(qTimer);
     const v = $("#rdq").value.trim();
@@ -4044,16 +4129,16 @@ routes.reading = (tab) => {
     const c = cached("/reading/stats");
     if (c.stale) renderReadingStats(c.stale);
     else view.innerHTML = `${libHeadHTML("reading")}<div class="tiles">${Array.from({ length: 4 }, () => `<div class="sk tile-sk"></div>`).join("")}</div>`;
-    c.refresh(() => seg()[0] === "reading", d => renderReadingStats(d, !c.stale), errorScreen);
+    c.refresh(d => renderReadingStats(d, !c.stale), errorScreen);
     return;
   }
-  const c = cached("/reading");
+  const c = cached("/reading"), live = routeGuard();
   if (c.stale) renderReading(c.stale, tab);
   else view.innerHTML = `${libHeadHTML("reading")}<div class="pgrid">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "reading", d => renderReading(d, tab, !c.stale), errorScreen);
+  c.refresh(d => renderReading(d, tab, !c.stale), errorScreen);
   api("/reading/active").then(a => {
     RD_ACTIVE = a.sessions || [];
-    if (seg()[0] === "reading") paintLive(() => routes.reading(tab));
+    if (live()) paintLive(() => { if (live()) routes.reading(tab); });
   }).catch(() => {});
 };
 
@@ -4161,8 +4246,7 @@ function gmTabs(tab) {
     `<button data-t="${t}" class="${tab === t ? "on" : ""}">${l}</button>`).join("")}</div>`;
 }
 function wireGmTabs() {
-  $$(".tabs.rdtabs button", view).forEach(b => b.onclick = () => {
-    history.replaceState(history.state, "", `#/games/${b.dataset.t}`); routes.games(b.dataset.t); });
+  $$(".tabs.rdtabs button", view).forEach(b => b.onclick = () => swapTo(`#/games/${b.dataset.t}`));
 }
 function renderGames(d, animate = true) {
   navHere("Games");
@@ -4186,25 +4270,26 @@ function renderGames(d, animate = true) {
     ${total ? (d.accounts || []).length ? "" : `<a class="lib-pick home-nudge" href="#/settings">${PAD_ICO}<span><b>Play League, TFT or on Steam?</b> Link your account in Settings and play logs itself.</span>${I.chevS}</a>`
       : `<div class="empty gm-empty">${PAD_ICO}<b>No games yet.</b>Find one in <a class="tlink" href="#/search">Search</a>, or link Riot or Steam in <a class="tlink" href="#/settings">Settings</a> and what you play shows up here.</div>`}`;
   wireLibHead("games"); wireGmTabs();
+  const live = routeGuard(), redraw = () => { if (live()) renderGames(CACHE["/games"] || d, false); };
   view.onclick = async e => {
     const b = e.target.closest(".gmcard [data-a]"); if (!b) return;
     e.preventDefault(); e.stopPropagation();
     const card = b.closest(".gmcard"), id = +card.dataset.id;
     const it = GM_STATES.flatMap(([k]) => g[k] || []).find(x => x.id === id); if (!it) return;
-    if (b.dataset.a === "log") return gmLogSheet(it, () => renderGames(CACHE["/games"] || d, false));
+    if (b.dataset.a === "log") return gmLogSheet(it, redraw);
     if (b.dataset.a === "start") {
       if (await api(`/game/${id}/state`, { body: { state: "playing" } }).then(() => false, () => true)) return;
       if (b.isConnected) sparks(b);
       gmPatchShelf(id, x => { x.state = "playing"; x.started_at = x.started_at || nowStamp(); return x; });
-      renderGames(CACHE["/games"] || d, false); toast(`${it.title} — playing`);
+      redraw(); toast(`Playing ${it.title}`);
     }
     if (b.dataset.a === "none") {
       const r = await api(`/game/${id}/state`, { body: { state: "none" } }).catch(() => null);
       if (!r) return;
-      gmPatchShelf(id, () => null); renderGames(CACHE["/games"] || d, false);
+      gmPatchShelf(id, () => null); redraw();
       undoToast(`Removed ${it.title}`, async () => {
         if (r.snapshot) await api(`/game/${id}/undo`, { body: r.snapshot }).catch(() => {});
-        delete CACHE["/games"]; routes.games();
+        delete CACHE["/games"]; if (live()) routes.games();
       });
     }
   };
@@ -4258,13 +4343,13 @@ routes.games = (tab) => {
     const c = cached("/games/stats");
     if (c.stale) renderGameStats(c.stale);
     else view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="tiles">${Array.from({ length: 4 }, () => `<div class="sk tile-sk"></div>`).join("")}</div>`;
-    c.refresh(() => seg()[0] === "games", d => renderGameStats(d, !c.stale), errorScreen);
+    c.refresh(d => renderGameStats(d, !c.stale), errorScreen);
     return;
   }
   const c = cached("/games");
   if (c.stale) renderGames(c.stale);
   else view.innerHTML = `${libHeadHTML("games")}${gmTabs("shelf")}<div class="pgrid">${Array.from({ length: 6 }, () => `<div class="sk pcard-sk"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "games", d => renderGames(d, !c.stale), errorScreen);
+  c.refresh(d => renderGames(d, !c.stale), errorScreen);
 };
 
 /* ---------- one game ---------- */
@@ -4372,7 +4457,7 @@ function gmHoursSheet(st, after) {
 function renderGame(d) {
   const it = d.item, st = d.state || {};
   navHere(it.title);
-  const rerun = () => routes.game(it.id);
+  const live = routeGuard(), rerun = () => { if (live()) routes.game(it.id); };
   const stars = r => Array.from({ length: 5 }, (_, k) => `<span data-v="${(k + 1) * 2}" class="${(r || 0) >= (k + 1) * 2 ? "b" : ""}">${I.star}</span>`).join("");
   const plats = gmPlats(it);
   const ttb = it.ttb || {};
@@ -4447,8 +4532,7 @@ function renderGame(d) {
   const sync = () => gmPatchShelf(it.id, x => { if (x) Object.assign(x, { state: st.state, rating: st.rating, platform: st.platform,
     minutes: st.minutes, completed: st.completed, started_at: st.started_at, finished_at: st.finished_at }); return x; });
   const post = body => { sync(); return api(`/game/${it.id}/state`, { body }).catch(() => {
-    delete CACHE["/games"];
-    if (location.hash === `#/game/${it.id}`) rerun();
+    delete CACHE["/games"]; rerun();
   }); };
   $("#gmshare").onclick = () => share(it.title, `game/${it.id}`);
   if ($("#gmlog")) $("#gmlog").onclick = () => gmLogSheet(it, rerun);
@@ -4517,7 +4601,8 @@ function renderGame(d) {
     finally { older.disabled = false; }
   };
   if ($("#gmmore")) $("#gmmore").onclick = () => { d._all = true; renderGame(d); };
-  $$(".gm-shot").forEach(b => b.onclick = () => lightbox(it.screens, +b.dataset.i, it.title));
+  $$(".gm-shot").forEach(b => b.onclick = () =>
+    lightbox(it.screens.map(u => ({ full: u, thumb: u, kind: "backdrop" })), +b.dataset.i, it.title));
   reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped", "played"].includes(st.state) })
     .then(el => { const c = $("#gm-reviews"); if (c) c.appendChild(el); });
 }
@@ -4525,7 +4610,7 @@ routes.game = async id => {
   if (!id) return routes.games();
   const un = deferSkeleton(`<div class="sk" style="height:320px;border-radius:18px"></div>`);
   const d = await screenData(`/game/${+id}`, un);
-  if (d && seg()[0] === "game") renderGame(d);
+  if (d) renderGame(d);
 };
 
 /* Home: what you're in the middle of */
@@ -4772,7 +4857,7 @@ routes.lists = () => {
   if (c.stale) renderLists(c.stale);
   else view.innerHTML = `<div class="page-head"><h1>Lists</h1></div>
     <div class="list-grid">${Array.from({ length: 4 }, () => `<div class="sk" style="height:150px;border-radius:14px"></div>`).join("")}</div>`;
-  c.refresh(() => seg()[0] === "lists", d => renderLists(d, !c.stale), errorScreen);
+  c.refresh(d => renderLists(d, !c.stale), errorScreen);
 };
 
 // the debounced TMDB search inside a picker sheet: paints `res` for what's typed in `q`.
@@ -5231,9 +5316,7 @@ routes.watched = async (username, kind = "shows") => {
   ensureListSet().then(() => paintListMarks(view));
   // the two tabs are one screen, not two: swap in place so Back still means "profile"
   $$(".tabs button", view).forEach(b => b.onclick = () => {
-    const href = watchedHref(username, b.dataset.k, me);
-    history.replaceState(history.state, "", href);
-    routes.watched(username, b.dataset.k);
+    swapTo(watchedHref(username, b.dataset.k, me));
   });
   let next = d.next, items = d.items.slice();
   const wire = () => {
@@ -5471,9 +5554,9 @@ async function loadMembers(host) {
 async function loadProfileStats(statsPath, advPath, host) {
   const box = $("#prof-stats", host); if (!box) return;
   const c = cached(statsPath);
-  const paint = d => { if ($("#prof-stats", host)) { box.innerHTML = statsSection(d); wireStats(box); } };
+  const paint = d => { box.innerHTML = statsSection(d); wireStats(box); };
   if (c.stale) paint(c.stale);
-  c.refresh(() => !!$("#prof-stats", host), paint);
+  c.refresh(paint, () => { box.innerHTML = `<div class="empty">Couldn’t load these stats. Try again in a moment.</div>`; });
   /* advanced stats stream in under the core numbers */
   try {
     const a = await api(advPath);
@@ -5519,10 +5602,9 @@ async function loadProfileReading(username, me, feats, first, host) {
   const box = $("#prof-reading", host);
   if (!box || !(feats && (feats.books || feats.manga))) return;
   const c = cached(`/profile/${encodeURIComponent(username)}/reading/stats`);
-  const paint = d => { if (!$("#prof-reading", host)) return;
-    box.innerHTML = profileReadingHTML(d, me, first); wireStats(box); };
+  const paint = d => { box.innerHTML = profileReadingHTML(d, me, first); wireStats(box); };
   if (c.stale) paint(c.stale);
-  c.refresh(() => !!$("#prof-reading", host), paint);
+  c.refresh(paint);
 }
 
 // Profile banner as a *true* progressive blur: several copies of the same image at
@@ -5622,7 +5704,7 @@ routes.profile = async (username) => {
 
   if (c.stale) render(c.stale);
   else view.innerHTML = `<div class="prof-hero"><div class="sk" style="width:104px;height:104px;border-radius:50%;margin:12px auto"></div></div>${statsSkeleton()}`;
-  c.refresh(() => { const s = seg(); return s[0] === "profile" || s[0] === "u"; }, render, errorScreen);
+  c.refresh(render, errorScreen);
 };
 
 function editProfile(p) {
@@ -6145,7 +6227,7 @@ function historyChunkHTML(items, type, state) {
 routes.history = (tab = "tv") => {
   navHere("History");
   const f = (ME && ME.features) || {}, reads = !!(f.books || f.manga);
-  if (tab === "reading" && !reads) tab = "tv";
+  if (!["tv", "movie", ...(reads ? ["reading"] : [])].includes(tab)) tab = "tv";
   view.innerHTML = `<div class="page-head">${crumb("#/profile", "Profile")}</div>
     <h1>History</h1>
     <div class="tabs">
@@ -6155,14 +6237,8 @@ routes.history = (tab = "tv") => {
     </div>
     <div id="hlist" class="hlist">${skRows(8)}</div>
     <div id="hmore"></div>`;
-  $$(".tabs button", view).forEach(b => b.onclick = () => {
-    history.replaceState(history.state, "", `#/history/${b.dataset.t}`);   // reload keeps the tab
-    routes.history(b.dataset.t);
-  });
-  // a tab switch re-renders without a navigation — this render's pages must not land in
-  // the next one's list
-  const tok = routes.history._tok = (routes.history._tok || 0) + 1, live = routeGuard();
-  const current = () => tok === routes.history._tok && live();
+  $$(".tabs button", view).forEach(b => b.onclick = () => swapTo(`#/history/${b.dataset.t}`));
+  const current = routeGuard();
   if (routes.history._obs) routes.history._obs.disconnect();
   const state = { mon: null, day: null, cursor: "", done: false, loading: false, first: true, any: false };
   const seen = new Map();   // day:show -> element (merge split groups across pages)
@@ -6212,15 +6288,17 @@ routes.history = (tab = "tv") => {
     state.cursor = d.cursor;
     state.done = !d.cursor;
     $("#hmore").innerHTML = state.done
-      ? (state.any ? `<div class="empty">That's everything.</div>`
+      ? (state.any ? ""
         : `<div class="empty">${tab === "reading"
-          ? "Nothing logged yet — start a reading session or update your progress." : "Nothing here yet."}</div>`)
+          ? "Nothing logged yet. Start a reading session or update your progress." : "Nothing here yet."}</div>`)
       : "";
+    // a short page can leave the end still in view, and the observer only reports changes
+    if (!state.done) { const end = $("#hmore"); sentinel.unobserve(end); sentinel.observe(end); }
   }
-  loadMore();
   const sentinel = routes.history._obs = new IntersectionObserver(es => {
     if (es.some(e => e.isIntersecting)) loadMore();
   }, { rootMargin: "600px" });
+  loadMore();
   sentinel.observe($("#hmore"));
 };
 
