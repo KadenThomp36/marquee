@@ -155,8 +155,8 @@ On wide windows (600 dp and up) the bottom bar becomes a navigation rail. Detail
 (show, film, book, book stats, reading stats, profile) use `FoldSpread`, which ports the
 iOS `FoldSpread`. When WindowManager reports a vertical hinge, the page becomes two
 facing columns with the gutter on the crease. Without a hinge, a window of at least
-760 dp splits near the middle. Book requests and the Year in Review use `TwoPane` (two
-slides a spread). This was checked on a Pixel 9 Pro Fold emulator.
+760 dp splits near the middle. Book requests use `TwoPane`, and the
+Year in Review shows two slides a spread. This was checked on a Pixel 9 Pro Fold emulator.
 
 ### Deep links
 

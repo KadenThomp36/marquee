@@ -140,7 +140,8 @@ data class ReadingItem(
             val behind = newChapters
             if (behind > 0) return "$behind new chapter${if (behind == 1) "" else "s"}"
             val d = finishDays ?: 0
-            if (d > 0) return "~$d day${if (d == 1) "" else "s"} left at your pace"
+            // Past a year it says there's too little to go on, not when you'll finish.
+            if (d in 1..365) return "~$d day${if (d == 1) "" else "s"} left at your pace"
             return null
         }
 

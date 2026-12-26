@@ -1,5 +1,25 @@
 # Android changelog
 
+## 0.5.0 — simpler screens, and nothing gets lost (2026-12-25)
+
+Works with any server the last release did.
+
+- **Calmer pages.** Titles, headings and facts read in plain sentence case, each fact shows
+  once, and Settings, pairing, stats and requests say less.
+- **Marks finish even if you leave.** Ticking an episode and going straight back used to leave
+  Home behind. One that fails goes back to unticked, with the reason.
+- **Reading progress keeps up with your thumb.** Quick taps on + or − all count, in order.
+- **Errors you can read.** On detail pages the message was hidden under the top bar. Inbox,
+  lists, reading and Discover no longer load forever when the server is out of reach.
+- **You opens at once** from its last copy, and Reading stays in Library when you're offline.
+- Search results, History and watched grids are where you left them when you come back.
+- A show with only a special watched can't be removed, history and all, by one tap.
+- Large photos work as a profile picture, a film's rating can be cleared, and unmarking a
+  film asks first.
+- Light appearance has dark status bar icons, large text fits, and on an opened foldable both
+  halves of the Year in Review turn together.
+- Show pages scroll more smoothly.
+
 ## 0.4.2 — fixes and a tidy-up (2026-12-24)
 
 Works with any server the last release did.
