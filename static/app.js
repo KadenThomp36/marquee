@@ -5,7 +5,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $("#view"), topbar = $("#topbar"), tabbar = $("#tabbar");
 let ME = null;
 const CACHE = {};
-const BUILD = "20261224a";   // must match main.py BUILD; a mismatch means this code is stale
+const BUILD = "20261225a";   // must match main.py BUILD; a mismatch means this code is stale
 
 /* ---------- icons (drawn, never emoji) ---------- */
 const I = {
@@ -637,7 +637,7 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
     const mine = reviews.find(r => r.mine);
     wrap.innerHTML = `
       <div class="section"><h2>Reviews</h2><div class="rule"></div>
-        <span class="cnt">${reviews.length}</span></div>
+        ${reviews.length ? `<span class="cnt">${reviews.length}</span>` : ""}</div>
       <div class="myreview" id="myrev">
         ${mine ? renderReview(mine, true) : `
           <button class="btn addrev" id="writerev">${I.edit} Write a review</button>`}
@@ -759,6 +759,13 @@ async function reviewsBlock(itemType, itemId, { watched = true } = {}) {
   }
   load();
   return wrap;
+}
+
+/* book and game pages redraw themselves on every change of state: move the reviews already
+   loaded into the new page instead of fetching them again */
+function keepReviews(d, slot, type, id, watched) {
+  if (!d._reviews || d._reviewsSeen !== watched) { d._reviews = reviewsBlock(type, id, { watched }); d._reviewsSeen = watched; }
+  d._reviews.then(el => { const c = $(slot); if (c) c.appendChild(el); });
 }
 
 /* ---------- router ---------- */
@@ -2524,8 +2531,8 @@ function libRedraw(kind, d, shelf) {
   if (seg()[0] === kind) renderLibrary(kind, d, seg()[1] || shelf, false);
 }
 /* a write failed: reload from the server, unless another screen is up by now */
-function libResync(kind, shelf) {
-  if (seg()[0] === kind) routes[kind](seg()[1] || shelf);
+function libResync(kind) {
+  if (seg()[0] === kind) routes[kind]();
 }
 function libMovieAction(d, shelf, id, b) {
   const [k, i] = libFind(d, id);
@@ -2535,19 +2542,19 @@ function libMovieAction(d, shelf, id, b) {
   if (b.dataset.a === "watched") {
     if (b.isConnected) sparks(b);
     m.state = "watched"; m.watched_at = nowStamp(); d.watched.unshift(m);
-    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => libResync("movies", shelf));
+    api(`/movie/${id}/state`, { body: { state: "watched" } }).catch(() => libResync("movies"));
     undoToast(`Marked ${m.title} watched`, () => {
       d.watched.splice(d.watched.indexOf(m), 1); m.state = "watchlist"; m.watched_at = null;
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
-      api(`/movie/${id}/state`, { body: { state: "watchlist" } }).catch(() => libResync("movies", shelf));
+      api(`/movie/${id}/state`, { body: { state: "watchlist" } }).catch(() => libResync("movies"));
     });
   } else {
     // removing drops the rating and watch date with it, so the undo puts them back
-    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => libResync("movies", shelf));
+    api(`/movie/${id}/state`, { body: { state: "none" } }).catch(() => libResync("movies"));
     undoToast(`Removed ${m.title}`, () => {
       d[k].splice(i, 0, m); libRedraw("movies", d, shelf);
       api(`/movie/${id}/state`, { body: { state: m.state || k, watched_at: m.watched_at || undefined,
-        rating: m.rating || undefined, added_at: m.added_at || undefined } }).catch(() => libResync("movies", shelf));
+        rating: m.rating || undefined, added_at: m.added_at || undefined } }).catch(() => libResync("movies"));
     });
   }
   libRedraw("movies", d, shelf);
@@ -2560,10 +2567,10 @@ async function libShowAction(d, shelf, id, b) {
   if (b.dataset.a === "remove") {
     d[k].splice(i, 1);
     libRedraw("shows", d, shelf);
-    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libResync("shows", shelf));
+    api(`/show/${id}/follow`, { body: { unfollow: true } }).catch(() => libResync("shows"));
     undoToast(`Removed ${s.title}`, () => {
       d[k].splice(i, 0, s); libRedraw("shows", d, shelf);
-      api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => libResync("shows", shelf));
+      api(`/show/${id}/follow`, { body: { added_at: s.added_at || undefined } }).catch(() => libResync("shows"));
     });
     return;
   }
@@ -2595,19 +2602,21 @@ function undoToast(msg, undo, label = "Undo") {
   t._h = setTimeout(hide, 5000);
   $(".toast-act", t).onclick = () => { clearTimeout(t._h); hide(); undo(); };
 }
-function libRoute(kind, shelf) {
-  const L = LIB[kind];
-  if (!L.shelves.some(([k]) => k === shelf)) shelf = libPref(kind + ".shelf", L.def);
-  if (!L.shelves.some(([k]) => k === shelf)) shelf = L.def;
+function libRoute(kind) {
+  const L = LIB[kind], known = k => L.shelves.some(([s]) => s === k);
   libSave("kind", kind);
   const c = cached(L.path);
-  if (c.stale) renderLibrary(kind, c.stale, shelf);
-  else view.innerHTML = `<div class="lib-head"><h1>Library</h1></div>
+  // the shelf in the address, then the last one used; with neither, the first that has anything on it
+  const open = d => [seg()[1], libPref(kind + ".shelf", "")].find(known)
+    || (L.shelves.find(([k]) => (d[k] || []).length) || [L.def])[0];
+  if (c.stale) renderLibrary(kind, c.stale, open(c.stale));
+  else view.innerHTML = `${libHeadHTML(kind)}
     <div class="lrows">${Array.from({ length: 6 }, () => `<div class="sk lrow-sk"></div>`).join("")}</div>`;
-  c.refresh(d => renderLibrary(kind, d, seg()[1] || shelf, !c.stale), errorScreen);
+  if (!c.stale) wireLibHead(kind);
+  c.refresh(d => renderLibrary(kind, d, open(d), !c.stale), errorScreen);
 }
-routes.shows = shelf => libRoute("shows", shelf);
-routes.movies = shelf => libRoute("movies", shelf);
+routes.shows = () => libRoute("shows");
+routes.movies = () => libRoute("movies");
 routes.library = () => {
   const f = (ME && ME.features) || {};
   const pref = libPref("kind", "shows");
@@ -2700,7 +2709,7 @@ function rdCard(it, kind, section, opts = {}) {
     </div>
     <a class="t" href="#/${kind}/${it.id}">${esc(it.title)}</a>
     <div class="y">${sub}${section === "reading" || section === "paused" || section === "dnf" ? `${GAP}${rdProgLabel(it, kind)}` : ""}${
-      section === "finished" && it.finished_at ? `${GAP}${esc(fmtDate(it.finished_at.slice(0, 10)))}` : ""}</div>
+      section === "finished" && it.finished_at ? `<br>${esc(fmtDate(it.finished_at.slice(0, 10)))}` : ""}</div>
     ${section === "reading" && total ? pbarHTML(pct, rdProgLabel(it, kind)) : ""}
   </div>`;
 }
@@ -2843,7 +2852,7 @@ function renderRDetail(d) {
             ? `${Math.round(100 * (s.start_fraction || 0))}% \u2192 ${Math.round(100 * s.end_fraction)}%`
             : s.from !== s.to
             ? `${lp(s.from)} \u2192 ${lp(s.to)}<i>${GAP}${lpDelta(s.from, s.to)}</i>` : `at ${lp(s.to)}`}</span>
-          ${s.source && s.source !== "marquee" && s.minutes >= 3 ? rsPill(s) : ""}</button>`).join("")}</div>` : ""}
+          ${s.minutes >= 3 ? rsPill(s) : ""}</button>`).join("")}</div>` : ""}
       ${(d.household || []).length ? `<div class="sub-h" style="margin-top:22px">Around the house</div><div class="rdt-house">${d.household.map(h => `
         <span class="rdt-hrow">${avatarHTML(h, "tiny")} <b>${esc(h.display_name || h.username)}</b>
           <i>${esc(h.state)}${h.rating ? `${GAP}${num(h.rating)}/10` : ""}</i></span>`).join("")}</div>` : ""}
@@ -2993,7 +3002,7 @@ function renderRDetail(d) {
     if (s) rdSessionSheet(s, { unit, mode, total,
       chapters: it.chapters, pages: it.pages }, rerun);
   });
-  if (it.id) reviewsBlock(kind, it.id, { watched: st.state === "finished" }).then(el => { const c = $("#rd-reviews"); if (c) c.appendChild(el); });
+  if (it.id) keepReviews(d, "#rd-reviews", kind, it.id, st.state === "finished");
   wireRdActChips(kind, it);
   rdTickTimers();
   if (kind === "book" && it.id) mountBookRequest($("#brqslot"), it.id);
@@ -3079,7 +3088,8 @@ const rsAgo = iso => {
 // where a sitting starts and ends, as fractions of the book (Folio's own when it sent them)
 const rsSpan = (s, pages) => [s.start_fraction ?? (pages ? s.from / pages : null),
   s.end_fraction ?? (pages ? s.to / pages : null)];
-const rsPill = s => `<span class="bk-src" style="--h:${RS_HUE[s.source] || RS_HUE.marquee}">${esc(s.source_label)}</span>`;
+// only worth saying when it came from somewhere other than here
+const rsPill = s => !s.source || s.source === "marquee" ? "" : `<span class="bk-src" style="--h:${RS_HUE[s.source] || RS_HUE.marquee}">${esc(s.source_label)}</span>`;
 
 function rsRibbon(d) {
   // shapes in a stretched SVG (so it spans any width); words and the marker in HTML,
@@ -3103,7 +3113,7 @@ function rsRibbon(d) {
   return `<div class="bk-ribbon" role="img" aria-label="Where in the book each sitting happened${cur != null ? `; you are ${Math.round(cur * 100)}% through` : ""}">
     <svg viewBox="0 0 1000 40" preserveAspectRatio="none"><rect x="0" y="4" width="1000" height="32" fill="var(--panel-2)"/>${back}${ticks}${bars}</svg>
     ${here != null ? `<span class="bk-here" style="left:${here.toFixed(2)}%"></span>` : ""}
-    <div class="bk-scale"><span style="left:0">start</span>${[25, 50, 75].map(p => `<span style="left:${p}%">${p}%</span>`).join("")}${endF < 1
+    <div class="bk-scale"><span style="left:0">start</span>${[25, 50, 75].filter(p => here == null || Math.abs(p - here) > 16).map(p => `<span style="left:${p}%">${p}%</span>`).join("")}${endF < 1
         ? `<span style="left:${(endF * 100).toFixed(2)}%" class="bk-send">story ends</span>` : `<span style="left:100%">end</span>`}
       ${here != null ? `<b style="left:${here.toFixed(2)}%" class="${here < 12 ? "l" : here > 88 ? "r" : ""}">you’re here</b>` : ""}</div></div>`;
 }
@@ -3237,7 +3247,7 @@ function renderBookStats(d) {
         <div class="bk-nums">${nums.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>
         <section class="bk-block"><div class="section"><h2>The book, sitting by sitting</h2><span class="rule"></span></div>
           ${rsRibbon(d)}
-          <div class="bk-legend">${d.sources.map(s => `<span style="--h:${RS_HUE[s.source] || RS_HUE.marquee}"><i></i>${esc(s.label)}
+          <div class="bk-legend" ${d.sources.length + (T.checkpoints ? 1 : 0) < 2 ? "hidden" : ""}>${d.sources.map(s => `<span style="--h:${RS_HUE[s.source] || RS_HUE.marquee}"><i></i>${esc(s.label)}
             <em>${rsDur(s.minutes)}</em></span>`).join("")}${T.checkpoints ? `<span class="cp"><i></i>progress updates <em>${T.checkpoints}</em></span>` : ""}</div>
         </section>
         <section class="bk-block"><div class="section"><h2>When you read it</h2><span class="rule"></span>
@@ -4009,20 +4019,18 @@ function renderReadingStats(d, animate = true) {
     return `
     <div class="sub-h" style="margin-top:26px">${name}</div>
     <div class="tiles ${rv}">
-      ${tile("big", "amber", `${T.month.toLocaleString()}<small class="unit">${unit}</small>`,
+      ${tile("big", `${T.month.toLocaleString()}<small class="unit">${unit}</small>`,
         "in the last 30 days", `${T.week} in the last 7 days, ${T.all.toLocaleString()} all-time`)}
-      ${tile("", "blue", s.finished.year, `finished this year`, `${s.finished.all} all-time, ${s.reading_now} in progress`)}
-      ${tile("", "green", `${s.streak.current}<small class="unit">day${s.streak.current === 1 ? "" : "s"}</small>`, "reading streak", `Best was ${s.streak.longest}`)}
-      ${s.pace ? tile("", "violet", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
+      ${tile("", s.finished.year, `finished this year`, `${s.finished.all} all-time, ${s.reading_now} in progress`)}
+      ${tile("", `${s.streak.current}<small class="unit">day${s.streak.current === 1 ? "" : "s"}</small>`, "reading streak", `Best was ${s.streak.longest}`)}
+      ${s.pace ? tile("", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
           s.avg_session_min ? `${s.avg_session_min} min a session` : "")
-        : tile("", "violet", T.sessions, "progress updates", `${T.timed_sessions} timed sessions`)}
+        : tile("", T.sessions, "progress updates", `${T.timed_sessions} timed sessions`)}
     </div>
-    <div class="chart ${rv}"><div class="ch-head"><h3>Last 30 days</h3>
-      <span class="ch-badge">${T.month.toLocaleString()} ${unit}</span></div>
+    <div class="chart ${rv}"><div class="ch-head"><h3>Last 30 days</h3></div>
       ${colBar(daily.map(([ds, v], i) => ({ label: fmtDay(ds), xlabel: i % 5 === 0 ? ds.slice(8) : "",
         v, color: "var(--c-amber)" })), unit)}</div>
-    ${mVals.filter(Boolean).length > 1 ? `<div class="chart ${rv}"><div class="ch-head"><h3>Month by month</h3>
-      <span class="ch-badge">${mVals.reduce((a, b) => a + b, 0).toLocaleString()} in 24 mo</span></div>
+    ${mVals.filter(Boolean).length > 1 ? `<div class="chart ${rv}"><div class="ch-head"><h3>Month by month</h3></div>
       <div class="sub">${unit}</div>
       ${lineChart(months, mVals, { yearMarks: true, series: unit, labelFmt: monLabel, valFmt: v => `${v} ${unit}` })}</div>` : ""}
     ${clockOn ? `<div class="chart ${rv}"><div class="ch-head"><h3>Reading clock</h3></div>
@@ -4030,9 +4038,9 @@ function renderReadingStats(d, animate = true) {
       ${colBar(s.clock.map((v, h) => ({ label: hourLabel(h), xlabel: h % 6 === 0 ? hourLabel(h) : "",
         v, color: "var(--c-blue)" })), "min")}</div>` : ""}
     <div class="statcols ${rv}">
-      ${s.fastest ? tile("stat-rec", "orange", `${s.fastest.days}<small class="unit">days</small>`, "fastest finish", esc(s.fastest.title)) : ""}
-      ${s.longest ? tile("stat-rec", "pink", `${s.longest.units.toLocaleString()}<small class="unit">${unit}</small>`, "longest finished", esc(s.longest.title)) : ""}
-      ${s.big_day ? tile("stat-rec", "aqua", `${s.big_day.units}<small class="unit">${unit}</small>`, "biggest day", fmtDate(s.big_day.date)) : ""}
+      ${s.fastest ? tile("", `${s.fastest.days}<small class="unit">day${s.fastest.days === 1 ? "" : "s"}</small>`, "fastest finish", esc(s.fastest.title)) : ""}
+      ${s.longest ? tile("", `${s.longest.units.toLocaleString()}<small class="unit">${unit}</small>`, "longest finished", esc(s.longest.title)) : ""}
+      ${s.big_day ? tile("", `${s.big_day.units}<small class="unit">${unit}</small>`, "biggest day", fmtDate(s.big_day.date)) : ""}
     </div>
     ${ratings.length ? `<div class="chart ${rv}"><div class="ch-head"><h3>Your ratings</h3></div>
       ${colBar(Array.from({ length: 10 }, (_, i) => ({ label: `${i + 1}/10`, xlabel: String(i + 1),
@@ -4329,14 +4337,13 @@ function renderGameStats(d, animate = true) {
   view.innerHTML = `${libHeadHTML("games")}${gmTabs("stats")}<div class="stats-wrap" id="gmstats">
     ${!T.games ? `<div class="empty">Nothing played yet. Log a session or link an account to see your hours here.</div>` : `
     <div class="tiles ${rv}">
-      ${tile("big", "amber", hrsUnit(T.minutes), "hours played", `${gmHrs(T.minutes_26w)} in the last six months`)}
-      ${tile("", "blue", T.finished_year, "beaten this year", `${T.finished} all-time${T.completed ? `, ${T.completed} at 100%` : ""}`)}
-      ${tile("", "green", T.games, "games on the shelf", "")}
-      ${tile("", "violet", hrsUnit(d.weeks.slice(-4).reduce((a, w) => a + w.minutes, 0)), "last 4 weeks",
+      ${tile("big", hrsUnit(T.minutes), "hours played", `${gmHrs(T.minutes_26w)} in the last six months`)}
+      ${tile("", T.finished_year, "beaten this year", `${T.finished} all-time${T.completed ? `, ${T.completed} at 100%` : ""}`)}
+      ${tile("", T.games, "games on the shelf", "")}
+      ${tile("", hrsUnit(d.weeks.slice(-4).reduce((a, w) => a + w.minutes, 0)), "last 4 weeks",
         `${gmHrs(d.weeks.slice(-1)[0].minutes)} this week`)}
     </div>
-    ${wk.some(Boolean) ? `<div class="chart ${rv}"><div class="ch-head"><h3>Week by week</h3>
-      <span class="ch-badge">${gmHrs(T.minutes_26w)} in 26 weeks</span></div>
+    ${wk.some(Boolean) ? `<div class="chart ${rv}"><div class="ch-head"><h3>Week by week</h3></div>
       <div class="sub">Hours played</div>
       ${lineChart(d.weeks.map(w => w.start.slice(5).replace("-", "/")), wk,
         { series: "hours", labelFmt: l => `Week of ${l}`, valFmt: v => `${v} h` })}</div>` : ""}
@@ -4448,7 +4455,7 @@ function gmSessionRow(s) {
     : m.note ? esc(m.note) : "";
   return `<button class="rdt-lrow gm-lrow" data-sid="${s.id}"><b>${fmtDate(s.started_at.slice(0, 10))}</b>
     <span>${gmHrs(s.minutes)}${what ? `${GAP}${what}` : ""}</span>
-    <span class="bk-src" style="--h:${hue}">${lbl}</span></button>`;
+    ${s.source === "manual" ? "" : `<span class="bk-src" style="--h:${hue}">${lbl}</span>`}</button>`;
 }
 function gmSessionSheet(s, after) {
   const synced = s.source !== "manual";
@@ -4523,7 +4530,7 @@ function renderGame(d) {
         <div class="rdt-blabel"><b>${gmHrs(st.minutes)} played${goal ? `<i> ${ttbPct >= 100 ? "past" : "of about"} ${num(goal)} h ${st.completed || st.state === "finished" ? (ttb.complete ? "to 100%" : "") : "for the main story"}</i>` : ""}</b>
           <span class="rdt-upd">${I.edit} Edit</span></div>
       </button>
-      ${d.totals.sessions ? `<div class="hint gm-tot">${num(d.totals.sessions)} ${league ? "play record" : "session"}${d.totals.sessions === 1 ? "" : "s"} recorded since ${fmtDate(d.totals.first.slice(0, 10))}</div>` : ""}` : ""}
+      ${d.totals.sessions ? `<div class="hint gm-tot">${num(d.totals.sessions)} ${league ? "match" : "session"}${d.totals.sessions === 1 ? "" : league ? "es" : "s"} logged since ${fmtDate(d.totals.first.slice(0, 10))}</div>` : ""}` : ""}
       <div class="rd-sesrow"><button class="btn pri" id="gmlog">${I.plus} Log a session</button>
         ${st.state === "finished" ? `<label class="gm-100"><input type="checkbox" id="gm100" ${st.completed ? "checked" : ""}> 100% completed</label>` : ""}</div>
       ${plats.length ? `<div class="gm-platpick"><label>Playing on</label><div class="lead-chips">${[...new Set([...(st.platform && !plats.includes(st.platform) ? [st.platform] : []), ...plats])].slice(0, 10).map(p =>
@@ -4627,8 +4634,7 @@ function renderGame(d) {
   if ($("#gmmore")) $("#gmmore").onclick = () => { d._all = true; renderGame(d); };
   $$(".gm-shot").forEach(b => b.onclick = () =>
     lightbox(it.screens.map(u => ({ full: u, thumb: u, kind: "backdrop" })), +b.dataset.i, it.title));
-  reviewsBlock("game", it.id, { watched: ["playing", "finished", "dropped", "played"].includes(st.state) })
-    .then(el => { const c = $("#gm-reviews"); if (c) c.appendChild(el); });
+  keepReviews(d, "#gm-reviews", "game", it.id, ["playing", "finished", "dropped", "played"].includes(st.state));
 }
 routes.game = async id => {
   if (!id) return routes.games();
@@ -4701,7 +4707,7 @@ function gmAccountsHTML(a) {
           <span class="gm-link-acts"><button class="btn" data-gsync="${p}">Sync now</button>
             <button class="btn ghost" data-gunlink="${p}">Unlink</button></span></div>`
         : avail ? `<div class="hint">${help}</div><div class="rowset gm-link-f">${form}<button class="btn" data-glink="${p}">Link</button></div>`
-        : `<div class="hint">${title} isn’t set up yet. ${ME.is_admin ? "Add its key under Household." : "Ask whoever runs Marquee."}</div>`}
+        : `<div class="hint">Not set up yet. ${ME.is_admin ? "Add its key under Household." : "Ask whoever runs Marquee."}</div>`}
     </div>`;
   };
   return `<div class="panel gm-panel" id="gmpanel"><h3><span class="h3-ic">${PAD_ICO}</span> Game accounts</h3>
@@ -4799,7 +4805,7 @@ function listCard(l) {
       ${l.visibility === "public" ? `<span class="lc-vis">${I.globe}Public</span>`
         : l.visibility === "collab" ? `<span class="lc-vis collab">${I.users}Collab</span>` : ""}</div>
     <div class="lc-body"><div class="lc-name">${l.is_default ? I.bookmarkfill : ""} ${esc(l.name)}</div>
-      <div class="lc-count">${l.count} ${l.count === 1 ? "title" : "titles"}${l.owner ? `${GAP}${esc(l.owner)}’s` : ""}</div></div>
+      <div class="lc-count">${l.count} ${l.count === 1 ? "title" : "titles"}${l.owner ? ` by ${esc(l.owner)}` : ""}</div></div>
   </a>`;
 }
 function renderLists(d, animate = true) {
@@ -5297,8 +5303,7 @@ function watchedYearsHTML(items, kind, animate = true) {
   }
   return groups.map(g => `
     <div class="yr-div"><b>${g.year === "?" ? "No date" : g.year}</b>
-      <span>${watchedNoun(kind, g.items.length)}</span>
-      <i></i></div>
+      <span>${watchedNoun(kind, g.items.length)}</span></div>
     <div class="pgrid ${animate ? "reveal" : ""}">${g.items.map(x => watchedTile(x, kind)).join("")}</div>`
   ).join("");
 }
@@ -5345,10 +5350,9 @@ routes.watched = async (username, kind = "shows") => {
   const what = kinds.length > 2 ? "watched & read" : "watched";
   navHere(me ? "Watched" : `${name}’s ${what}`);
   view.innerHTML = `<div class="page-head">${crumb(me ? "#/profile" : `#/u/${encodeURIComponent(username)}`, "Profile")}</div>
-    <h1>${me ? what[0].toUpperCase() + what.slice(1) : esc(name) + "’s " + what}</h1>
+    <h1>${me ? what[0].toUpperCase() + what.slice(1) : esc(name) + "’s " + what} <span class="cnt">${d.total.toLocaleString()}</span></h1>
     <div class="tabs">${kinds.map(([k, l]) =>
       `<button class="${kind === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
-    <div class="sub-h">${watchedNoun(kind, d.total)}</div>
     <div id="wbody">${watchedYearsHTML(d.items, kind)}</div>
     <div class="loadmore" id="wmore">${d.next != null
       ? `<button class="btn" id="wmorebtn">Load more</button>` : ""}</div>`;
@@ -5588,7 +5592,7 @@ async function loadMembers(host) {
   const others = data.members;
   if (others.length <= 1) { slot.remove(); return; }
   slot.innerHTML = `<div class="section"><h2>Household</h2><div class="rule"></div>
-      <span class="cnt">${others.length}</span></div>
+    </div>
     <div class="member-strip">${others.map(m => `
       <a class="member ${m.is_me ? "me" : ""}" href="#/${m.is_me ? "profile" : "u/" + encodeURIComponent(m.username)}">
         ${avatarHTML(m, "md")}<span class="mem-n">${esc(m.display_name)}${m.is_me ? " (you)" : ""}</span></a>`).join("")}</div>`;
@@ -5622,17 +5626,16 @@ function profileReadingHTML(d, me, first) {
       return `${both ? `<div class="sub-h">${name}</div>` : ""}<div class="empty prd-empty">No ${unit} logged yet.</div>`;
     return `${both ? `<div class="sub-h">${name}</div>` : ""}
       <div class="tiles prd-tiles">
-        ${tile("", "amber", s.finished.year, "finished this year", `${s.finished.all} all-time, ${s.reading_now} in progress`)}
-        ${tile("", "blue", `${yr.toLocaleString()}<small class="unit">${unit}</small>`, "last 12 months",
+        ${tile("", s.finished.year, "finished this year", `${s.finished.all} all-time, ${s.reading_now} in progress`)}
+        ${tile("", `${yr.toLocaleString()}<small class="unit">${unit}</small>`, "last 12 months",
           `${T.month.toLocaleString()} in the last 30 days`)}
-        ${tile("", "green", `${s.streak.current}<small class="unit">${s.streak.current === 1 ? "day" : "days"}</small>`,
+        ${tile("", `${s.streak.current}<small class="unit">${s.streak.current === 1 ? "day" : "days"}</small>`,
           "reading streak", `Best was ${s.streak.longest}`)}
-        ${s.pace ? tile("", "violet", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
+        ${s.pace ? tile("", `${s.pace}<small class="unit">${unit}/hr</small>`, "reading pace",
             s.avg_session_min ? `${s.avg_session_min} min a session` : "")
-          : tile("", "violet", `${T.hours_all}<small class="unit">hrs</small>`, "in sessions", `${T.sessions} log entries`)}
+          : tile("", `${T.hours_all}<small class="unit">hrs</small>`, "in sessions", `${T.sessions} log entries`)}
       </div>
-      ${yr ? `<div class="chart"><div class="ch-head"><h3>${unit[0].toUpperCase() + unit.slice(1)} by month</h3>
-        <span class="ch-badge">${yr.toLocaleString()} ${unit}</span></div>
+      ${yr ? `<div class="chart"><div class="ch-head"><h3>${unit[0].toUpperCase() + unit.slice(1)} by month</h3></div>
         ${colBar(months.map((m, i) => ({ label: MONTHS[+m.slice(5) - 1] + " " + m.slice(0, 4),
           xlabel: MONTHS[+m.slice(5) - 1].slice(0, 1), v: vals[i], color: "var(--c-amber)" })), unit)}</div>` : ""}`;
   };
@@ -6060,18 +6063,12 @@ function renderDiscover(d) {
   wireTiles(box);
 }
 
-function searchPlaceholder() {
-  const f = (ME && ME.features) || {};
-  const more = [...(f.books ? ["books"] : []), ...(f.manga ? ["manga"] : []), ...(f.games ? ["games"] : [])];
-  return more.length ? `Search shows, movies${more.map((m, i) => i === more.length - 1 ? ` & ${m}` : `, ${m}`).join("")}…` : "Search shows & movies…";
-}
 routes.search = () => {
   navHere("Discover");
   const part = i => { try { return decodeURIComponent(seg()[i] || ""); } catch { return ""; } };
   view.innerHTML = `<h1>Discover</h1>
     <div class="searchbar"><span class="s-ico"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg></span>
-      <input id="q" type="search" enterkeyhint="search" placeholder="${
-        searchPlaceholder()}" autocomplete="off" value="${esc(part(1))}"></div>
+      <input id="q" type="search" enterkeyhint="search" placeholder="Search by title" aria-label="Search by title" autocomplete="off" value="${esc(part(1))}"></div>
     <div id="sfilt"></div>
     <div id="res"></div>`;
   const q = $("#q");
@@ -6575,8 +6572,8 @@ function statsSkeleton() {
     <div class="sk" style="height:210px;border-radius:var(--r-s);margin-bottom:16px"></div>`;
 }
 
-const tile = (cls, hue, v, l, sub) =>
-  `<div class="tile ${cls}" style="--tc:var(--c-${hue})"><div class="v">${v}</div>
+const tile = (cls, v, l, sub) =>
+  `<div class="tile ${cls}"><div class="v">${v}</div>
     <div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -6623,7 +6620,6 @@ function statsSection(d) {
   const months = lastMonths(24);
   const byM = Object.fromEntries(d.monthly.map(m => [m.ym, m.count]));
   const mVals = months.map(m => byM[m] || 0);
-  const m24 = mVals.reduce((a, b) => a + b, 0);
   const peakM = Math.max(...mVals) > 0 ? months[mVals.indexOf(Math.max(...mVals))] : null;   // no watches, no "busiest"
 
   const heatYears = d.heat_years;
@@ -6645,24 +6641,22 @@ function statsSection(d) {
 
   return `<div class="stats-wrap">
     <div class="statcols reveal">
-      ${tile("stat-rec", "blue", fmtHours(d.tv_minutes), "of TV", "")}
-      ${tile("stat-rec", "violet", fmtHours(d.movie_minutes), "of movies", "")}
-      ${tile("stat-rec", "green", `${d.streak.current || 0}<small class="unit">days</small>`, "current streak",
+      ${tile("", fmtHours(d.tv_minutes), "of TV", "")}
+      ${tile("", fmtHours(d.movie_minutes), "of movies", "")}
+      ${tile("", `${d.streak.current || 0}<small class="unit">day${d.streak.current === 1 ? "" : "s"}</small>`, "current streak",
         `Best was ${d.streak.longest} days${d.streak.longest_end ? ", ended " + fmtDate(d.streak.longest_end) : ""}`)}
-      ${d.big_day ? tile("stat-rec", "orange", `${d.big_day.count}<small class="unit">eps</small>`, "biggest binge day",
+      ${d.big_day ? tile("", `${d.big_day.count}<small class="unit">episode${d.big_day.count === 1 ? "" : "s"}</small>`, "biggest binge day",
         `${fmtDate(d.big_day.date)}${d.big_day.top ? ", mostly " + esc(d.big_day.top) : ""}`) : ""}
-      ${tile("stat-rec", "aqua", d.per_day, "watches a day", "")}
-      ${d.first_watch ? `<div class="tile stat-rec" style="--tc:var(--c-pink)"><div class="v tt">${esc(d.first_watch.title)}</div>
+      ${tile("", d.per_day, "watches a day", "")}
+      ${d.first_watch ? `<div class="tile"><div class="v tt">${esc(d.first_watch.title)}</div>
         <div class="l">first ever watch</div><div class="sub">${fmtDate(d.first_watch.watched_at)}</div></div>` : ""}
     </div>
 
-    <div class="chart reveal"><div class="ch-head"><h3>Month by month</h3>
-      <span class="ch-badge">${m24.toLocaleString()} in 24 mo</span></div>
+    <div class="chart reveal"><div class="ch-head"><h3>Month by month</h3></div>
       <div class="sub">Episodes and movies${peakM ? `, busiest in ${monLabel(peakM)}` : ""}</div>
       ${lineChart(months, mVals, { yearMarks: true, series: "watched", labelFmt: monLabel, valFmt: v => v + (v === 1 ? " watch" : " watches") })}</div>
 
-    <div class="chart reveal"><div class="ch-head"><h3>Your watching life</h3>
-      ${d.yearly.length ? `<span class="ch-badge">since ${d.yearly[0].y}</span>` : ""}</div>
+    <div class="chart reveal"><div class="ch-head"><h3>Your watching life</h3></div>
       <div class="sub">Episodes per year</div>
       ${lineChart(d.yearly.map(y => y.y), d.yearly.map(y => y.c), { series: "episodes", valFmt: v => v.toLocaleString() + " episodes" })}</div>
 
