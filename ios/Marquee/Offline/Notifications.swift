@@ -99,8 +99,8 @@ final class Notifications: NSObject {
                 content.title = episode.showTitle ?? "New episode"
                 let countdown = lead == 0 ? "" : lead == 1 ? "airs tomorrow" : "airs in \(lead) days"
                 content.body = [episode.code, episode.title ?? "", countdown]
-                    .filter { !$0.isEmpty }.joined(separator: " · ")
-                content.userInfo = ["link": "show/\(episode.showID)"]
+                    .filter { !$0.isEmpty }.joined(separator: ", ")
+                content.userInfo = ["link": "show/\(episode.showID)/e/\(episode.season)/\(episode.number)"]
                 content.sound = .default
 
                 let parts = Calendar.current.dateComponents(
@@ -125,26 +125,33 @@ final class Notifications: NSObject {
     }
 }
 
+// Completion handlers rather than the `async` forms of these. The async bridge calls the
+// system back from whichever thread the method finished on, and UIKit aborts the app unless
+// that's the main one. Opening a notification with the app closed crashed it on launch.
 extension Notifications: UNUserNotificationCenterDelegate {
     /// Show it even when the app is open — otherwise marking something watched on the
     /// telly while you're looking at the app produces nothing at all.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
     }
 
     /// Tapping one opens what it was about.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let link = response.notification.request.content.userInfo["link"] as? String
-        guard let link, !link.isEmpty else { return }
-        await MainActor.run {
-            guard let route = Navigator.route(fromLink: link) else { return }
-            Navigator.shared.open(route)
+        nonisolated(unsafe) let done = completionHandler
+        DispatchQueue.main.async {
+            if let link, let route = Navigator.route(fromLink: link) {
+                Navigator.shared.open(route)
+            }
+            done()
         }
     }
 }

@@ -7,7 +7,7 @@ import Foundation
 /// belongs on the Lock Screen, where you can watch a download land without keeping
 /// the app in front of you. The activity ends itself when the download completes.
 public struct DownloadAttributes: ActivityAttributes {
-    public struct ContentState: Codable, Hashable {
+    public struct ContentState: Codable, Hashable, Sendable {
         /// 0–100.
         public var progress: Int
         /// Sonarr/Radarr's own estimate, e.g. "00:04:12".

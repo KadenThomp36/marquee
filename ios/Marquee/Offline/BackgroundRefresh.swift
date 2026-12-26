@@ -69,8 +69,8 @@ enum BackgroundRefresh {
             if let next = response.celebrations.first(where: { !announced.celebrations.contains($0.id) }),
                await notify(title: next.isSeries
                                 ? "You finished \(next.show.displayTitle)"
-                                : "\(next.show.displayTitle) — season complete",
-                            body: "\(next.episodes) episodes · \(MQTime.clock(minutes: next.minutes))",
+                                : "You finished a season of \(next.show.displayTitle)",
+                            body: "\(next.episodes) episodes, \(MQTime.clock(minutes: next.minutes))",
                             link: "show/\(next.show.id)",
                             id: "celebration-\(next.id)") {
                 announced.celebrations.insert(next.id)
@@ -80,7 +80,10 @@ enum BackgroundRefresh {
         if let inbox: NotificationsResponse = try? await client.get("notifications") {
             announced.notifications.formIntersection(inbox.items.map(\.id))
             for item in inbox.items.prefix(5)
-            where !item.read && !announced.notifications.contains(item.id) {
+            where !item.read && !announced.notifications.contains(item.id)
+                // Air dates are scheduled on this device ahead of time, below. Raising the
+                // server's copy too announces the same episode twice.
+                && item.type != "airing" {
                 if await notify(title: item.title, body: item.body ?? "",
                                 link: item.link ?? "", id: "notification-\(item.id)") {
                     announced.notifications.insert(item.id)
@@ -89,6 +92,14 @@ enum BackgroundRefresh {
         }
 
         OfflineStore.shared.cache(announced, for: Announced.cacheKey)
+
+        // The schedule is only rebuilt when Upcoming loads, so without this someone who
+        // never opens that tab is never told about an episode.
+        if let upcoming: UpcomingResponse = try? await client.get("upcoming"),
+           let response: NotificationPrefsResponse = try? await client.get("notifications/prefs"),
+           let airing = response.prefs.first(where: { $0.type == "airing" }) {
+            await Notifications.shared.scheduleAirDates(upcoming.episodes, for: airing)
+        }
 
         // Keep the widgets honest while the app is asleep.
         if let dashboard: Dashboard = try? await client.get("dashboard") {

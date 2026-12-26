@@ -17,9 +17,24 @@ final class LiveDownloads {
     private var pollers: [String: Task<Void, Never>] = [:]
     private let logger = Logger(subsystem: "dev.kadenthompson.marquee", category: "liveactivity")
 
-    private init() {}
+    /// Activities outlive the app. Without picking up the ones already on the Lock Screen,
+    /// a relaunch starts a second one beside each, and unpairing leaves them behind.
+    private init() {
+        for activity in Activity<DownloadAttributes>.activities where activity.activityState == .active
+            || activity.activityState == .stale {
+            activities[key(activity.attributes.itemType, activity.attributes.itemID)] = activity
+        }
+    }
 
     private func key(_ itemType: String, _ itemID: Int) -> String { "\(itemType):\(itemID)" }
+
+    /// Carry on updating whatever was still downloading when the app was last closed.
+    func resume(session: Session) {
+        for activity in activities.values {
+            startPolling(itemType: activity.attributes.itemType,
+                         itemID: activity.attributes.itemID, session: session)
+        }
+    }
 
     var isAvailable: Bool {
         ActivityAuthorizationInfo().areActivitiesEnabled
@@ -36,7 +51,7 @@ final class LiveDownloads {
             active: download.active, finished: status.state == .available)
 
         if let existing = activities[id] {
-            Task { await existing.update(ActivityContent(state: state, staleDate: staleDate)) }
+            Task { await Self.update(existing, state: state, staleDate: staleDate) }
         } else {
             let attributes = DownloadAttributes(itemType: itemType, itemID: itemID,
                                                 title: title, subtitle: subtitle, poster: poster)
@@ -55,15 +70,16 @@ final class LiveDownloads {
 
     /// A download that's finished gets one last "ready to watch" frame before it goes.
     func finish(itemType: String, itemID: Int) {
-        let id = key(itemType, itemID)
+        let last = DownloadAttributes.ContentState(progress: 100, eta: nil, active: 0, finished: true)
+        end(key(itemType, itemID), with: last)
+    }
+
+    /// `last` is what stays up for a couple of minutes; nil takes it away at once.
+    private func end(_ id: String, with last: DownloadAttributes.ContentState?) {
         pollers[id]?.cancel()
         pollers[id] = nil
-        guard let activity = activities[id] else { return }
-        activities[id] = nil
-        let final = DownloadAttributes.ContentState(progress: 100, eta: nil,
-                                                    active: 0, finished: true)
-        let content = ActivityContent(state: final, staleDate: nil)
-        Task { await Self.end(activity, with: content) }
+        guard let activity = activities.removeValue(forKey: id) else { return }
+        Task { await Self.end(activity, with: last) }
     }
 
     /// Unpairing has to take the Lock Screen with it — an activity naming a household
@@ -80,11 +96,22 @@ final class LiveDownloads {
         }
     }
 
-    /// `Activity` and `ActivityContent` aren't Sendable, so the hop off the main
-    /// actor happens in one place, with the values handed over explicitly.
+    /// `Activity` isn't Sendable, so the hop off the main actor happens in these two, with
+    /// the values handed over explicitly.
+    private nonisolated static func update(_ activity: sending Activity<DownloadAttributes>,
+                                           state: DownloadAttributes.ContentState,
+                                           staleDate: Date) async {
+        await activity.update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
     private nonisolated static func end(_ activity: sending Activity<DownloadAttributes>,
-                                        with content: sending ActivityContent<DownloadAttributes.ContentState>) async {
-        await activity.end(content, dismissalPolicy: .after(.now.addingTimeInterval(120)))
+                                        with last: DownloadAttributes.ContentState?) async {
+        guard let last else {
+            await activity.end(nil, dismissalPolicy: .immediate)
+            return
+        }
+        await activity.end(ActivityContent(state: last, staleDate: nil),
+                           dismissalPolicy: .after(.now.addingTimeInterval(120)))
     }
 
     private var staleDate: Date { .now.addingTimeInterval(15 * 60) }
@@ -93,21 +120,32 @@ final class LiveDownloads {
         let id = key(itemType, itemID)
         guard pollers[id] == nil else { return }
         pollers[id] = Task { [weak self] in
+            var missing = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
                 guard !Task.isCancelled, let client = session.client else { return }
                 guard let status: RequestStatus =
                         try? await client.get("request/status/\(itemType)/\(itemID)") else { continue }
+                guard let self, let activity = self.activities[id] else { return }
 
-                if status.state == .available || status.download == nil {
-                    self?.finish(itemType: itemType, itemID: itemID)
+                if status.state == .available {
+                    self.finish(itemType: itemType, itemID: itemID)
                     return
                 }
-                guard let download = status.download, let activity = self?.activities[id] else { return }
+                guard let download = status.download else {
+                    // Out of the download queue but not on Plex: being imported, or it failed.
+                    // Give the import a few minutes, then go quietly. Only Plex having it
+                    // makes it ready to watch.
+                    missing += 1
+                    if missing < 15 { continue }
+                    self.end(id, with: nil)
+                    return
+                }
+                missing = 0
                 let state = DownloadAttributes.ContentState(
                     progress: download.progress, eta: download.eta,
                     active: download.active, finished: false)
-                await activity.update(ActivityContent(state: state, staleDate: self?.staleDate))
+                await Self.update(activity, state: state, staleDate: self.staleDate)
             }
         }
     }
