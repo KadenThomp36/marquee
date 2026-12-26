@@ -26,15 +26,19 @@ struct PersonScreen: View {
                             ExpandableText(text: bio, lineLimit: 4)
                                 .padding(.horizontal, MQ.gutter)
                         }
-                        VStack(alignment: .leading, spacing: 12) {
-                            SectionHeader("Filmography", count: "\(person.credits.count)")
-                                .padding(.horizontal, MQ.gutter)
-                            LazyVGrid(columns: columns, spacing: 16) {
-                                ForEach(person.credits, id: \.uniqueID) { credit in
-                                    CreditTile(credit: credit)
+                        if person.credits.isEmpty {
+                            EmptyLine("No films or shows listed.")
+                        } else {
+                            VStack(alignment: .leading, spacing: 12) {
+                                SectionHeader("Filmography", count: "\(person.credits.count)")
+                                    .padding(.horizontal, MQ.gutter)
+                                LazyVGrid(columns: columns, spacing: 16) {
+                                    ForEach(person.credits, id: \.uniqueID) { credit in
+                                        CreditTile(credit: credit)
+                                    }
                                 }
+                                .padding(.horizontal, MQ.gutter)
                             }
-                            .padding(.horizontal, MQ.gutter)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

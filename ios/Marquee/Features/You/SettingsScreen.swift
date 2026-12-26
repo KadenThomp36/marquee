@@ -23,6 +23,7 @@ struct SettingsScreen: View {
     @State private var confirmingUnpair = false
     @State private var revoking: DeviceSession?
     @State private var confirmingOthers = false
+    @State private var showingAllDevices = false
     @State private var confirmingUnlink = false
     /// Set when iOS has already been told no — a toggle here can't undo that.
     @State private var notificationsBlocked = false
@@ -106,11 +107,19 @@ struct SettingsScreen: View {
         }
     }
 
+    /// A few, this one first: old sign-ins pile up, and a full list pushes every other
+    /// setting off the screen.
+    private static let deviceCap = 3
+    private var shownDevices: [DeviceSession] {
+        guard !showingAllDevices, devices.count > Self.deviceCap else { return devices }
+        return Array((devices.filter(\.current) + devices.filter { !$0.current }).prefix(Self.deviceCap))
+    }
+
     private var devicesPanel: some View {
         Panel(title: "Devices", symbol: "lock.shield",
               note: nil) {
             VStack(spacing: 0) {
-                ForEach(devices) { device in
+                ForEach(shownDevices) { device in
                     HStack(spacing: 11) {
                         Image(systemName: device.current ? "checkmark.seal.fill" : "iphone")
                             .foregroundStyle(device.current ? Color.mqBrass : Color.mqInkMuted)
@@ -137,12 +146,18 @@ struct SettingsScreen: View {
                         .accessibilityLabel("Sign out \(device.deviceName)")
                     }
                     .padding(.vertical, 10)
-                    if device.id != devices.last?.id {
+                    if device.id != shownDevices.last?.id {
                         Divider().overlay(Color.mqHairline)
                     }
                 }
                 if devices.isEmpty { notLoaded }
-                if hiddenDevices > 0 {
+                if devices.count > shownDevices.count {
+                    Button("Show all \(devices.count) devices") { showingAllDevices = true }
+                        .buttonStyle(.mqChip)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                }
+                if hiddenDevices > 0, showingAllDevices || devices.count <= Self.deviceCap {
                     Divider().overlay(Color.mqHairline)
                     // One literal, not two joined with `+`: concatenation produces a
                     // plain String, which takes the non-localized Text initialiser and

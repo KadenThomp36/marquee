@@ -128,15 +128,6 @@ struct FolioPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text("\(device.sessionsSynced)")
-                        .font(MarqueeFont.body(16, .heavy, relativeTo: .headline))
-                        .foregroundStyle(Color.mqInk)
-                        .monospacedDigit()
-                    Text(device.sessionsSynced == 1 ? "sitting" : "sittings")
-                        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
-                        .foregroundStyle(Color.mqInkMuted)
-                }
                 Menu {
                     Button("Unpair \(device.displayName)", role: .destructive) { unpairing = device }
                 } label: {
@@ -164,6 +155,8 @@ struct FolioPanel: View {
                         Text(String(digit))
                             .font(MarqueeFont.wordmark(30, relativeTo: .title))
                             .foregroundStyle(Color.mqBrass)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.4)
                             .frame(minWidth: 26)
                             .padding(.bottom, 3)
                             .overlay(alignment: .bottom) {
@@ -324,6 +317,9 @@ struct FolioPanel: View {
         } else {
             parts.append("Paired, waiting for its first sync")
         }
+        if device.sessionsSynced > 0 {
+            parts.append("\(device.sessionsSynced) sitting\(device.sessionsSynced == 1 ? "" : "s")")
+        }
         if let version = device.appVersion, !version.isEmpty { parts.append("Folio \(version)") }
         return parts.joined(separator: ", ")
     }
@@ -411,6 +407,7 @@ struct FolioPanel: View {
         failure = nil
         do {
             let code = try await client.post("pair/start", as: PairCode.self)
+            notice = nil
             pairingUntil = Date().addingTimeInterval(TimeInterval(code.expiresIn ?? 300))
             pairing = code
         } catch {
@@ -466,6 +463,7 @@ struct FolioMatchSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass").foregroundStyle(Color.mqInkMuted)
                             TextField("Search for the book", text: $query)
+                                .font(.mqBody)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .submitLabel(.search)
