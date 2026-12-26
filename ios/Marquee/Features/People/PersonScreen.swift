@@ -63,10 +63,12 @@ struct PersonScreen: View {
                 Text(person.name ?? "")
                     .font(MarqueeFont.body(21, .bold, relativeTo: .title2))
                     .foregroundStyle(Color.mqInk)
-                Text(meta(person))
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkSoft)
-                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(meta(person), id: \.self) { line in
+                    Text(line)
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let imdbID = person.imdbID, !imdbID.isEmpty,
                    let url = URL(string: "https://www.imdb.com/name/\(imdbID)/") {
                     Link(destination: url) {
@@ -80,20 +82,20 @@ struct PersonScreen: View {
         .padding(.horizontal, MQ.gutter)
     }
 
-    private func meta(_ person: PersonDetail) -> String {
+    private func meta(_ person: PersonDetail) -> [String] {
         var parts: [String] = []
         if let known = person.knownFor, !known.isEmpty { parts.append("Known for \(known)") }
         if let birthday = person.birthday, !birthday.isEmpty {
             let age = years(from: birthday, to: person.deathday)
-            let suffix = person.deathday == nil ? age.map { " · \($0)" } ?? "" : ""
+            let suffix = person.deathday == nil ? age.map { ", age \($0)" } ?? "" : ""
             parts.append("Born \(MQTime.medium(birthday))" + suffix)
         }
         if let death = person.deathday, !death.isEmpty {
-            let age = years(from: person.birthday, to: death).map { " · \($0)" } ?? ""
+            let age = years(from: person.birthday, to: death).map { ", age \($0)" } ?? ""
             parts.append("Died \(MQTime.medium(death))" + age)
         }
         if let place = person.place, !place.isEmpty { parts.append(place) }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     private func years(from birthday: String?, to end: String?) -> Int? {
@@ -108,7 +110,7 @@ struct PersonScreen: View {
             person = try await client.get("person/\(personID)", as: PersonDetail.self)
             error = nil
         } catch {
-            if person == nil { self.error = error.localizedDescription }
+            if person == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

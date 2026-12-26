@@ -43,7 +43,7 @@ struct SeasonAccordion: View {
                                              number: episode.number, session: session)
                 }
             }
-            .presentationDetents([.height(320)])
+            .presentationDetents([.medium])
             .presentationBackground(Color.mqPanelRaised)
         }
     }
@@ -69,7 +69,8 @@ private struct SeasonBlockView: View {
             header
             if isOpen {
                 Divider().overlay(Color.mqHairline)
-                VStack(spacing: 0) {
+                // Lazy: some seasons run to hundreds of episodes.
+                LazyVStack(spacing: 0) {
                     ForEach(block.episodes) { episode in
                         EpisodeRowView(episode: episode, showID: showID,
                                        onTick: { await onTick(episode, !episode.watched) },
@@ -89,37 +90,38 @@ private struct SeasonBlockView: View {
     private var header: some View {
         VStack(spacing: 9) {
             HStack(spacing: 11) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.mqInkMuted)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                Button(action: onToggleOpen) {
+                    HStack(spacing: 11) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.mqInkMuted)
+                            .rotationEffect(.degrees(isOpen ? 90 : 0))
 
-                Text(name)
-                    .font(MarqueeFont.body(14.5, .bold, relativeTo: .subheadline))
-                    .foregroundStyle(Color.mqInk)
-                    .lineLimit(1)
+                        Text(name)
+                            .font(MarqueeFont.body(14.5, .bold, relativeTo: .subheadline))
+                            .foregroundStyle(Color.mqInk)
+                            .lineLimit(1)
 
-                if allWatched {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.mqBrass)
+                        Spacer(minLength: 6)
+
+                        Text("\(watched) of \(total)")
+                            .font(.mqCaption)
+                            .foregroundStyle(allWatched ? Color.mqBrass : Color.mqInkMuted)
+                            .monospacedDigit()
+                    }
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(name), \(watched) of \(total) watched")
+                .accessibilityHint(isOpen ? "Hides the episodes" : "Shows the episodes")
 
-                Spacer(minLength: 6)
-
-                Text("\(watched)/\(total)")
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkMuted)
-                    .monospacedDigit()
-
-                Button(allWatched ? "unmark all" : "mark all") {
+                Button(allWatched ? "Unmark all" : "Mark all") {
                     Task { await onMarkAll(!allWatched) }
                 }
                 .font(MarqueeFont.body(12, .semibold, relativeTo: .caption))
                 .foregroundStyle(Color.mqBrass)
-                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color.mqBrassSoft, in: .capsule)
+                .contentShape(.rect)
                 .buttonStyle(.plain)
                 .accessibilityLabel(allWatched ? "Unmark all of \(name)" : "Mark all of \(name) watched")
             }
@@ -134,11 +136,8 @@ private struct SeasonBlockView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .contentShape(.rect)
+        // The bar and the space round it open the season too; VoiceOver has the button.
         .onTapGesture(perform: onToggleOpen)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(name), \(watched) of \(total) watched")
-        .accessibilityHint(isOpen ? "Collapse season" : "Expand season")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -181,8 +180,9 @@ private struct EpisodeRowView: View {
             }
             .buttonStyle(.plain)
 
-            // The air date is the first thing to go when text gets large.
-            if typeSize <= .xxLarge, let airDate = episode.airDate, !airDate.isEmpty {
+            // One date a row: once it's watched, when you watched it is the one that matters.
+            // It's also the first thing to go when text gets large.
+            if !episode.watched, typeSize <= .xxLarge, let airDate = episode.airDate, !airDate.isEmpty {
                 Text(MQTime.short(airDate))
                     .font(MarqueeFont.body(11.5, .regular, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkMuted)
@@ -190,6 +190,7 @@ private struct EpisodeRowView: View {
             }
 
             TickButton(isOn: episode.watched, busy: busy) {
+                guard !busy else { return }
                 busy = true
                 Task { await onTick(); busy = false }
             }
@@ -199,12 +200,6 @@ private struct EpisodeRowView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background {
-            if episode.watched {
-                LinearGradient(colors: [Color.mqBrassSoft.opacity(0.5), .clear],
-                               startPoint: .leading, endPoint: .trailing)
-            }
-        }
         .opacity(isFuture ? 0.45 : 1)
         .contextMenu { contextActions }
         .accessibilityElement(children: .contain)
@@ -303,7 +298,7 @@ private struct EpisodeActionSheet: View {
                     .tint(Color.mqBrass)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Watched on").mqEyebrowStyle()
+                        Text("Watched on").mqLabelStyle()
                         DatePicker("Watched on", selection: $date,
                                    in: ...Date(), displayedComponents: .date)
                             .datePickerStyle(.compact)
@@ -329,7 +324,7 @@ private struct EpisodeActionSheet: View {
                 }
                 .padding(MQ.gutter)
             }
-            .navigationTitle("\(episode.code) · \(episode.displayTitle)")
+            .navigationTitle("\(episode.code) \(episode.displayTitle)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

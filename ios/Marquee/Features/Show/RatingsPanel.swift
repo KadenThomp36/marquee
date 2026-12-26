@@ -92,7 +92,7 @@ struct RatingsPanel: View {
         let values = ratings.episodes.map(\.rating)
         guard !values.isEmpty else { return "" }
         let mean = values.reduce(0, +) / Double(values.count)
-        return String(format: "%.1f avg · %@", mean,
+        return String(format: "%.1f on %@", mean,
                       ratings.source == "imdb" ? "IMDb" : "TMDB")
     }
 
@@ -108,8 +108,7 @@ struct RatingsPanel: View {
                     } label: {
                         VStack(spacing: 2) {
                             Text("S\(entry.season)")
-                                .font(MarqueeFont.body(10, .bold, relativeTo: .caption2))
-                                .tracking(0.6)
+                                .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                                 .foregroundStyle(entry.season == season
                                                  ? Color.mqBrassOnFill.opacity(0.75)
                                                  : Color.mqInkMuted)
@@ -140,18 +139,20 @@ struct RatingsPanel: View {
         .scrollIndicators(.hidden)
     }
 
-    /// The average is written on the chart itself, so this says the things the
-    /// picture can't: which season, how many episodes, and whose numbers they are.
+    /// What the picture can't say: which season, how many episodes, and whose numbers they
+    /// are. The dashed line is the average on the season's button.
     private var caption: some View {
         HStack(spacing: 6) {
             Text("Season \(season)")
                 .foregroundStyle(Color.mqInk)
                 .fontWeight(.bold)
-            Text("·").foregroundStyle(Color.mqInkMuted)
             Text("\(episodes.count) episode\(episodes.count == 1 ? "" : "s")")
                 .foregroundStyle(Color.mqInkSoft)
+            if ratings.seasonAvg.count < 2, let average {
+                Text(String(format: "average %.2f", average.avg)).foregroundStyle(Color.mqInkSoft)
+            }
             if let average, !average.isIMDb {
-                Text("· TMDB").foregroundStyle(Color.mqInkMuted)
+                Text("from TMDB").foregroundStyle(Color.mqInkMuted)
             }
         }
         .font(MarqueeFont.body(12.5, .semibold, relativeTo: .caption))
@@ -163,13 +164,6 @@ struct RatingsPanel: View {
                 RuleMark(y: .value("Season average", average.avg))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(Color.mqBrass.opacity(0.45))
-                    // The number sits on the line it describes.
-                    .annotation(position: .top, alignment: .leading, spacing: 3) {
-                        Text("avg \(String(format: "%.2f", average.avg))")
-                            .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
-                            .foregroundStyle(Color.mqBrass)
-                            .padding(.leading, MQ.gutter)
-                    }
             }
 
             ForEach(episodes) { episode in
@@ -178,17 +172,15 @@ struct RatingsPanel: View {
                     .foregroundStyle(LinearGradient(
                         colors: [Color.mqBrass.opacity(0.18), Color.mqBrass.opacity(0.01)],
                         startPoint: .top, endPoint: .bottom))
-                    .interpolationMethod(.monotone)
 
                 LineMark(x: .value("Episode", episode.number),
                          y: .value("Rating", episode.rating))
                     .foregroundStyle(Color.mqBrass)
-                    .lineStyle(StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 1.9, lineJoin: .round))
 
                 PointMark(x: .value("Episode", episode.number),
                           y: .value("Rating", episode.rating))
-                    .symbol(.circle)
+                    .symbol(.square)
                     .symbolSize(episodes.count <= 24 ? 26 : 14)
                     // Hollow means "IMDb hasn't rated this one — the number is TMDB's".
                     .foregroundStyle(episode.isIMDb ? Color.mqBrass : Color.mqPanel)
@@ -206,11 +198,11 @@ struct RatingsPanel: View {
                 if !episode.isIMDb {
                     PointMark(x: .value("Episode", episode.number),
                               y: .value("Rating", episode.rating))
-                        .symbol(.circle)
+                        .symbol(.square)
                         .symbolSize(episodes.count <= 24 ? 26 : 14)
                         .foregroundStyle(.clear)
                         .annotation(position: .overlay) {
-                            Circle()
+                            Rectangle()
                                 .strokeBorder(Color.mqBrass.opacity(0.75), lineWidth: 1.2)
                                 .frame(width: episodes.count <= 24 ? 6 : 4.5,
                                        height: episodes.count <= 24 ? 6 : 4.5)
@@ -220,8 +212,7 @@ struct RatingsPanel: View {
         }
         .chartYScale(domain: range)
         .chartXScale(domain: Double(episodeRange.lowerBound)...Double(episodeRange.upperBound))
-        // A monotone curve overshoots its own data, and Charts doesn't clip by
-        // default — which is how the fill ended up spilling below the grid.
+        // Charts doesn't clip by default, and the fill would run on below the grid.
         .chartPlotStyle { plot in plot.clipped() }
         // Bleeds to both edges; only the axis numbers keep to the gutter.
         .chartXAxis {
@@ -229,7 +220,7 @@ struct RatingsPanel: View {
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         Text("\(Int(number))")
-                            .font(MarqueeFont.body(10.5, .semibold, relativeTo: .caption2))
+                            .font(MarqueeFont.body(11, .semibold, relativeTo: .caption2))
                             .foregroundStyle(Color.mqInkMuted)
                     }
                 }
@@ -279,15 +270,15 @@ struct RatingsPanel: View {
             Label {
                 Text("IMDb")
             } icon: {
-                Circle().fill(Color.mqBrass).frame(width: 7, height: 7)
+                Rectangle().fill(Color.mqBrass).frame(width: 7, height: 7)
             }
             Label {
-                Text("TMDB fallback")
+                Text("TMDB, where IMDb has none")
             } icon: {
-                Circle().strokeBorder(Color.mqBrass, lineWidth: 1.2).frame(width: 7, height: 7)
+                Rectangle().strokeBorder(Color.mqBrass, lineWidth: 1.2).frame(width: 7, height: 7)
             }
         }
-        .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
         .foregroundStyle(Color.mqInkMuted)
     }
 }
@@ -298,7 +289,7 @@ private struct ScrubReadout: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("E\(episode.number)\(episode.title.map { " · \($0)" } ?? "")")
+            Text("E\(episode.number)\(episode.title.map { " \($0)" } ?? "")")
                 .font(MarqueeFont.body(11, .semibold, relativeTo: .caption2))
                 .foregroundStyle(Color.mqInkSoft)
                 .lineLimit(1)
@@ -310,8 +301,8 @@ private struct ScrubReadout: View {
                     .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkMuted)
                 if let votes = episode.votes, votes > 0 {
-                    Text("· \(RatingChip.compact(votes)) votes")
-                        .font(MarqueeFont.body(9.5, .medium, relativeTo: .caption2))
+                    Text("\(RatingChip.compact(votes)) votes")
+                        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                         .foregroundStyle(Color.mqInkMuted)
                 }
             }

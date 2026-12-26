@@ -9,7 +9,7 @@ import SwiftUI
 struct ReviewsSection: View {
     let itemType: String
     let itemID: Int
-    /// What is being spoiled, said plainly on the cover: "S2 · E6", "this film".
+    /// What is being spoiled, said plainly on the cover: "S2 E6", "this film".
     var subject = "this"
 
     @Environment(Session.self) private var session
@@ -18,7 +18,10 @@ struct ReviewsSection: View {
     @State private var editing: EditingReview?
     @State private var replyingTo: Review?
     @State private var deleteTarget: Review?
-    @State private var deleteFailure: String?
+    /// Why the last change to a review didn't go through.
+    @State private var failure: String?
+    /// A review written offline isn't on the page yet, so say where it went.
+    @State private var notice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,11 +33,6 @@ struct ReviewsSection: View {
                                    onEdit: { editing = EditingReview(existing: mine) },
                                    onDelete: { deleteTarget = mine },
                                    onReply: { replyingTo = mine })
-                        if let deleteFailure {
-                            Label(deleteFailure, systemImage: "exclamationmark.triangle")
-                                .font(.mqCaption)
-                                .foregroundStyle(Color.mqVelvet)
-                        }
                     } else {
                         Button {
                             editing = EditingReview(existing: nil)
@@ -65,12 +63,17 @@ struct ReviewsSection: View {
                         }
                     }
 
-                    if reviews.isEmpty {
-                        Text("No reviews from the house yet — be the first.")
-                            .font(.mqSub)
-                            .foregroundStyle(Color.mqInkMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
+                    if let notice {
+                        Label(notice, systemImage: "clock")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqInkSoft)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqVelvet)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.horizontal, MQ.gutter)
@@ -94,7 +97,7 @@ struct ReviewsSection: View {
         .task { await load() }
         .sheet(item: $editing) { draft in
             ReviewEditor(draft: draft) { rating, body in
-                await post(rating: rating, body: body)
+                try await post(rating: rating, body: body)
             }
         }
         .sheet(item: $replyingTo) { review in
@@ -116,27 +119,23 @@ struct ReviewsSection: View {
 
     private func load() async {
         guard let client = session.client else { return }
-        if let response: ReviewsResponse = try? await client.get("reviews/\(itemType)/\(itemID)") {
-            reviews = response.reviews
-        }
-        if let response: ExternalReviewsResponse =
-            try? await client.get("external_reviews/\(itemType)/\(itemID)") {
-            external = response.reviews
-        }
+        async let house: ReviewsResponse? = try? await client.get("reviews/\(itemType)/\(itemID)")
+        async let world: ExternalReviewsResponse? =
+            try? await client.get("external_reviews/\(itemType)/\(itemID)")
+        if let house = await house { reviews = house.reviews }
+        if let world = await world { external = world.reviews }
     }
 
-    private func post(rating: Int?, body: String) async {
-        guard let client = session.client else { return }
-        deleteFailure = nil
-        do {
-            try await client.post("reviews/\(itemType)/\(itemID)",
-                                  body: PostReviewRequest(rating: rating, body: body),
-                                  as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .review(itemType: itemType, itemID: itemID, rating: rating, body: body)))
+    /// Throws when the server said no, so the editor stays open with what was typed.
+    private func post(rating: Int?, body: String) async throws {
+        failure = nil
+        notice = nil
+        switch await session.deliver(
+            .review(itemType: itemType, itemID: itemID, rating: rating, body: body)) {
+        case .sent: await load()
+        case .queued: notice = "Your review is saved here and will post when your server answers."
+        case .refused(let why): throw APIError.http(status: 400, detail: why)
         }
-        await load()
     }
 
     private func reply(to review: Review, body: String) async throws {
@@ -148,11 +147,11 @@ struct ReviewsSection: View {
 
     private func delete(_ review: Review) async {
         guard let client = session.client else { return }
-        deleteFailure = nil
+        failure = nil
         do {
             try await client.delete("review/\(review.id)", as: Empty.self)
         } catch {
-            deleteFailure = error.localizedDescription
+            failure = error.localizedDescription
         }
         await load()
     }
@@ -236,10 +235,7 @@ private struct ReviewCard: View {
                         }
                     }
                 }
-                .padding(.leading, 8)
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(Color.mqHairline).frame(width: 2)
-                }
+                .padding(.leading, 39)
             }
 
             Button(action: onReply) {
@@ -262,15 +258,9 @@ private struct ExternalReviewCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(review.source)
-                    .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(Color.mqHairlineBold, lineWidth: 1))
-                Text(review.author ?? "someone")
+                Text(review.author ?? "Someone")
                     .font(MarqueeFont.body(12.5, .semibold, relativeTo: .caption))
                     .foregroundStyle(Color.mqInkSoft)
                 Spacer(minLength: 4)
@@ -314,12 +304,13 @@ private extension View {
 
 private struct ReviewEditor: View {
     let draft: EditingReview
-    let save: (Int?, String) async -> Void
+    let save: (Int?, String) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var rating: Int?
     @State private var text = ""
     @State private var busy = false
+    @State private var failure: String?
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -328,10 +319,7 @@ private struct ReviewEditor: View {
             MarqueeScreen {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        Text("Your rating").mqEyebrowStyle()
-                        Text("optional")
-                            .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkMuted)
+                        Text("Your rating").mqLabelStyle()
                         Spacer()
                         StarRating(rating: $rating) { _ in }
                     }
@@ -348,6 +336,11 @@ private struct ReviewEditor: View {
                                     .allowsHitTesting(false)
                             }
                         }
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqVelvet)
+                    }
                     Spacer()
                 }
                 .padding(MQ.gutter)
@@ -361,9 +354,15 @@ private struct ReviewEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(draft.existing == nil ? "Post" : "Save") {
                         busy = true
+                        failure = nil
                         Task {
-                            await save(rating, trimmed)
-                            dismiss()
+                            do {
+                                try await save(rating, trimmed)
+                                dismiss()
+                            } catch {
+                                failure = error.localizedDescription
+                                busy = false
+                            }
                         }
                     }
                     .fontWeight(.bold)

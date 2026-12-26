@@ -44,7 +44,7 @@ struct RequestDetailSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).mqEyebrowStyle()
+                Text(title).mqLabelStyle()
                 if let count, count > 1 {
                     Text("\(count)")
                         .font(.mqCaption)
@@ -167,7 +167,7 @@ struct RequesterRow: View {
                         .font(MarqueeFont.body(15, .bold, relativeTo: .subheadline))
                         .foregroundStyle(Color.mqInk)
                     if !extras.isEmpty {
-                        Text(extras.joined(separator: " · "))
+                        Text(extras.joined(separator: ", "))
                             .font(.mqCaption)
                             .foregroundStyle(Color.mqInkMuted)
                     }
@@ -237,7 +237,7 @@ enum RequestDetailText {
         return "Seasons " + words.dropLast().joined(separator: ", ") + " and \(last)"
     }
 
-    /// The file at a glance: "4K · Dolby Vision · HEVC · EAC3 5.1 · 58.2 GB".
+    /// The file at a glance: "4K, Dolby Vision, HEVC, EAC3 5.1, 58.2 GB".
     static func headline(_ file: PlexFile, isShow: Bool) -> String {
         var parts: [String] = []
         if let resolution = file.resolution, !resolution.isEmpty {
@@ -247,10 +247,10 @@ enum RequestDetailText {
         if let video = file.video, !video.isEmpty { parts.append(video) }
         if let audio = file.audio, !audio.isEmpty { parts.append(audio) }
         if let size = file.size, !size.isEmpty { parts.append(size) }
-        return parts.isEmpty ? (isShow ? "On Plex" : "On Plex, details unknown") : parts.joined(separator: " · ")
+        return parts.isEmpty ? (isShow ? "On Plex" : "On Plex, details unknown") : parts.joined(separator: ", ")
     }
 
-    /// The rest: "MKV · 62.4 Mbps · 2 copies", or for a show "64 episodes".
+    /// The rest: "MKV, 62.4 Mbps, 2 copies", or for a show "64 episodes".
     static func detail(_ file: PlexFile, isShow: Bool) -> String {
         var parts: [String] = []
         if isShow {
@@ -262,7 +262,7 @@ enum RequestDetailText {
             if let bitrate = file.bitrate, !bitrate.isEmpty { parts.append(bitrate) }
             if let copies = file.copies, copies > 1 { parts.append("\(copies) copies") }
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -385,10 +385,10 @@ struct RequestDetailsPanel: View {
     private func downloadDetail(_ download: RequestDownload) -> String {
         var parts: [String] = []
         if let season = download.season {
-            parts.append(download.episode.map { "S\(season) \u{00B7} E\($0)" } ?? "Season \(season)")
+            parts.append(download.episode.map { "S\(season) E\($0)" } ?? "Season \(season)")
         }
         if let size = download.size, !size.isEmpty { parts.append(size) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private var confirmTitle: String {

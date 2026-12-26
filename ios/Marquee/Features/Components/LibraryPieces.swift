@@ -169,7 +169,7 @@ enum LibraryFormat {
 
 // MARK: - The household on one line
 
-/// "Mia finished it · ★9", "On Jo's watchlist too", "Jo is on S2 E3" — who else in the
+/// "Mia finished it (9/10)", "On Jo's watchlist too", "Jo is on S2 E3" — who else in the
 /// house is into this, in as few words as it takes.
 struct HouseholdSummary: Equatable {
     let text: String
@@ -201,7 +201,7 @@ struct HouseholdSummary: Equatable {
         }
         guard !bits.isEmpty else { return nil }
         let faces = (done + on + want).prefix(3).map(\.person)
-        return HouseholdSummary(text: bits.joined(separator: " · "), people: Array(faces))
+        return HouseholdSummary(text: bits.joined(separator: ", "), people: Array(faces))
     }
 
     static func film(_ film: MovieCard) -> HouseholdSummary? {
@@ -221,7 +221,7 @@ struct HouseholdSummary: Equatable {
         }
         guard !bits.isEmpty else { return nil }
         let faces = (done + want).prefix(3).map(\.person)
-        return HouseholdSummary(text: bits.joined(separator: " · "), people: Array(faces))
+        return HouseholdSummary(text: bits.joined(separator: ", "), people: Array(faces))
     }
 
     /// `alone` when nothing comes before it on the line.
@@ -235,14 +235,14 @@ struct HouseholdSummary: Equatable {
         switch all.count {
         case 0: ""
         case 1: all[0]
-        case 2: "\(all[0]) & \(all[1])"
-        default: "\(all[0]) +\(all.count - 1)"
+        case 2: "\(all[0]) and \(all[1])"
+        default: "\(all[0]) and \(all.count - 1) more"
         }
     }
 
     private static func star(_ rating: Int?) -> String {
         guard let rating, rating > 0 else { return "" }
-        return " · \u{2605}\(rating)"
+        return " (\(rating)/10)"
     }
 }
 
@@ -268,7 +268,7 @@ struct HouseholdLine: View {
     }
 }
 
-/// "Netflix · IMDb 8.4" — where it streams and whether it's any good, as one quiet line.
+/// "Netflix, IMDb 8.4" — where it streams and whether it's any good, as one quiet line.
 struct ProviderScoreLine: View {
     var provider: String?
     /// Shown dimmer, when there's no streaming answer but the show has a network.

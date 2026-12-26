@@ -70,7 +70,6 @@ private struct EpisodeSlide: View {
     let isNext: Bool
     let onTick: () async -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var busy = false
 
     var body: some View {
@@ -84,19 +83,10 @@ private struct EpisodeSlide: View {
                                        .init(color: Color.mqPanel, location: 1)],
                                startPoint: .top, endPoint: .bottom)
 
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(Color.mqBrassFill)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: Color.mqBrass, radius: 4)
-                        .opacity(isNext && !reduceMotion ? 1 : 0.8)
-                        .symbolEffectPulse(active: isNext && !reduceMotion)
-                    Text(badge)
-                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
-                        .textCase(.uppercase)
-                        .tracking(1.4)
-                        .foregroundStyle(Color.mqBrassOnArt)
-                }
+                Text(badge)
+                    .font(MarqueeFont.body(13, .bold, relativeTo: .footnote))
+                    .foregroundStyle(Color.mqBrassOnArt)
+                    .shadow(color: .black.opacity(0.6), radius: 4)
                 .padding(14)
             }
             .frame(height: 168)
@@ -104,7 +94,7 @@ private struct EpisodeSlide: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(episode.code + (episode.airDate.map { " · \(MQTime.medium($0))" } ?? ""))
+                    Text(episode.code + (episode.airDate.map { ", \(MQTime.medium($0))" } ?? ""))
                         .font(MarqueeFont.body(12, .semibold, relativeTo: .caption))
                         .foregroundStyle(Color.mqBrassBright)
                     NavigationLink(value: Navigator.Route.episode(showID: showID,
@@ -158,20 +148,6 @@ private struct EpisodeSlide: View {
 
     private var badge: String {
         if episode.watched { return "Watched" }
-        return isNext ? "Continue watching" : "Up next"
-    }
-}
-
-private extension View {
-    /// The blinking "you are here" dot, off under Reduce Motion.
-    @ViewBuilder
-    func symbolEffectPulse(active: Bool) -> some View {
-        if active {
-            self.phaseAnimator([1.0, 0.35]) { view, opacity in
-                view.opacity(opacity)
-            } animation: { _ in .easeInOut(duration: 0.8) }
-        } else {
-            self
-        }
+        return isNext ? "Next episode" : "Later"
     }
 }

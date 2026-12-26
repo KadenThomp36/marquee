@@ -12,6 +12,10 @@ struct EpisodeScreen: View {
     @State private var error: String?
     @State private var aheadPrompt = false
     @State private var busy = false
+    /// Why the last mark didn't go through.
+    @State private var failure: String?
+    /// Counts marks made here, so a load that was out when one was made doesn't undo it.
+    @State private var edits = 0
     /// One decision for the whole page: summary and comments reveal together.
     @State private var gate = SpoilerGate()
 
@@ -44,7 +48,8 @@ struct EpisodeScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .environment(gate)
         .onChange(of: episode?.watched) { _, watched in gate.earned = watched ?? false }
-        .task { await load() }
+        .loads { await load() }
+        .failureBanner($failure)
         .confirmationDialog(aheadMessage, isPresented: $aheadPrompt, titleVisibility: .visible) {
             if let episode, let behind = episode.earlierUnwatched {
                 Button("Mark all \(behind + 1) up to here") {
@@ -93,15 +98,15 @@ struct EpisodeScreen: View {
                     .font(MarqueeFont.body(24, .bold, relativeTo: .title))
                     .foregroundStyle(Color.mqInk)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 12) {
                     Text(episode.code)
                         .foregroundStyle(Color.mqBrass)
                         .fontWeight(.bold)
                     if let runtime = episode.runtime, runtime > 0 {
-                        Text("· \(runtime) min")
+                        Text("\(runtime) min")
                     }
                     if let air = episode.airDate, !air.isEmpty {
-                        Text("· \(MQTime.medium(air))")
+                        Text(MQTime.medium(air))
                     }
                 }
                 .font(.mqSub)
@@ -110,7 +115,7 @@ struct EpisodeScreen: View {
                 HStack(spacing: 8) {
                     RatingChip(imdb: episode.imdb, tmdbVote: episode.extra?.vote ?? episode.rating)
                     if episode.watched, let watchedAt = episode.watchedAt {
-                        Text("watched \(MQTime.medium(watchedAt))")
+                        Text("Watched \(MQTime.medium(watchedAt))")
                             .font(.mqCaption)
                             .foregroundStyle(Color.mqInkMuted)
                     }
@@ -120,8 +125,7 @@ struct EpisodeScreen: View {
 
             if let overview = episode.overview, !overview.isEmpty {
                 SpoilerCover(what: "The summary",
-                             subject: episode.code,
-                             compact: true) {
+                             subject: episode.code) {
                     Text(overview)
                         .font(.mqBody)
                         .foregroundStyle(Color.mqInkSoft)
@@ -135,7 +139,7 @@ struct EpisodeScreen: View {
 
             if let guests = episode.extra?.guests, !guests.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Guest stars").mqEyebrowStyle()
+                    SectionHeader("Guest stars")
                     CastStrip(people: guests)
                         .padding(.horizontal, -MQ.gutter)
                 }
@@ -169,7 +173,7 @@ struct EpisodeScreen: View {
 
     private func creditBlock(_ label: String, _ names: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).mqEyebrowStyle()
+            Text(label).mqLabelStyle()
             Text(names)
                 .font(.mqSub)
                 .foregroundStyle(Color.mqInkSoft)
@@ -187,20 +191,15 @@ struct EpisodeScreen: View {
                     .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
-            .tint(episode.watched ? Color.mqBrassFill : Color.clear)
-            .foregroundStyle(episode.watched ? Color.mqBrassOnFill : Color.mqBrass)
-            .overlay {
-                if !episode.watched {
-                    Capsule().strokeBorder(Color.mqBrass, lineWidth: 1.5)
-                }
-            }
+            .tint(episode.watched ? Color.mqPanelRaised : Color.mqBrassFill)
+            .foregroundStyle(episode.watched ? Color.mqInkSoft : Color.mqBrassOnFill)
             .disabled(busy)
             .sensoryFeedback(.success, trigger: episode.watched)
 
             if let url = session.webLink("show/\(showID)/e/\(season)/\(number)") {
                 ShareLink(item: url) {
                     Image(systemName: "square.and.arrow.up")
-                        .frame(width: 38, height: 38)
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.mqChip)
                 .accessibilityLabel("Share episode")
@@ -246,12 +245,21 @@ struct EpisodeScreen: View {
 
     private func load() async {
         guard let client = session.client else { return }
+        let store = OfflineStore.shared
+        let generation = store.generation
+        let key = "episode-\(showID)-\(season)-\(number)"
+        // The copy from last time, until the server answers.
+        if episode == nil { episode = store.cached(EpisodeDetail.self, for: key) }
+        let before = edits
         do {
-            episode = try await client.get("show/\(showID)/episode/\(season)/\(number)",
-                                           as: EpisodeDetail.self)
+            let fresh = try await client.get("show/\(showID)/episode/\(season)/\(number)",
+                                             as: EpisodeDetail.self)
+            guard edits == before else { return }
+            episode = fresh
             error = nil
+            store.cacheLater(fresh, for: key, generation: generation)
         } catch {
-            if episode == nil { self.error = error.localizedDescription }
+            if episode == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
@@ -264,14 +272,17 @@ struct EpisodeScreen: View {
     }
 
     private func mark(watched: Bool, previous: Bool) async {
-        guard let client = session.client else { return }
         busy = true
         defer { busy = false }
+        let before = episode
+        edits += 1
         episode?.watched = watched
-        if watched, episode?.watchedAt == nil { episode?.watchedAt = MQTime.stamp() }
+        episode?.watchedAt = watched ? MQTime.stamp() : nil
         if previous { episode?.earlierUnwatched = 0 }
 
-        await ShowModel.sendMark(watched, showID: showID, season: season, number: number,
-                                 previous: previous, client: client, session: session)
+        failure = await session.deliver(
+            .markEpisode(showID: showID, season: season, number: number,
+                         unwatch: !watched, previous: previous)).refusal
+        if failure != nil { episode = before }
     }
 }

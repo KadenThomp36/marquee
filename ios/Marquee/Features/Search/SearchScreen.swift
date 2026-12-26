@@ -29,10 +29,13 @@ struct SearchScreen: View {
     @State private var stale = false
     /// Answers per "kind:query", so backspacing is instant.
     @State private var memo: [String: Arrival] = [:]
+    @State private var opened = false
+    /// `WriteClock` when the results on screen were asked for.
+    @State private var searchedAt = WriteClock.now
 
     enum Scope: String, CaseIterable, Identifiable {
         case all = "All"
-        case screen = "Shows & films"
+        case screen = "Shows and films"
         case books = "Books"
         case manga = "Manga"
         case games = "Games"
@@ -82,16 +85,26 @@ struct SearchScreen: View {
             scheduleSearch(query)
         }
         .onChange(of: query) { _, new in scheduleSearch(new) }
-        .task {
-            if !initialQuery.isEmpty { query = initialQuery }
-            await loadDiscover()
-            await session.refreshListMembership()
+        .loads {
+            // Once: coming back from a result mustn't throw away what's been typed since.
+            if !opened, !initialQuery.isEmpty { query = initialQuery }
+            opened = true
+            // Something may have been followed or shelved on the page just left.
+            if searchedAt != WriteClock.now {
+                memo.removeAll()
+                scheduleSearch(query)
+            }
+            async let rails: Void = loadDiscover()
+            async let lists: Void = session.refreshListMembership()
+            _ = await (rails, lists)
         }
     }
 
     private var searchPrompt: String {
-        if features?.tracksGames == true { return "Search your catalogs" }
-        return features?.tracksReading == true ? "Shows, films & books" : "Shows & films"
+        var kinds = ["Shows", "films"]
+        if features?.tracksReading == true { kinds.append("books") }
+        if features?.tracksGames == true { kinds.append("games") }
+        return kinds.formatted(.list(type: .and))
     }
 
     private var showsScreen: Bool { scope == .all || scope == .screen }
@@ -174,7 +187,7 @@ struct SearchScreen: View {
             if showsScreen, !results.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
-                        SectionHeader("Shows & films", count: "\(results.count)")
+                        SectionHeader("Shows and films", count: "\(results.count)")
                             .padding(.horizontal, MQ.gutter)
                     }
                     LazyVGrid(columns: columns, spacing: 16) {
@@ -240,7 +253,7 @@ struct SearchScreen: View {
     private var discoverRails: some View {
         if let sections = discover.value?.sections {
             if sections.isEmpty {
-                EmptyLine("Nothing to suggest yet — follow a few shows first.")
+                EmptyLine("Follow a few shows and suggestions appear here.")
             }
             ForEach(sections) { section in
                 VStack(alignment: .leading, spacing: 12) {
@@ -260,6 +273,7 @@ struct SearchScreen: View {
                 ForEach(0..<3, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 10) {
                         SkeletonBlock(height: 16, radius: 5).frame(width: 170)
+                            .padding(.horizontal, MQ.gutter)
                         HorizontalRail {
                             ForEach(0..<5, id: \.self) { _ in
                                 SkeletonBlock(height: 186, radius: MQ.radiusSmall)
@@ -269,7 +283,6 @@ struct SearchScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, MQ.gutter)
         }
     }
 
@@ -305,6 +318,7 @@ struct SearchScreen: View {
     /// keystroke cancels the task, and with it the old requests.
     private func scheduleSearch(_ text: String) {
         searchTask?.cancel()
+        searchedAt = WriteClock.now
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= 2 else {
             results = []
@@ -492,16 +506,16 @@ struct SearchScreen: View {
         if let index = results.firstIndex(where: { $0.id == result.id && $0.type == result.type }) {
             if result.isShow { results[index].followed = true } else { results[index].state = state }
         }
-        if var sections = discover.value?.sections {
-            for sectionIndex in sections.indices {
-                if let itemIndex = sections[sectionIndex].items.firstIndex(where: {
+        // The remembered answers still say it isn't yours.
+        memo = memo.filter { !$0.key.hasPrefix("\(Scope.screen.rawValue):") }
+        discover.mutate { value in
+            for section in value.sections.indices {
+                guard let item = value.sections[section].items.firstIndex(where: {
                     $0.id == result.id && $0.type == result.type
-                }) {
-                    if result.isShow { sections[sectionIndex].items[itemIndex].followed = true }
-                    else { sections[sectionIndex].items[itemIndex].state = state }
-                }
+                }) else { continue }
+                if result.isShow { value.sections[section].items[item].followed = true }
+                else { value.sections[section].items[item].state = state }
             }
-            discover.replace(DiscoverResponse(sections: sections))
         }
     }
 }
@@ -531,7 +545,7 @@ struct QuickAddTile: View {
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                 Text([result.year?.text, result.stateLabel]
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .lineLimit(1)

@@ -18,8 +18,12 @@ final class ShowModel {
     private(set) var error: String?
     /// Why the last change didn't go through. `error` is only for a page that never loaded.
     var failure: String?
-    private(set) var isStale = false
+    /// The last load failed, so this is an earlier copy.
+    private(set) var isOffline = false
     private(set) var cachedAt: Date?
+    /// Counts changes made here, so a load that was already out when one was made is asked
+    /// for again instead of undoing it.
+    @ObservationIgnored private var edits = 0
 
     /// Which season is expanded. Opens on the one holding your next episode.
     var openSeason: Int?
@@ -27,13 +31,13 @@ final class ShowModel {
     private(set) var watchable: [EpisodeRow] = []
 
     private let today = MQTime.today()
+    private let generation = OfflineStore.shared.generation
     private var cacheKey: String { "show-\(showID)" }
 
     init(showID: Int) {
         self.showID = showID
         if let cached = OfflineStore.shared.cached(ShowDetail.self, for: cacheKey) {
             apply(cached, openingSeason: true)
-            isStale = true
             cachedAt = OfflineStore.shared.cacheDate(for: cacheKey)
         }
     }
@@ -42,6 +46,9 @@ final class ShowModel {
 
     var title: String { detail?.displayTitle ?? "" }
     var watchedCount: Int { watchable.count(where: \.watched) }
+    /// Anything marked at all, specials included. Taking the show off the watchlist deletes
+    /// every mark, so "not started" has to mean none, not none of the regular episodes.
+    var hasHistory: Bool { detail?.hasHistory == true }
     var totalWatchable: Int { watchable.count }
     var progress: Double {
         totalWatchable > 0 ? Double(watchedCount) / Double(totalWatchable) : 0
@@ -79,7 +86,7 @@ final class ShowModel {
     }
 
     nonisolated static func aheadMessage(behind: Int) -> String {
-        "You're ahead — \(behind) earlier episode\(behind == 1 ? " isn't" : "s aren't") marked yet."
+        "\(behind) earlier episode\(behind == 1 ? " isn't" : "s aren't") marked yet"
     }
 
     func episode(season: Int, number: Int) -> EpisodeRow? {
@@ -92,14 +99,20 @@ final class ShowModel {
     func load(session: Session, force: Bool = false) async {
         guard let client = session.client else { return }
         do {
-            let fresh: ShowDetail = try await client.get("show/\(showID)")
-            apply(fresh, openingSeason: detail == nil || force)
-            OfflineStore.shared.cache(fresh, for: cacheKey)
-            isStale = false
-            cachedAt = Date()
-            error = nil
+            for _ in 0..<4 {
+                let before = edits
+                let fresh: ShowDetail = try await client.get("show/\(showID)")
+                guard edits == before else { continue }
+                if fresh != detail { apply(fresh, openingSeason: detail == nil || force) }
+                store()
+                isOffline = false
+                cachedAt = Date()
+                error = nil
+                return
+            }
         } catch {
-            if detail == nil { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            if detail == nil { self.error = error.localizedDescription } else { isOffline = true }
         }
     }
 
@@ -121,8 +134,7 @@ final class ShowModel {
     /// Download progress is live data — while something is genuinely in flight, keep
     /// asking so the bar moves instead of sitting where it was when the page loaded.
     func pollRequestStatus(session: Session) async {
-        while !Task.isCancelled {
-            guard requestStatus?.isBusy == true else { return }
+        while requestStatus?.isBusy == true {
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled else { return }
             await refreshRequestStatus(session: session)
@@ -131,7 +143,10 @@ final class ShowModel {
 
     func refreshRequestStatus(session: Session) async {
         guard let client = session.client else { return }
-        requestStatus = try? await client.get("request/status/show/\(showID)", as: RequestStatus.self)
+        // Keep the last answer through a blip, or the button vanishes and the polling stops.
+        guard let fresh = try? await client.get("request/status/show/\(showID)", as: RequestStatus.self)
+        else { return }
+        requestStatus = fresh
         followDownload(session: session)
     }
 
@@ -179,67 +194,49 @@ final class ShowModel {
 
     func setWatched(_ watched: Bool, season: Int, number: Int,
                     scope: MarkScope = .single, session: Session) async {
+        let before = detail
         applyLocally(watched: watched, season: season, number: number, scope: scope)
-
-        guard let client = session.client else { return }
-        if await Self.sendMark(watched, showID: showID, season: season, number: number,
-                               previous: scope == .throughHere, client: client, session: session) {
-            OfflineStore.shared.cache(detail, for: cacheKey)
-        }
-    }
-
-    /// Sends one episode's mark, shared with the episode screen, which has no model.
-    /// False when it was queued for later instead.
-    @discardableResult
-    static func sendMark(_ watched: Bool, showID: Int, season: Int, number: Int, previous: Bool,
-                         client: MarqueeClient, session: Session) async -> Bool {
-        let request = MarkEpisodeRequest(season: season, number: number,
-                                         unwatch: watched ? nil : true,
-                                         previous: previous ? true : nil)
-        do {
-            let response: MarkResponse = try await client.post("show/\(showID)/watch", body: request)
-            if let earned = response.celebrate, !earned.isEmpty {
-                session.enqueue(earned)
-            }
-            return true
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markEpisode(showID: showID, season: season, number: number,
-                             unwatch: !watched, previous: previous)))
-            return false
-        }
+        settle(await session.deliver(
+            .markEpisode(showID: showID, season: season, number: number,
+                         unwatch: !watched, previous: scope == .throughHere)), before: before)
     }
 
     func setSeasonWatched(_ watched: Bool, season: Int, session: Session) async {
-        guard var current = detail,
-              let index = current.seasons.firstIndex(where: { $0.season == season })
-        else { return }
-
-        for episodeIndex in current.seasons[index].episodes.indices {
-            let episode = current.seasons[index].episodes[episodeIndex]
-            // Marking a season doesn't reach into the future; unmarking clears it all.
-            guard watched ? episode.hasAired(asOf: today) : true else { continue }
-            current.seasons[index].episodes[episodeIndex].watched = watched
-            if watched, current.seasons[index].episodes[episodeIndex].watchedAt == nil {
-                current.seasons[index].episodes[episodeIndex].watchedAt = MQTime.stamp()
+        guard let index = detail?.seasons.firstIndex(where: { $0.season == season }) else { return }
+        let before = detail
+        edit { detail in
+            for episode in detail.seasons[index].episodes.indices {
+                // Marking a season doesn't reach into the future; unmarking clears it all.
+                if watched, !detail.seasons[index].episodes[episode].hasAired(asOf: today) { continue }
+                detail.seasons[index].episodes[episode].mark(watched)
             }
+            if watched { detail.followed = true }
         }
+        settle(await session.deliver(
+            .markSeason(showID: showID, season: season, unwatch: !watched)), before: before)
+    }
+
+    /// After a change was sent or queued, what's on screen is what this device believes, so
+    /// it's what the next visit opens with. A refusal puts the page back and says why.
+    private func settle(_ delivery: Session.Delivery, before: ShowDetail?) {
+        failure = delivery.refusal
+        guard failure != nil else { return store() }
+        edits += 1
+        detail = before
+        rebuildWatchable()
+    }
+
+    private func store() {
+        guard let detail else { return }
+        OfflineStore.shared.cacheLater(detail, for: cacheKey, generation: generation)
+    }
+
+    private func edit(_ change: (inout ShowDetail) -> Void) {
+        guard var current = detail else { return }
+        change(&current)
+        edits += 1
         detail = current
         rebuildWatchable()
-
-        guard let client = session.client else { return }
-        do {
-            let response: MarkResponse = try await client.post(
-                "show/\(showID)/season/\(season)/watch",
-                body: MarkSeasonRequest(unwatch: watched ? nil : true))
-            if let earned = response.celebrate, !earned.isEmpty {
-                session.enqueue(earned)
-            }
-            OfflineStore.shared.cache(detail, for: cacheKey)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markSeason(showID: showID, season: season, unwatch: !watched)))
-        }
     }
 
     /// Change a watch's date without toggling it.
@@ -253,7 +250,7 @@ final class ShowModel {
                                   body: MarkEpisodeRequest(season: season, number: number,
                                                            setDate: date),
                                   as: MarkResponse.self)
-            OfflineStore.shared.cache(detail, for: cacheKey)
+            store()
         } catch {
             mutateEpisode(season: season, number: number) { $0.watchedAt = previous }
             failure = error.localizedDescription
@@ -261,35 +258,30 @@ final class ShowModel {
     }
 
     private func applyLocally(watched: Bool, season: Int, number: Int, scope: MarkScope) {
-        guard var current = detail else { return }
-        for seasonIndex in current.seasons.indices {
-            for episodeIndex in current.seasons[seasonIndex].episodes.indices {
-                let episode = current.seasons[seasonIndex].episodes[episodeIndex]
-                let isTarget = episode.season == season && episode.number == number
-                let isEarlier = scope == .throughHere && watched
-                    && episode.season > 0 && episode.hasAired(asOf: today)
-                    && (episode.season < season
-                        || (episode.season == season && episode.number < number))
-                guard isTarget || isEarlier else { continue }
-                current.seasons[seasonIndex].episodes[episodeIndex].watched = watched
-                if watched, current.seasons[seasonIndex].episodes[episodeIndex].watchedAt == nil {
-                    current.seasons[seasonIndex].episodes[episodeIndex].watchedAt = MQTime.stamp()
+        edit { detail in
+            for block in detail.seasons.indices {
+                for index in detail.seasons[block].episodes.indices {
+                    let episode = detail.seasons[block].episodes[index]
+                    let isTarget = episode.season == season && episode.number == number
+                    let isEarlier = scope == .throughHere && watched && !episode.watched
+                        && episode.season > 0 && episode.hasAired(asOf: today)
+                        && (episode.season, episode.number) < (season, number)
+                    guard isTarget || isEarlier else { continue }
+                    detail.seasons[block].episodes[index].mark(watched)
                 }
             }
+            // The server follows a show for you the moment you mark any of it.
+            if watched { detail.followed = true }
         }
-        detail = current
-        rebuildWatchable()
     }
 
     private func mutateEpisode(season: Int, number: Int, _ change: (inout EpisodeRow) -> Void) {
-        guard var current = detail,
-              let seasonIndex = current.seasons.firstIndex(where: { $0.season == season }),
-              let episodeIndex = current.seasons[seasonIndex].episodes
-                .firstIndex(where: { $0.number == number })
-        else { return }
-        change(&current.seasons[seasonIndex].episodes[episodeIndex])
-        detail = current
-        rebuildWatchable()
+        edit { detail in
+            guard let block = detail.seasons.firstIndex(where: { $0.season == season }),
+                  let index = detail.seasons[block].episodes.firstIndex(where: { $0.number == number })
+            else { return }
+            change(&detail.seasons[block].episodes[index])
+        }
     }
 
     // MARK: - Show-level actions
@@ -308,27 +300,15 @@ final class ShowModel {
     }
 
     func setArchived(_ archived: Bool, session: Session) async {
-        detail?.archived = archived
-        guard let client = session.client else { return }
-        do {
-            try await client.post("show/\(showID)/follow",
-                                  body: FollowRequest(archived: archived), as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(.archiveShow(showID: showID, archived: archived)))
-        }
+        let before = detail
+        edit { $0.archived = archived }
+        settle(await session.deliver(.archiveShow(showID: showID, archived: archived)), before: before)
     }
 
     func rate(_ rating: Int?, session: Session) async {
-        detail?.rating = rating
-        guard let client = session.client else { return }
-        // Clearing is an explicit `"rating": null` — leaving the key out would
-        // tell the server to keep the old score.
-        let request = rating.map { FollowRequest(rating: $0) } ?? FollowRequest.clearRating
-        do {
-            try await client.post("show/\(showID)/follow", body: request, as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(.rateShow(showID: showID, rating: rating)))
-        }
+        let before = detail
+        edit { $0.rating = rating }
+        settle(await session.deliver(.rateShow(showID: showID, rating: rating)), before: before)
     }
 
     /// Take a show you haven't started back off your watchlist. Nothing's been
@@ -341,7 +321,7 @@ final class ShowModel {
         do {
             try await client.post("show/\(showID)/follow",
                                   body: FollowRequest(unfollow: true), as: Empty.self)
-            OfflineStore.shared.cache(detail, for: cacheKey)
+            store()
         } catch {
             detail?.followed = true
             failure = error.localizedDescription
@@ -360,7 +340,7 @@ final class ShowModel {
             failure = error.localizedDescription
             return false
         }
-        OfflineStore.shared.cache(Optional<ShowDetail>.none, for: cacheKey)
+        OfflineStore.shared.forget(cacheKey)
         return true
     }
 }

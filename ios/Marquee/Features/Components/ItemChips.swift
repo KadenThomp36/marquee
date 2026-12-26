@@ -22,29 +22,17 @@ struct FavoriteChip: View {
 
     private func load() async {
         guard !loaded, let client = session.client else { return }
-        loaded = true
         if let response: FavoritesResponse = try? await client.get("favorites") {
+            loaded = true
             isOn = response.favorites.contains { $0.type == itemType && $0.id == itemID }
         }
     }
 
     private func toggle() async {
-        guard let client = session.client else { return }
         let next = !isOn
         isOn = next
-        do {
-            if next {
-                _ = try await client.post("favorites",
-                                          body: FavoriteRequest(itemType: itemType, itemID: itemID),
-                                          as: FavoritesResponse.self)
-            } else {
-                _ = try await client.delete("favorites/\(itemType)/\(itemID)",
-                                            as: FavoritesResponse.self)
-            }
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .favorite(itemType: itemType, itemID: itemID, remove: !next)))
-        }
+        let sent = await session.deliver(.favorite(itemType: itemType, itemID: itemID, remove: !next))
+        if sent.refusal != nil { isOn = !next }
     }
 }
 
@@ -71,7 +59,7 @@ struct AddToListChip: View {
 
     private var label: String {
         switch count {
-        case 0: "List"
+        case 0: "Add to list"
         case 1: "In a list"
         default: "In \(count) lists"
         }
@@ -85,7 +73,9 @@ struct AddToListSheet: View {
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @State private var rows: [ItemListRow] = []
+    /// Nil until the server has answered.
+    @State private var rows: [ItemListRow]?
+    @State private var loadError: String?
     @State private var newListName = ""
     @State private var busy: Set<Int> = []
     @State private var creating = false
@@ -96,7 +86,12 @@ struct AddToListSheet: View {
             MarqueeScreen {
                 ScrollView {
                     VStack(spacing: 10) {
-                        ForEach(rows) { row in
+                        if let loadError {
+                            LoadFailure(message: loadError) { await load() }
+                        } else if rows == nil {
+                            ForEach(0..<3, id: \.self) { _ in SkeletonBlock(height: 48) }
+                        }
+                        ForEach(rows ?? []) { row in
                             Button { Task { await toggle(row) } } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: row.collab ? "person.2.fill"
@@ -109,7 +104,7 @@ struct AddToListSheet: View {
                                             .font(MarqueeFont.body(14.5, .semibold, relativeTo: .subheadline))
                                             .foregroundStyle(Color.mqInk)
                                         if let owner = row.owner {
-                                            Text("shared by \(owner)")
+                                            Text("Shared by \(owner)")
                                                 .font(.mqCaption)
                                                 .foregroundStyle(Color.mqInkMuted)
                                         }
@@ -128,6 +123,7 @@ struct AddToListSheet: View {
                                             in: .rect(cornerRadius: MQ.radiusSmall))
                             }
                             .buttonStyle(.plain)
+                            .disabled(busy.contains(row.id))
                             .accessibilityAddTraits(row.has ? .isSelected : [])
                         }
 
@@ -174,27 +170,33 @@ struct AddToListSheet: View {
 
     private func load() async {
         guard let client = session.client else { return }
-        if let response: ItemListsResponse =
-            try? await client.get("item/\(itemType)/\(itemID)/lists") {
+        do {
+            let response: ItemListsResponse = try await client.get("item/\(itemType)/\(itemID)/lists")
             rows = response.lists
+            loadError = nil
+        } catch {
+            if rows == nil, !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
     private func toggle(_ row: ItemListRow) async {
-        guard let client = session.client else { return }
+        guard !busy.contains(row.id) else { return }
         busy.insert(row.id)
         defer { busy.remove(row.id) }
-        do {
-            try await client.post("list/\(row.id)/item",
-                                  body: ListItemToggle(itemType: itemType, itemID: itemID,
-                                                       remove: row.has ? true : nil),
-                                  as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .listToggle(listID: row.id, itemType: itemType, itemID: itemID, remove: row.has)))
+        failure = nil
+        set(row.id, has: !row.has)
+        let sent = await session.deliver(
+            .listToggle(listID: row.id, itemType: itemType, itemID: itemID, remove: row.has))
+        if let refusal = sent.refusal {
+            set(row.id, has: row.has)
+            failure = refusal
         }
-        await load()
         await session.refreshListMembership()
+    }
+
+    private func set(_ id: Int, has: Bool) {
+        guard let index = rows?.firstIndex(where: { $0.id == id }) else { return }
+        rows?[index].has = has
     }
 
     private func createList() async {
@@ -212,14 +214,8 @@ struct AddToListSheet: View {
             return
         }
         newListName = ""
-        do {
-            try await client.post("list/\(created.id)/item",
-                                  body: ListItemToggle(itemType: itemType, itemID: itemID),
-                                  as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .listToggle(listID: created.id, itemType: itemType, itemID: itemID, remove: false)))
-        }
+        failure = await session.deliver(
+            .listToggle(listID: created.id, itemType: itemType, itemID: itemID, remove: false)).refusal
         await load()
         await session.refreshListMembership()
     }
@@ -257,10 +253,10 @@ struct CustomEpisodesSheet: View {
                         .keyboardType(.numberPad)
                     DatePicker("Air date", selection: $airDate, displayedComponents: .date)
                 } footer: {
-                    Text("Numbering continues after the last existing episode. The air date defaults to today so they count as aired.")
+                    Text("Numbering carries on from the last episode in the season.")
                 }
 
-                Section("…or paste titles, one per line") {
+                Section("Or paste titles, one per line") {
                     TextEditor(text: $titles)
                         .frame(minHeight: 100)
                         .font(.mqBody)
@@ -277,7 +273,7 @@ struct CustomEpisodesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { Task { await add() } }
+                    Button("Add episodes") { Task { await add() } }
                         .fontWeight(.bold)
                         .disabled(busy || (Int(count) ?? 0) <= 0 && titles.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -287,7 +283,7 @@ struct CustomEpisodesSheet: View {
     }
 
     private func add() async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         defer { busy = false }
         let request = CustomEpisodesRequest(season: season,

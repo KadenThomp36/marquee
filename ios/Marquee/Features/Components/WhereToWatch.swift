@@ -13,18 +13,18 @@ struct WhereToWatch: View {
 
     private var groups: [(key: String, label: String, providers: [Provider])] {
         guard let providers else { return [] }
-        return [(key: "flatrate", label: isOnPlex ? "Also streaming" : "Stream", providers: providers.flatrate),
+        return [(key: "flatrate", label: "Stream", providers: providers.flatrate),
                 (key: "rent", label: "Rent", providers: providers.rent),
                 (key: "buy", label: "Buy", providers: providers.buy)]
             .filter { !$0.providers.isEmpty }
     }
 
     private var summary: String {
-        if isOnPlex { return "Ready to play on your Plex" }
+        if isOnPlex { return groups.isEmpty ? "On your Plex" : "On your Plex, and streaming" }
         let names = groups.flatMap { $0.providers.compactMap(\.name) }
         var seen = Set<String>()
         let unique = names.filter { seen.insert($0).inserted }
-        guard !unique.isEmpty else { return "Nothing listed in the US right now" }
+        guard !unique.isEmpty else { return "" }
         if unique.count <= 2 { return unique.joined(separator: ", ") }
         return "\(unique.prefix(2).joined(separator: ", ")) and \(unique.count - 2) more"
     }
@@ -44,25 +44,23 @@ struct WhereToWatch: View {
                                 .frame(width: 30, height: 30)
                                 .background(Color.mqBrassSoft, in: .rect(cornerRadius: 9))
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(isOnPlex ? "On your Plex"
-                                     : (expanded ? "Where to watch" : "See where to watch"))
-                                    .font(MarqueeFont.body(14, .bold, relativeTo: .subheadline))
-                                    .foregroundStyle(Color.mqInk)
-                                Text(summary)
-                                    .font(.mqCaption)
-                                    .foregroundStyle(Color.mqInkMuted)
-                                    .lineLimit(1)
-                            }
+                            Text(summary)
+                                .font(.mqSub)
+                                .foregroundStyle(Color.mqInk)
+                                .multilineTextAlignment(.leading)
                             Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(expanded ? Color.mqBrass : Color.mqInkMuted)
-                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                            if !groups.isEmpty {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color.mqInkMuted)
+                                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                            }
                         }
                         .padding(13)
+                        .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .disabled(groups.isEmpty)
                     .accessibilityHint(expanded ? "Collapse" : "Expand")
 
                     if expanded { details }
@@ -76,33 +74,9 @@ struct WhereToWatch: View {
     @ViewBuilder
     private var details: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if isOnPlex {
-                HStack(spacing: 11) {
-                    Image(systemName: "play.tv.fill")
-                        .foregroundStyle(Color.mqPlex)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("On your Plex")
-                            .font(MarqueeFont.body(13.5, .bold, relativeTo: .caption))
-                            .foregroundStyle(Color.mqInk)
-                        Text("Ready to play now\(groups.isEmpty ? "" : " — also streaming below")")
-                            .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkSoft)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "checkmark").foregroundStyle(Color.mqBrass)
-                }
-                .padding(11)
-                .background(Color.mqBrassSoft, in: .rect(cornerRadius: MQ.radiusSmall))
-            }
-
             ForEach(groups, id: \.key) { group in
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(group.key == "flatrate" ? Color.mqBrass : Color.mqInkMuted)
-                            .frame(width: 7, height: 7)
-                        Text(group.label).mqEyebrowStyle()
-                    }
+                    Text(group.label).mqLabelStyle()
                     FlowLayout(spacing: 14, lineSpacing: 14) {
                         ForEach(Array(group.providers.enumerated()), id: \.offset) { _, provider in
                             providerTile(provider)
@@ -131,7 +105,7 @@ struct WhereToWatch: View {
                 .overlay(RoundedRectangle(cornerRadius: 13)
                     .strokeBorder(Color.mqHairlineBold, lineWidth: 1))
             Text(provider.name ?? "")
-                .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+                .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                 .foregroundStyle(Color.mqInkSoft)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)

@@ -36,8 +36,10 @@ struct ListsScreen: View {
                             ForEach(0..<4, id: \.self) { _ in SkeletonBlock(height: 150) }
                         }
                         .padding(.horizontal, MQ.gutter)
+                    } else if let error = data.error {
+                        LoadFailure(message: error) { await load(force: true) }
                     }
-                    if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
+                    if data.isOffline { StaleFooter(cachedAt: data.cachedAt) }
                 }
                 .padding(.vertical, 8)
             }
@@ -53,7 +55,7 @@ struct ListsScreen: View {
         .sheet(isPresented: $creating) {
             NewListSheet { await load(force: true) }
         }
-        .task { await load() }
+        .loads { await load() }
     }
 
     private func load(force: Bool = false) async {
@@ -89,7 +91,7 @@ struct ListCardView: View {
                 .overlay(alignment: .topTrailing) {
                     if let visibility = list.visibility, visibility != .private {
                         Label(visibility.label, systemImage: visibility.symbol)
-                            .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
+                            .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.ultraThinMaterial, in: .capsule)
@@ -110,7 +112,7 @@ struct ListCardView: View {
                             .lineLimit(1)
                     }
                     Text("\(list.count) \(list.count == 1 ? "title" : "titles")"
-                         + (list.owner.map { " · \($0)'s" } ?? ""))
+                         + (list.owner.map { " from \($0)" } ?? ""))
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                         .lineLimit(1)
@@ -151,7 +153,7 @@ struct ListScreen: View {
         case watched = "Recently watched"
         case first = "First watched"
         case released = "Newest release"
-        case title = "Title A–Z"
+        case title = "Title"
         var id: String { rawValue }
     }
 
@@ -166,7 +168,7 @@ struct ListScreen: View {
         case .watched: return items.sorted { ($0.lastWatched ?? "") > ($1.lastWatched ?? "") }
         case .first: return items.sorted { ($0.firstWatched ?? "~") < ($1.firstWatched ?? "~") }
         case .released: return items.sorted { ($0.year?.value ?? 0) > ($1.year?.value ?? 0) }
-        case .title: return items.sorted { $0.displayTitle < $1.displayTitle }
+        case .title: return items.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
         }
     }
 
@@ -195,6 +197,7 @@ struct ListScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 10)
                 }
+                .refreshable { await load() }
                 .failureBanner($failure)
             } else if let error {
                 LoadFailure(message: error) { await load() }
@@ -229,7 +232,7 @@ struct ListScreen: View {
                             isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete list", role: .destructive) { Task { await deleteList() } }
         }
-        .task { await load() }
+        .loads { await load() }
     }
 
     @ViewBuilder
@@ -275,7 +278,7 @@ struct ListScreen: View {
     /// narrows it. That rule is the server's, so the copy says it plainly.
     private func audience(_ list: ListDetail) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Shared with").mqEyebrowStyle()
+            Text("Shared with").mqLabelStyle()
             FlowLayout(spacing: 8, lineSpacing: 8) {
                 ForEach(members.filter { $0.isMe != true }) { member in
                     let picked = list.sharedWith?.contains(member.id ?? -1) == true
@@ -333,7 +336,7 @@ struct ListScreen: View {
             list = try await client.get("list/\(listID)", as: ListDetail.self)
             error = nil
         } catch {
-            if list == nil { self.error = error.localizedDescription }
+            if list == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
@@ -348,15 +351,14 @@ struct ListScreen: View {
     }
 
     private func remove(_ item: ListItem) async {
-        guard let client = session.client else { return }
+        let before = list?.items
         list?.items.removeAll { $0.uniqueID == item.uniqueID }
-        do {
-            try await client.post("list/\(listID)/item",
-                                  body: ListItemToggle(itemType: item.type, itemID: item.id,
-                                                       remove: true), as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .listToggle(listID: listID, itemType: item.type, itemID: item.id, remove: true)))
+        failure = nil
+        let sent = await session.deliver(
+            .listToggle(listID: listID, itemType: item.type, itemID: item.id, remove: true))
+        if let refusal = sent.refusal {
+            if let before { list?.items = before }
+            failure = refusal
         }
         await session.refreshListMembership()
     }
@@ -453,7 +455,7 @@ private struct ListItemCard: View {
                         .lineLimit(1)
                 }
                 if item.isShow, (item.total ?? 0) > 0 {
-                    ProgressBar(fraction: item.progress, percentLabel: true, tint: tint)
+                    ProgressBar(fraction: item.progress, percentLabel: true, tint: tint, onArtwork: true)
                 }
             }
             .padding(.horizontal, 11)
@@ -462,7 +464,6 @@ private struct ListItemCard: View {
             .allowsHitTesting(false)
         }
         .clipShape(.rect(cornerRadius: MQ.radius))
-
         .overlay(alignment: .topLeading) {
             if item.ended == true { EndedTag().padding(8) }
             else { TypeBadge(isShow: item.isShow).padding(8) }
@@ -499,7 +500,7 @@ private struct ListItemCard: View {
         if item.archived == true { return "Stopped watching" }
         guard let total = item.total, total > 0 else { return item.year?.text ?? "" }
         if item.isComplete { return item.ended == true ? "Series complete" : "All caught up" }
-        return "\(item.watched ?? 0) / \(total) watched"
+        return "\(item.watched ?? 0) of \(total) watched"
     }
 }
 
@@ -511,13 +512,14 @@ struct NewListSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var visibility: ListVisibility = .private
+    @State private var busy = false
     @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             MarqueeScreen {
                 VStack(alignment: .leading, spacing: 18) {
-                    TextField("e.g. Weekend binges", text: $name)
+                    TextField("List name", text: $name)
                         .font(.mqBody)
                         .padding(13)
                         .mqPanel()
@@ -564,9 +566,9 @@ struct NewListSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") { Task { await create() } }
+                    Button("Create list") { Task { await create() } }
                         .fontWeight(.bold)
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -574,7 +576,9 @@ struct NewListSheet: View {
     }
 
     private func create() async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
+        busy = true
+        defer { busy = false }
         failure = nil
         do {
             try await client.post("lists",
@@ -585,8 +589,8 @@ struct NewListSheet: View {
             failure = error.localizedDescription
             return
         }
-        await onCreated()
         dismiss()
+        await onCreated()
     }
 }
 
@@ -612,7 +616,7 @@ struct AddTitlesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { Task { await onChanged(); dismiss() } }.fontWeight(.bold)
+                    Button("Done") { dismiss() }.fontWeight(.bold)
                 }
             }
         }
@@ -620,19 +624,13 @@ struct AddTitlesSheet: View {
     }
 
     private func add(_ result: SearchResult) async {
-        guard let client = session.client else { return }
         added.insert(result.uniqueKey)
         failure = nil
-        do {
-            try await client.post("list/\(listID)/item",
-                                  body: ListItemToggle(itemType: result.type, itemID: result.id),
-                                  as: Empty.self)
-        } catch let refusal as APIError where !refusal.isTransient {
+        let sent = await session.deliver(
+            .listToggle(listID: listID, itemType: result.type, itemID: result.id, remove: false))
+        if let refusal = sent.refusal {
             added.remove(result.uniqueKey)
-            failure = refusal.localizedDescription
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .listToggle(listID: listID, itemType: result.type, itemID: result.id, remove: false)))
+            failure = refusal
         }
         await session.refreshListMembership()
         await onChanged()

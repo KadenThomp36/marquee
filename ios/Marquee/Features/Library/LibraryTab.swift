@@ -77,6 +77,8 @@ struct FilmsShelf: View {
     /// The watchlist leads: "what shall we watch" is the question, not "what did we".
     @State private var tab: Shelf = .watchlist
     @State private var undo: UndoToast?
+    /// Why the last change didn't go through.
+    @State private var failure: String?
 
     enum Shelf: String, CaseIterable, Identifiable {
         case watchlist = "Watchlist"
@@ -100,7 +102,7 @@ struct FilmsShelf: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Picker("Shelf", selection: $tab) {
                     ForEach(Shelf.allCases) { shelf in
-                        Text("\(shelf.rawValue) · \(count(for: shelf))").tag(shelf)
+                        Text("\(shelf.rawValue) \(count(for: shelf))").tag(shelf)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -108,7 +110,8 @@ struct FilmsShelf: View {
 
                 if films.isEmpty, data.value != nil {
                     EmptyLine(query.isEmpty
-                              ? "Nothing here yet — find something in Search."
+                              ? (tab == .watchlist ? "Films you want to see go here. Add them from Search."
+                                                  : "Films you\u{2019}ve watched go here.")
                               : "No film on this shelf matches \u{201C}\(query)\u{201D}.")
                 } else if tab == .watchlist {
                     // Out now first — what you could put on tonight — then what's
@@ -124,7 +127,9 @@ struct FilmsShelf: View {
                     grid(films)
                 }
 
-                if data.isEmpty {
+                if let error = data.error {
+                    LoadFailure(message: error) { await load(force: true) }
+                } else if data.isEmpty {
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(0..<12, id: \.self) { _ in
                             SkeletonBlock(height: 160, radius: MQ.radiusSmall)
@@ -132,14 +137,14 @@ struct FilmsShelf: View {
                     }
                     .padding(.horizontal, MQ.gutter)
                 }
-                if data.isStale { StaleFooter(cachedAt: data.cachedAt) }
+                if data.isOffline { StaleFooter(cachedAt: data.cachedAt) }
             }
             .padding(.vertical, 6)
         }
         .refreshable { await load(force: true) }
-        .task { await load() }
-        .task { await session.refreshListMembership() }
+        .loads { await load() }
         .undoBanner($undo)
+        .failureBanner($failure)
     }
 
     private func grid(_ items: [MovieCard]) -> some View {
@@ -181,7 +186,8 @@ struct FilmsShelf: View {
     }
 
     private func update(_ film: MovieCard, action: String) async {
-        guard let client = session.client else { return }
+        failure = nil
+        let before = data.value
         var spot: (watched: Bool, index: Int)?
         data.mutate { shelves in
             if let index = shelves.watched.firstIndex(where: { $0.id == film.id }) {
@@ -201,15 +207,11 @@ struct FilmsShelf: View {
                 shelves.watchlist.insert(moved, at: 0)
             }
         }
-        let queued: PendingWrite?
-        do {
-            try await client.post("movie/\(film.id)/state",
-                                  body: MovieStateRequest(state: action), as: Empty.self)
-            queued = nil
-        } catch {
-            let write = PendingWrite(.movieState(movieID: film.id, state: action, rating: nil))
-            OfflineStore.shared.enqueue(write)
-            queued = write
+        let sent = await session.deliver(.movieState(movieID: film.id, state: action, rating: nil))
+        if let refusal = sent.refusal {
+            if let before { data.mutate { $0 = before } }
+            failure = refusal
+            return
         }
         guard action == "none" else { return }
         // Removing drops the rating and the watch date with it, so the undo hands
@@ -217,7 +219,7 @@ struct FilmsShelf: View {
         let was = spot
         undo = UndoToast(message: "Removed \(film.displayTitle)") {
             // A removal still waiting to be sent would take the film away again.
-            if let queued { OfflineStore.shared.remove(queued.id) }
+            if case .queued(let write) = sent { OfflineStore.shared.remove(write.id) }
             data.mutate { shelves in
                 if was?.watched == true {
                     shelves.watched.insert(film, at: min(was?.index ?? 0, shelves.watched.count))
@@ -226,17 +228,9 @@ struct FilmsShelf: View {
                 }
             }
             let state = film.state ?? (was?.watched == true ? "watched" : "watchlist")
-            do {
-                try await client.post("movie/\(film.id)/state",
-                                      body: MovieStateRequest(state: state, rating: film.rating,
-                                                              watchedAt: film.watchedAt,
-                                                              addedAt: film.addedAt),
-                                      as: Empty.self)
-            } catch {
-                OfflineStore.shared.enqueue(PendingWrite(
-                    .movieState(movieID: film.id, state: state, rating: film.rating,
-                                watchedAt: film.watchedAt, addedAt: film.addedAt)))
-            }
+            failure = await session.deliver(
+                .movieState(movieID: film.id, state: state, rating: film.rating,
+                            watchedAt: film.watchedAt, addedAt: film.addedAt)).refusal
         }
     }
 }
@@ -340,7 +334,7 @@ private struct FilmTile: View {
         } else if let watchedAt = film.watchedAt, !watchedAt.isEmpty {
             parts.append(MQTime.medium(watchedAt))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     /// Only the action you'd actually reach for lives on the poster. Removing a film
@@ -413,7 +407,7 @@ struct WatchedTile: View {
             return item.year?.text ?? ""
         }
         let watched = item.watched ?? 0
-        let aired = item.aired.map { " / \($0)" } ?? ""
+        let aired = item.aired.map { " of \($0)" } ?? ""
         return "\(watched)\(aired) episode\(watched == 1 && aired.isEmpty ? "" : "s")"
     }
 }

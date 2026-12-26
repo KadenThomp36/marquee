@@ -22,11 +22,11 @@ enum ShowShelf: String, CaseIterable, Identifiable {
 
     var emptyMessage: String {
         switch self {
-        case .watchlist: "Your watchlist is empty — add shows from Search and they wait here until you start one."
+        case .watchlist: "Shows you want to start go here. Add them from Search."
         case .watching: "Nothing in progress. Start something from your watchlist."
-        case .caughtUp: "No show is waiting on new episodes."
-        case .finished: "No finished series yet."
-        case .stopped: "You haven't stopped watching anything."
+        case .caughtUp: "Shows you\u{2019}re up to date with go here."
+        case .finished: "Series you\u{2019}ve watched to the end go here."
+        case .stopped: "Shows you stop watching go here."
         }
     }
 }
@@ -121,14 +121,14 @@ struct ShowsShelf: View {
                 } else if let error = data.error {
                     LoadFailure(message: error) { await load(force: true) }.shelfRow()
                 }
-                if data.isStale { StaleFooter(cachedAt: data.cachedAt).shelfRow() }
+                if data.isOffline { StaleFooter(cachedAt: data.cachedAt).shelfRow() }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
             .refreshable { await load(force: true) }
         }
-        .task { await load() }
+        .loads { await load() }
         .sensoryFeedback(.success, trigger: punchTick)
         .overlay(alignment: .bottom) {
             if let current = receipt {
@@ -286,7 +286,7 @@ struct ShowsShelf: View {
     }
 
     private func startLabel(_ card: ShowCard, _ episode: NextEpisode) -> String {
-        card.watched == 0 ? "Start — mark \(episode.code) watched" : "Mark \(episode.code) watched"
+        card.watched == 0 ? "Start, and mark \(episode.code) watched" : "Mark \(episode.code) watched"
     }
 
     private func removeLabel(_ card: ShowCard) -> String {
@@ -295,13 +295,14 @@ struct ShowsShelf: View {
 
     private func groupHeader(_ group: WatchlistSection) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(group.group.title).mqEyebrowStyle()
-            Spacer(minLength: 6)
-            Text([String(group.cards.count), LibraryFormat.hours(group.minutes)]
-                    .compactMap { $0 }.joined(separator: " · "))
-                .font(.mqCaption)
+            Text(group.group.title)
+                .font(.mqSection)
+                .foregroundStyle(Color.mqInk)
+            Text("\(group.cards.count)")
+                .font(.mqSub)
                 .foregroundStyle(Color.mqInkMuted)
                 .monospacedDigit()
+            Spacer(minLength: 6)
         }
         .padding(.top, 6)
         .accessibilityElement(children: .combine)
@@ -312,16 +313,11 @@ struct ShowsShelf: View {
         Button { dealing = true } label: {
             HStack(spacing: 12) {
                 Image(systemName: "dice")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color.mqBrass)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Can\u{2019}t decide?")
-                        .font(MarqueeFont.body(14, .bold, relativeTo: .subheadline))
-                        .foregroundStyle(Color.mqInk)
-                    Text("Deal three from what you could start tonight")
-                        .font(.mqCaption)
-                        .foregroundStyle(Color.mqInkMuted)
-                }
+                Text("Can\u{2019}t decide? Pick three for me")
+                    .font(MarqueeFont.body(14, .bold, relativeTo: .subheadline))
+                    .foregroundStyle(Color.mqInk)
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
@@ -341,7 +337,6 @@ struct ShowsShelf: View {
         let group: ShowCard.WatchlistGroup
         let cards: [ShowCard]
         var id: String { group.rawValue }
-        var minutes: Double { cards.reduce(0) { $0 + ($1.totalMin ?? 0) } }
     }
 
     private func groups(_ cards: [ShowCard]) -> [WatchlistSection] {
@@ -386,26 +381,22 @@ struct ShowsShelf: View {
     /// Mark the next episode watched — on the watchlist that's "start it" — and move
     /// the show to wherever it now belongs.
     private func start(_ card: ShowCard) async {
-        guard let episode = card.nextEp, let client = session.client else { return }
+        guard let episode = card.nextEp else { return }
         punchTick += 1
         undo = nil
+        failure = nil
         receipt = PunchReceipt(show: card, episode: episode)
-        do {
-            let response: MarkResponse = try await client.post(
-                "show/\(card.id)/watch",
-                body: MarkEpisodeRequest(season: episode.season, number: episode.number),
-                as: MarkResponse.self)
-            let updated = response.show.map { card.merged(with: $0) } ?? advancedLocally(card)
-            withAnimation(.snappy) { data.mutate { reshelve(updated, in: &$0) } }
-            if let earned = response.celebrate, !earned.isEmpty {
-                session.enqueue(earned)
-            }
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .markEpisode(showID: card.id, season: episode.season,
-                             number: episode.number, unwatch: false, previous: false)))
-            withAnimation(.snappy) { data.mutate { reshelve(advancedLocally(card), in: &$0) } }
+        let sent = await session.deliver(
+            .markEpisode(showID: card.id, season: episode.season, number: episode.number,
+                         unwatch: false, previous: false))
+        if let refusal = sent.refusal {
+            receipt = nil
+            failure = refusal
+            return
         }
+        var moved = advancedLocally(card)
+        if case .sent(let answer?) = sent, let show = answer.show { moved = card.merged(with: show) }
+        withAnimation(.snappy) { data.mutate { reshelve(moved, in: &$0) } }
     }
 
     private func reshelve(_ card: ShowCard, in shelves: inout ShowShelves) {
@@ -428,11 +419,20 @@ struct ShowsShelf: View {
 
     /// Removing something you never started is harmless, so it happens at once and
     /// offers an undo. Removing a show you've watched deletes its history — that asks.
+    ///
+    /// The shelf can't be trusted to know which: it counts regular episodes only, and Plex or
+    /// another device may have marked something since it loaded. So the server is asked first.
     private func requestRemove(_ card: ShowCard) {
-        if card.watched == 0 {
-            Task { await remove(card) }
-        } else {
-            confirmingRemove = card
+        guard card.watched == 0 else { confirmingRemove = card; return }
+        guard let client = session.client else { return }
+        failure = nil
+        Task {
+            do {
+                let detail: ShowDetail = try await client.get("show/\(card.id)")
+                if detail.hasHistory { confirmingRemove = card } else { await remove(card) }
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 
@@ -481,18 +481,19 @@ struct ShowsShelf: View {
     }
 
     private func setArchived(_ card: ShowCard, _ archived: Bool) async {
-        guard let client = session.client else { return }
+        failure = nil
+        let before = data.value
         withAnimation(.snappy) {
             data.mutate { shelves in
                 _ = shelves.take(card.id)
                 shelves.put(card, on: archived ? .stopped : home(for: card))
             }
         }
-        do {
-            try await client.post("show/\(card.id)/follow",
-                                  body: FollowRequest(archived: archived), as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(.archiveShow(showID: card.id, archived: archived)))
+        let sent = await session.deliver(.archiveShow(showID: card.id, archived: archived))
+        if let refusal = sent.refusal {
+            if let before { withAnimation(.snappy) { data.mutate { $0 = before } } }
+            failure = refusal
+            return
         }
         if archived {
             receipt = nil
@@ -571,14 +572,8 @@ struct ShowShelfRow: View {
                     .lineLimit(2)
                 if card.stale == true, shelf == .watching {
                     Text("Paused")
-                        .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                        .textCase(.uppercase)
-                        .tracking(0.6)
+                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                         .foregroundStyle(Color.mqInkMuted)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .overlay(RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(Color.mqHairlineBold, lineWidth: 1))
                 }
             }
 
@@ -624,7 +619,7 @@ struct ShowShelfRow: View {
                     Image(systemName: card.watched == 0 ? "play.fill" : "checkmark")
                         .font(.system(size: 17, weight: .bold))
                     Text(card.watched == 0 ? "Start" : "S\(episode.season) E\(episode.number)")
-                        .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                        .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
@@ -645,7 +640,7 @@ struct ShowShelfRow: View {
                 Image(systemName: "bell")
                     .font(.system(size: 15, weight: .semibold))
                 Text(MQTime.short(next))
-                    .font(MarqueeFont.body(10.5, .bold, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
                     .lineLimit(1)
             }
             .foregroundStyle(Color.mqInkMuted)
@@ -655,13 +650,13 @@ struct ShowShelfRow: View {
         }
     }
 
-    /// "2 seasons · 19 eps · ~16 hrs", or for something under way,
-    /// "S2 · E4 next · 5 left · ~4 hrs".
+    /// "2 seasons, 19 episodes, ~16 hrs", or for something under way,
+    /// "S2 E4 next, 5 left, ~4 hrs".
     private var meta: String {
         if shelf == .watching {
-            guard let episode = card.nextEp else { return "\(card.watched) / \(card.aired) watched" }
+            guard let episode = card.nextEp else { return "\(card.watched) of \(card.aired) watched" }
             return ["\(episode.code) next", "\(card.remaining) left", LibraryFormat.hours(card.leftMin)]
-                .compactMap { $0 }.joined(separator: " · ")
+                .compactMap { $0 }.joined(separator: ", ")
         }
         if card.aired == 0 {
             if let announced = card.nEpisodes, announced > 0 { return "\(announced) episodes announced" }
@@ -671,12 +666,12 @@ struct ShowShelfRow: View {
         if let seasons = card.seasons, seasons > 0 {
             parts.append("\(seasons) season\(seasons == 1 ? "" : "s")")
         }
-        parts.append("\(card.aired) ep\(card.aired == 1 ? "" : "s")")
+        parts.append("\(card.aired) episode\(card.aired == 1 ? "" : "s")")
         if shelf != .watchlist, card.watched > 0, card.watched < card.aired {
             parts.append("\(card.watched) watched")
         }
         if let hours = LibraryFormat.hours(card.totalMin) { parts.append(hours) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private var when: String? {
@@ -703,11 +698,6 @@ struct DealSheet: View {
         NavigationStack {
             MarqueeScreen {
                 VStack(spacing: 20) {
-                    Text("Tonight, maybe\u{2026}")
-                        .font(MarqueeFont.wordmark(24, relativeTo: .title2))
-                        .foregroundStyle(Color.mqBrass)
-                        .frame(maxWidth: .infinity)
-
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(hand) { card in
                             Button { onPick(card.id) } label: { dealtCard(card) }
@@ -718,7 +708,7 @@ struct DealSheet: View {
                     .frame(maxWidth: 460)
 
                     Button { deal() } label: {
-                        Label("Deal again", systemImage: "dice")
+                        Label("Pick three more", systemImage: "dice")
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.mqChip)
@@ -756,7 +746,7 @@ struct DealSheet: View {
                 .foregroundStyle(Color.mqInk)
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
-            Text(LibraryFormat.hours(card.totalMin) ?? "\(card.aired) eps")
+            Text(LibraryFormat.hours(card.totalMin) ?? "\(card.aired) episodes")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
                 .lineLimit(1)

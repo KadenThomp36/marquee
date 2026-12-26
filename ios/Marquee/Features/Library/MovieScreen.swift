@@ -16,6 +16,10 @@ struct MovieScreen: View {
     @State private var showingRequestSheet = false
     @State private var rating: Int?
     @State private var gate = SpoilerGate()
+    /// Why the last change didn't go through.
+    @State private var failure: String?
+    /// Counts changes made here, so a load that was out when one was made doesn't undo it.
+    @State private var edits = 0
 
     var body: some View {
         MarqueeScreen {
@@ -41,8 +45,14 @@ struct MovieScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .environment(gate)
         .onChange(of: movie?.isWatched) { _, watched in gate.earned = watched ?? false }
-        .task { await load() }
-        .task { await loadExtras() }
+        .loads { await load() }
+        .task { await loadProviders() }
+        .task {
+            await session.loadRequestConfig()
+            await refreshRequest()
+        }
+        .task(id: requestStatus?.isBusy) { await pollRequest() }
+        .failureBanner($failure)
         .fullScreenCover(isPresented: $showingGallery) {
             ArtworkGallery(itemType: "movie", itemID: movieID, title: movie?.displayTitle ?? "")
         }
@@ -68,6 +78,7 @@ struct MovieScreen: View {
                 Button { showingGallery = true } label: {
                     PosterArt(url: movie.poster, radius: 14)
                         .frame(width: MQ.heroPoster(typeSize))
+                        .overlay(alignment: .bottomTrailing) { ArtworkMark().padding(6) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(movie.displayTitle) poster. Opens the artwork gallery.")
@@ -88,7 +99,7 @@ struct MovieScreen: View {
                             MetaChip(text: runtime)
                         }
                         if let genres = movie.info?.genres, !genres.isEmpty {
-                            MetaChip(text: genres.prefix(2).joined(separator: " · "))
+                            MetaChip(text: genres.prefix(2).joined(separator: ", "))
                         }
                     }
                     Text(facts(movie))
@@ -180,35 +191,55 @@ struct MovieScreen: View {
         var parts: [String] = []
         if let year = movie.year?.value { parts.append(String(year)) }
         if let directors = movie.info?.directors, !directors.isEmpty {
-            parts.append("dir. \(directors.joined(separator: ", "))")
+            parts.append("directed by \(directors.joined(separator: ", "))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Actions
 
     private func load() async {
         guard let client = session.client else { return }
+        let store = OfflineStore.shared
+        let generation = store.generation
+        // The copy from last time, until the server answers.
+        if movie == nil, let cached = store.cached(MovieDetail.self, for: "movie-\(movieID)") {
+            movie = cached
+            rating = cached.myRating
+        }
+        let before = edits
         do {
             let fresh: MovieDetail = try await client.get("movie/\(movieID)")
+            guard edits == before else { return }
             movie = fresh
             rating = fresh.myRating
             error = nil
+            store.cacheLater(fresh, for: "movie-\(movieID)", generation: generation)
         } catch {
-            if movie == nil { self.error = error.localizedDescription }
+            if movie == nil, !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
-    private func loadExtras() async {
-        guard let client = session.client else { return }
+    private func loadProviders() async {
+        guard providers == nil, let client = session.client else { return }
         providers = try? await client.get("watch_providers/movie/\(movieID)", as: WatchProviders.self)
-        await session.loadRequestConfig()
-        await refreshRequest()
+    }
+
+    /// While something is in flight, keep asking so the bar moves.
+    private func pollRequest() async {
+        while requestStatus?.isBusy == true {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            await refreshRequest()
+        }
     }
 
     private func refreshRequest() async {
         guard session.requestConfig?.enabled == true, let client = session.client else { return }
-        requestStatus = try? await client.get("request/status/movie/\(movieID)", as: RequestStatus.self)
+        // Keep the last answer through a blip, or the button vanishes and the polling stops.
+        guard let fresh = try? await client.get("request/status/movie/\(movieID)", as: RequestStatus.self)
+        else { return }
+        requestStatus = fresh
         guard let status = requestStatus, let movie else { return }
         if status.download != nil {
             LiveDownloads.shared.follow(itemType: "movie", itemID: movieID,
@@ -225,29 +256,26 @@ struct MovieScreen: View {
     }
 
     private func setState(_ state: String) async {
-        guard let client = session.client else { return }
+        let before = movie
+        edits += 1
         movie?.state = state == "none" ? nil : state
-        do {
-            try await client.post("movie/\(movieID)/state",
-                                  body: MovieStateRequest(state: state), as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .movieState(movieID: movieID, state: state, rating: nil)))
-        }
+        settle(await session.deliver(.movieState(movieID: movieID, state: state, rating: nil)), before: before)
     }
 
     private func rate(_ value: Int?) async {
-        guard let client = session.client else { return }
+        let before = movie
+        edits += 1
         movie?.myRating = value
-        do {
-            try await client.post("movie/\(movieID)/state",
-                                  body: MovieStateRequest(state: "watched", rating: value,
-                                                          clearsRating: value == nil),
-                                  as: Empty.self)
-        } catch {
-            OfflineStore.shared.enqueue(PendingWrite(
-                .movieState(movieID: movieID, state: "watched", rating: value,
-                            clearsRating: value == nil)))
-        }
+        settle(await session.deliver(
+            .movieState(movieID: movieID, state: "watched", rating: value,
+                        clearsRating: value == nil)), before: before)
+    }
+
+    /// A refusal puts the page back and says why.
+    private func settle(_ delivery: Session.Delivery, before: MovieDetail?) {
+        failure = delivery.refusal
+        guard failure != nil else { return }
+        movie = before
+        rating = before?.myRating
     }
 }

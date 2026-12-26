@@ -21,7 +21,7 @@ struct RatingChip: View {
                     .foregroundStyle(Color.mqInk)
                 if let votes = imdb.votes, votes > 0 {
                     Text(Self.compact(votes))
-                        .font(MarqueeFont.body(10, .medium, relativeTo: .caption2))
+                        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                         .foregroundStyle(Color.mqInkMuted)
                 }
             }
@@ -64,7 +64,6 @@ struct MetaChip: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
-        .tracking(0.3)
         .foregroundStyle(tinted ? Color.mqBrass : Color.mqInkSoft)
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
@@ -80,7 +79,7 @@ struct StarRating: View {
     var onChange: (Int?) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ForEach(1...5, id: \.self) { star in
                 let value = star * 2
                 Button {
@@ -89,20 +88,19 @@ struct StarRating: View {
                     rating = next
                     onChange(next)
                 } label: {
-                    Image(systemName: "star.fill")
+                    // Scores are out of ten and can be odd (an import, another client), so
+                    // a seven is three and a half stars rather than three.
+                    Image(systemName: rating == value - 1 ? "star.leadinghalf.filled" : "star.fill")
                         .font(.system(size: 17))
-                        .foregroundStyle((rating ?? 0) >= value
+                        .foregroundStyle((rating ?? 0) >= value - 1
                                          ? Color.mqBrass : Color.mqHairlineBold)
+                        .frame(minWidth: 24, minHeight: 28)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Rate \(value) out of 10")
+                .accessibilityLabel(rating == value ? "Clear your rating" : "Rate \(value) out of 10")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.mqPanelRaised, in: .rect(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9)
-            .strokeBorder(Color.mqBrassDim, lineWidth: 1))
         .sensoryFeedback(.selection, trigger: rating)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your rating")
@@ -142,7 +140,7 @@ struct CastStrip: View {
                 .multilineTextAlignment(.center)
             if let character = person.character, !character.isEmpty {
                 Text(character)
-                    .font(MarqueeFont.body(10.5, .regular, relativeTo: .caption2))
+                    .font(MarqueeFont.body(11, .regular, relativeTo: .caption2))
                     .foregroundStyle(Color.mqInkMuted)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)

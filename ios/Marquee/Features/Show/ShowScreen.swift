@@ -15,6 +15,8 @@ struct ShowScreen: View {
     @State private var showingEpisodeEditor = false
     @State private var openedEpisode: EpisodeRow?
     @State private var aheadPrompt: AheadPrompt?
+    /// A finished season about to be unmarked, which throws away its dates.
+    @State private var unmarking: Int?
     @State private var rating: Int?
     /// One decision for the page, shared by every review on it.
     @State private var gate = SpoilerGate()
@@ -34,7 +36,7 @@ struct ShowScreen: View {
                     about(detail)
                 } trailing: {
                     episodes(detail)
-                    if model.isStale { StaleFooter(cachedAt: model.cachedAt) }
+                    if model.isOffline { StaleFooter(cachedAt: model.cachedAt) }
                 }
                 // Behind the page rather than inside the scrolling column: only out
                 // here does ignoring the safe area actually reach the top of the
@@ -53,14 +55,15 @@ struct ShowScreen: View {
         .environment(gate)
         .failureBanner($model.failure)
         .onChange(of: model.isComplete, initial: true) { _, complete in gate.earned = complete }
-        .task { await model.load(session: session) }
+        .loads { await model.load(session: session) }
         .task { await model.loadRatings(session: session) }
         .task { await model.loadProviders(session: session) }
         .task {
             await session.loadRequestConfig()
             await model.loadRequestStatus(session: session)
-            await model.pollRequestStatus(session: session)
         }
+        // Starts when something is in flight, including a request made from this page.
+        .task(id: model.requestStatus?.isBusy) { await model.pollRequestStatus(session: session) }
         // `initial`: a page that opens from the cache already has its rating, and a
         // plain onChange never fires for it — the stars sat empty on every revisit.
         .onChange(of: model.detail?.rating, initial: true) { _, new in rating = new }
@@ -93,6 +96,19 @@ struct ShowScreen: View {
         } message: {
             Text("This removes the show from your shows and deletes every episode you've marked watched.")
         }
+        .confirmationDialog("Unmark \(unmarking.flatMap { model.detail?.info?.seasonName($0) } ?? "this season")?",
+                            isPresented: .init(get: { unmarking != nil },
+                                               set: { if !$0 { unmarking = nil } }),
+                            titleVisibility: .visible) {
+            if let season = unmarking {
+                Button("Unmark every episode", role: .destructive) {
+                    Task { await model.setSeasonWatched(false, season: season, session: session) }
+                    unmarking = nil
+                }
+            }
+        } message: {
+            Text("The dates you watched them are lost.")
+        }
         .confirmationDialog(aheadPrompt?.message ?? "",
                             isPresented: .init(get: { aheadPrompt != nil },
                                                set: { if !$0 { aheadPrompt = nil } }),
@@ -120,21 +136,7 @@ struct ShowScreen: View {
                 Button { showingGallery = true } label: {
                     PosterArt(url: detail.poster, radius: 14)
                         .frame(width: MQ.heroPoster(typeSize))
-                        .overlay(alignment: .bottom) {
-                            // A nicety, not a necessity — at accessibility text
-                            // sizes it would wrap across the artwork it labels.
-                            if !typeSize.isAccessibilitySize {
-                                Label("Artwork", systemImage: "photo.on.rectangle")
-                                    .font(MarqueeFont.body(9.5, .bold, relativeTo: .caption2))
-                                    .textCase(.uppercase)
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5)
-                                    .background(.ultraThinMaterial)
-                            }
-                        }
-                        .clipShape(.rect(cornerRadius: 14))
+                        .overlay(alignment: .bottomTrailing) { ArtworkMark().padding(6) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(detail.displayTitle) poster. Opens the artwork gallery.")
@@ -148,11 +150,12 @@ struct ShowScreen: View {
                             .lineLimit(2)
                     }
                     ChipRow { chips(detail) }
-                    Text(facts(detail))
-                        .font(.mqCaption)
-                        .foregroundStyle(Color.mqInkSoft)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(facts(detail), id: \.self) { fact in
+                        Text(fact)
+                            .font(.mqCaption)
+                            .foregroundStyle(Color.mqInkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     // Beside the poster rather than under it: the column next to a
                     // 2:3 poster is taller than the facts that fill it.
@@ -182,52 +185,43 @@ struct ShowScreen: View {
 
     @ViewBuilder
     private func chips(_ detail: ShowDetail) -> some View {
-        if detail.isEnded {
-            MetaChip(text: "Ended" + (detail.info?.lastAir.map { " · \($0.prefix(4))" } ?? ""),
-                     symbol: "flag.fill")
-        }
         if let cert = detail.info?.contentRating, !cert.isEmpty {
             MetaChip(text: cert)
         }
         RatingChip(imdb: detail.info?.imdb, tmdbVote: detail.info?.vote)
         if let networks = detail.info?.networks, !networks.isEmpty {
-            MetaChip(text: networks.joined(separator: " · "))
+            MetaChip(text: networks.joined(separator: ", "))
         }
         if let seasons = detail.info?.seasonCount, let episodes = detail.info?.episodeCount {
-            MetaChip(text: "\(seasons) season\(seasons == 1 ? "" : "s") · \(episodes) eps")
+            MetaChip(text: "\(seasons) season\(seasons == 1 ? "" : "s"), \(episodes) episodes")
         }
         if let origin = detail.info?.origin, !origin.isEmpty {
             MetaChip(text: origin)
         }
     }
 
-    private func facts(_ detail: ShowDetail) -> String {
-        var parts: [String] = []
-        if let status = detail.status, !status.isEmpty { parts.append(status) }
-        if !model.yearsSpan.isEmpty { parts.append(model.yearsSpan) }
-        if !detail.genreList.isEmpty { parts.append(detail.genreList.joined(separator: ", ")) }
+    /// A line each: whether it's still running and when it ran, what it is, who made it.
+    private func facts(_ detail: ShowDetail) -> [String] {
+        var lines = [[detail.status ?? "", model.yearsSpan].filter { !$0.isEmpty }.joined(separator: ", "),
+                     detail.genreList.joined(separator: ", ")]
         if let creators = detail.info?.createdBy, !creators.isEmpty {
-            parts.append("by \(creators.joined(separator: ", "))")
+            lines.append("By \(creators.joined(separator: ", "))")
         }
-        return parts.joined(separator: " · ")
+        return lines.filter { !$0.isEmpty }
     }
 
     private var progressBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             ProgressBar(fraction: model.progress, tint: model.progressTint, height: 9)
-            HStack(spacing: 5) {
-                Text("\(model.watchedCount)")
-                    .foregroundStyle(Color.mqBrass)
-                    .monospacedDigit()
-                Text("/ \(model.totalWatchable) watched")
-                    .foregroundStyle(Color.mqInkSoft)
+            HStack {
+                Text("\(model.watchedCount) of \(model.totalWatchable) watched")
+                    .foregroundStyle(Color.mqInk)
+                Spacer(minLength: 8)
                 if model.remaining > 0 {
-                    Text("· \(model.remaining) to go").foregroundStyle(Color.mqInkMuted)
-                } else if model.totalWatchable > 0 {
-                    Label("complete", systemImage: "checkmark")
-                        .foregroundStyle(Color.mqBrass)
+                    Text("\(model.remaining) to go").foregroundStyle(Color.mqInkMuted)
                 }
             }
+            .monospacedDigit()
             .font(MarqueeFont.body(12.5, .semibold, relativeTo: .caption))
         }
         .frame(maxWidth: 360, alignment: .leading)
@@ -259,7 +253,7 @@ struct ShowScreen: View {
                 }
 
                 if session.me?.isAdmin == true {
-                    ChipButton(title: "Episodes", symbol: "square.and.pencil") {
+                    ChipButton(title: "Add episodes", symbol: "square.and.pencil") {
                         showingEpisodeEditor = true
                     }
                 }
@@ -304,7 +298,7 @@ struct ShowScreen: View {
             .buttonStyle(.borderedProminent)
             .tint(Color.mqBrassFill)
             .foregroundStyle(Color.mqBrassOnFill)
-        } else if model.watchedCount == 0 {
+        } else if !model.hasHistory {
             Button {
                 Task { await model.removeFromWatchlist(session: session) }
             } label: {
@@ -368,7 +362,11 @@ struct ShowScreen: View {
                         seasonStates: model.requestStatus?.seasons ?? [],
                         onTick: handleTick,
                         onSeasonToggle: { season, watched in
-                            await model.setSeasonWatched(watched, season: season, session: session)
+                            if watched {
+                                await model.setSeasonWatched(true, season: season, session: session)
+                            } else {
+                                unmarking = season
+                            }
                         },
                         onOpenDetails: { openedEpisode = $0 })
 

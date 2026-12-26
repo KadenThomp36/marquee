@@ -87,7 +87,7 @@ struct ArtworkGallery: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if !images.isEmpty {
-                    Text("\(index + 1) / \(images.count)")
+                    Text("\(index + 1) of \(images.count)")
                         .font(.mqCaption)
                         .foregroundStyle(.white.opacity(0.75))
                         .monospacedDigit()
@@ -112,7 +112,8 @@ struct ArtworkGallery: View {
     private var thumbnailStrip: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 7) {
+                // Lazy: a popular title has a hundred of these.
+                LazyHStack(spacing: 7) {
                     ForEach(Array(images.enumerated()), id: \.offset) { offset, art in
                         Button {
                             withAnimation(.snappy) {
@@ -152,5 +153,18 @@ struct ArtworkGallery: View {
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// The corner of a cover that opens onto more of it.
+struct ArtworkMark: View {
+    var body: some View {
+        Image(systemName: "photo.on.rectangle")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(.ultraThinMaterial, in: .circle)
+            .environment(\.colorScheme, .dark)
+            .accessibilityHidden(true)
     }
 }

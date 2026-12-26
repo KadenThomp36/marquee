@@ -409,7 +409,7 @@ struct SeasonRequestSheet: View {
                                             sample: sampleDetail, onChanged: onDone)
 
                         if !seasons.isEmpty {
-                            Text(selectable.isEmpty ? "Seasons" : "Request more").mqEyebrowStyle()
+                            Text(selectable.isEmpty ? "Seasons" : "Request more").mqLabelStyle()
                                 .padding(.bottom, -8)
                         }
 
@@ -585,7 +585,7 @@ struct SeasonRequestSheet: View {
     private func rowDetail(_ season: SeasonRequestState) -> String {
         var parts = ["\(season.episodes) episode\(season.episodes == 1 ? "" : "s")"]
         if season.state == .downloading, let eta = RequestETA.readable(season.eta) { parts.append(eta) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private var requestBar: some View {
@@ -609,7 +609,7 @@ struct SeasonRequestSheet: View {
     }
 
     private func request() async {
-        guard let client = session.client, !selected.isEmpty else { return }
+        guard !busy, let client = session.client, !selected.isEmpty else { return }
         busy = true
         failure = nil
         defer { busy = false }
@@ -667,10 +667,12 @@ struct MovieRequestSheet: View {
                                                  eta: download.eta)
                         }
 
-                        Text(explainer)
-                            .font(.mqSub)
-                            .foregroundStyle(Color.mqInkSoft)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if !explainer.isEmpty {
+                            Text(explainer)
+                                .font(.mqSub)
+                                .foregroundStyle(Color.mqInkSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
                         RequestDetailsPanel(itemType: "movie", itemID: movieID,
                                             sample: sampleDetail, onChanged: onDone)
@@ -722,7 +724,7 @@ struct MovieRequestSheet: View {
         switch status.shownState {
         case .none: "Not on Plex yet"
         case .available: "Ready to watch"
-        case .downloading: "On its way"
+        case .downloading: "Downloading"
         case .unknown: "Overseerr didn\u{2019}t answer"
         default: "Requested"
         }
@@ -730,17 +732,17 @@ struct MovieRequestSheet: View {
 
     private var explainer: String {
         switch status.shownState {
-        case .none: "Ask Overseerr for it and it lands on Plex once it\u{2019}s downloaded. Everyone in the house can see the request."
+        case .none: "It lands on Plex once it\u{2019}s downloaded. Everyone in the house can see the request."
         case .pending: "Waiting for approval in Overseerr."
         case .processing: "Approved. Radarr is looking for a copy."
-        case .downloading: "Downloading now. It appears on Plex when it finishes."
-        case .partial, .available: "It\u{2019}s on Plex."
+        case .downloading: "It appears on Plex when it finishes."
+        case .partial, .available: ""
         case .unknown: "The request server didn\u{2019}t answer. Try again in a bit."
         }
     }
 
     private func request() async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         failure = nil
         defer { busy = false }
