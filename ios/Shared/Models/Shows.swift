@@ -364,10 +364,14 @@ public struct FollowRequest: Codable, Sendable, Equatable {
     /// present, so clearing a score has to say so out loud — an omitted nil is
     /// "leave it alone".
     public var clearsRating = false
+    /// Sent when nobody was asked. A newer server refuses the unfollow if anything was marked,
+    /// here or on another device, since unfollowing deletes it. An older one ignores this.
+    public var ifUnwatched: Bool?
 
-    public init(unfollow: Bool? = nil, archived: Bool? = nil, rating: Int? = nil,
+    public init(unfollow: Bool? = nil, ifUnwatched: Bool? = nil, archived: Bool? = nil, rating: Int? = nil,
                 addedAt: String? = nil) {
         self.unfollow = unfollow
+        self.ifUnwatched = ifUnwatched
         self.archived = archived
         self.rating = rating
         self.addedAt = addedAt
@@ -381,12 +385,14 @@ public struct FollowRequest: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case unfollow, archived, rating
+        case ifUnwatched = "if_unwatched"
         case addedAt = "added_at"
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(unfollow, forKey: .unfollow)
+        try container.encodeIfPresent(ifUnwatched, forKey: .ifUnwatched)
         try container.encodeIfPresent(archived, forKey: .archived)
         if clearsRating {
             try container.encodeNil(forKey: .rating)

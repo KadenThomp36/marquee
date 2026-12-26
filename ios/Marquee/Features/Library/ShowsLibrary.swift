@@ -167,7 +167,7 @@ struct ShowsShelf: View {
                             titleVisibility: .visible) {
             if let card = confirmingRemove {
                 Button("Remove and delete watch history", role: .destructive) {
-                    Task { await remove(card) }
+                    Task { await remove(card, confirmed: true) }
                     confirmingRemove = nil
                 }
                 Button("Cancel", role: .cancel) { confirmingRemove = nil }
@@ -436,7 +436,8 @@ struct ShowsShelf: View {
         }
     }
 
-    private func remove(_ card: ShowCard) async {
+    /// `confirmed` when they were told the history goes too.
+    private func remove(_ card: ShowCard, confirmed: Bool = false) async {
         guard let client = session.client else { return }
         var spot: (shelf: ShowShelf, index: Int)?
         withAnimation(.snappy) {
@@ -447,7 +448,9 @@ struct ShowsShelf: View {
         let removedFrom = spot
         do {
             try await client.post("show/\(card.id)/follow",
-                                  body: FollowRequest(unfollow: true), as: Empty.self)
+                                  body: FollowRequest(unfollow: true,
+                                                      ifUnwatched: card.watched == 0 && !confirmed ? true : nil),
+                                  as: Empty.self)
         } catch {
             // Didn't happen — put it back rather than pretend.
             if let removedFrom {
@@ -460,7 +463,7 @@ struct ShowsShelf: View {
         }
         receipt = nil
         // Watch history went with it; an undo couldn't honestly bring that back.
-        guard card.watched == 0 else { return }
+        guard card.watched == 0, !confirmed else { return }
         undo = UndoToast(message: "Removed \(card.displayTitle)") {
             withAnimation(.snappy) {
                 data.mutate {

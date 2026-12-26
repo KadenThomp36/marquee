@@ -320,7 +320,7 @@ final class ShowModel {
         failure = nil
         do {
             try await client.post("show/\(showID)/follow",
-                                  body: FollowRequest(unfollow: true), as: Empty.self)
+                                  body: FollowRequest(unfollow: true, ifUnwatched: true), as: Empty.self)
             store()
         } catch {
             detail?.followed = true
