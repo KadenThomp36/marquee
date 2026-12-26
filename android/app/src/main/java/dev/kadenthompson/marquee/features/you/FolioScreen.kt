@@ -101,8 +101,8 @@ fun FolioScreen() {
             else {
                 item {
                     SettingsGroup(null, "What you read in Folio is logged on the matching book.") {
-                        ToggleRow("Sync reading from Folio", null, s.enabled) { change(body("enabled" to it)) }
-                        if (s.enabled) ToggleRow("Record reading automatically", null, s.autoCapture) { change(body("auto_capture" to it)) }
+                        ToggleRow("Send reading from Folio", null, s.enabled) { change(body("enabled" to it)) }
+                        if (s.enabled) ToggleRow("Record sittings automatically", null, s.autoCapture) { change(body("auto_capture" to it)) }
                         s.imported?.takeIf { it > 0 }?.let { Text("${it.grouped} sitting${if (it == 1) "" else "s"} synced", style = T.caption, color = C.inkMuted) }
                     }
                 }

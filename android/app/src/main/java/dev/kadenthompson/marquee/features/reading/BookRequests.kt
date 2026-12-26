@@ -114,7 +114,7 @@ fun BookRequestPhase.status(): Triple<String, ImageVector, RequestTone> = when (
     BookRequestPhase.DONE -> Triple("In Calibre", Icons.Filled.CheckCircle, RequestTone.READY)
     BookRequestPhase.PICK -> Triple("Choose a copy", Icons.Filled.TouchApp, RequestTone.ATTENTION)
     BookRequestPhase.FAILED -> Triple("No copy yet", Icons.Filled.ErrorOutline, RequestTone.FAILED)
-    BookRequestPhase.CANCELLED -> Triple("Cancelled", Icons.Filled.Cancel, RequestTone.MUTED)
+    BookRequestPhase.CANCELLED -> Triple("Canceled", Icons.Filled.Cancel, RequestTone.MUTED)
     BookRequestPhase.UNKNOWN -> Triple("Requested", Icons.Filled.Schedule, RequestTone.WAITING)
 }
 
@@ -465,7 +465,7 @@ fun BookRequestsScreen(initialQuery: String?) {
         try {
             val r = session.client!!.get<ShelfmarkSearchResponse>("book-requests/search", mapOf("q" to q))
             results = r.results ?: emptyList()
-            searchError = if (r.unavailable == true) "The book downloader didn’t answer. Try again in a bit." else null
+            searchError = if (r.unavailable == true) "The book downloader isn’t answering. Try again in a minute." else null
         } catch (e: Exception) {
             ensureActive()   // a newer query replaced this one; its results stand
             results = emptyList(); searchError = e.friendly

@@ -407,7 +407,7 @@ private fun Leader(year: Int, title: String, active: Boolean) {
             Text("Marquee presents", style = T.body(15f, 700), color = Gel.inkSoft)
             Text("$year", style = T.wordmark(84f), color = Gel.amber)
             Text(title, style = T.body(22f, 700), color = Gel.ink, textAlign = TextAlign.Center)
-            Text("Tap to begin", style = T.sub, color = Gel.muted)
+            Text("Tap to start", style = T.sub, color = Gel.muted)
         }
     }
 }

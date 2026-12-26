@@ -167,7 +167,7 @@ fun SearchScreen(initial: String?) {
     val nav = LocalNav.current
     val snackbar = LocalSnackbar.current
     var query by rememberSaveable { mutableStateOf(initial ?: "") }
-    val scopes = buildList { add("All"); add("Shows & movies"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
+    val scopes = buildList { add("All"); add("Shows and movies"); if (session.tracksBooks) add("Books"); if (session.tracksManga) add("Manga") }
     var scopeIdx by rememberSaveable { mutableIntStateOf(0) }
     // Kept while a result is open on top, so Back returns to the results and not to Discover.
     val kept = rememberRetained("search") { SearchKept() }
@@ -293,13 +293,13 @@ fun SearchScreen(initial: String?) {
             }
         } else {
             val shownEmpty = when (sel) {
-                "Shows & movies" -> s.isEmpty()
+                "Shows and movies" -> s.isEmpty()
                 "Books" -> books.isEmpty()
                 "Manga" -> manga.isEmpty()
                 else -> s.isEmpty() && books.isEmpty() && manga.isEmpty()
             }
             val failure = when (sel) {
-                "Shows & movies" -> failed["screen"]
+                "Shows and movies" -> failed["screen"]
                 "Books" -> failed["books"]
                 "Manga" -> failed["manga"]
                 else -> failed.entries.firstOrNull()?.let { (k, why) -> "Couldn't search ${if (k == "screen") "shows and movies" else k}: $why" }
@@ -307,8 +307,8 @@ fun SearchScreen(initial: String?) {
             val ordered = if (sel == "All") order else listOf("screen", "books", "manga")
             ordered.forEach { k ->
                 when (k) {
-                    "screen" -> if ((sel == "All" || sel == "Shows & movies") && s.isNotEmpty()) {
-                        if (sel == "All" && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows & movies", count = "${s.size}") }
+                    "screen" -> if ((sel == "All" || sel == "Shows and movies") && s.isNotEmpty()) {
+                        if (sel == "All" && (books.isNotEmpty() || manga.isNotEmpty())) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shows and movies", count = "${s.size}") }
                         items(s, key = { "s-${it.type}:${it.id}" }) { r -> Box(dim) { AddingPosterTile(r, null) } }
                     }
                     "books" -> if ((sel == "All" || sel == "Books") && books.isNotEmpty()) {

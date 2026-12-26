@@ -555,7 +555,7 @@ private fun RematchSheet(bookId: Int, onDismiss: () -> Unit, onDone: () -> Unit)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val r = m
                 if (r?.results?.isNotEmpty() == true) Text("Pick the right edition from Hardcover. Your progress and sittings stay.", style = T.caption, color = C.inkMuted)
-                if (r == null) { if (error == null) LoadingList(2) } else if (r.results.isEmpty()) Text(if (r.unavailable == true) "Hardcover didn’t answer. Try again in a bit." else "No other matches found.", style = T.sub, color = C.inkMuted)
+                if (r == null) { if (error == null) LoadingList(2) } else if (r.results.isEmpty()) Text(if (r.unavailable == true) "Hardcover didn’t answer. Try again in a bit." else "No other editions found.", style = T.sub, color = C.inkMuted)
                 else r.results.forEach { b ->
                     val cur = b.hcId == r.current
                     Row(Modifier.fillMaxWidth().mqPanel().clickable(enabled = !cur && !busy) {

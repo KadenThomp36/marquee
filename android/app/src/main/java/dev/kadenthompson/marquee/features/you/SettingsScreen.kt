@@ -338,10 +338,10 @@ private fun DevicesGroup(data: Remote<DeviceSessions>) {
                     Icon(Icons.Filled.Devices, null, tint = if (s.current) C.brass else C.inkMuted, modifier = Modifier.size(18.dp))
                     Column(Modifier.weight(1f)) {
                         Text(s.deviceName, style = T.body(14f, 600), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (s.current) "This device" else "Last seen ${MQTime.relative(s.lastSeen ?: s.createdAt)}", style = T.caption, color = C.inkMuted)
+                        Text(if (s.current) "This device" else "Last used ${MQTime.relative(s.lastSeen ?: s.createdAt)}", style = T.caption, color = C.inkMuted)
                     }
                     if (!s.current) Text("Sign out", style = T.body(12f, 700), color = C.velvet,
-                        modifier = Modifier.named("Sign out ${s.deviceName}, last seen ${MQTime.relative(s.lastSeen ?: s.createdAt)}").clickable(role = Role.Button) {
+                        modifier = Modifier.named("Sign out ${s.deviceName}, last used ${MQTime.relative(s.lastSeen ?: s.createdAt)}").clickable(role = Role.Button) {
                             attempt { data.attempt({ now -> now.copy(sessions = now.sessions.filterNot { it.id == s.id }, total = now.total?.minus(1)) }) { session.client?.sendDelete("sessions/${s.id}") } }
                         }.padding(vertical = 8.dp))
                 }
@@ -414,7 +414,7 @@ private fun PlexGroup(data: Remote<PlexStatus>) {
     val attempt = rememberAttempt()
     val p = data.value
     val linked: suspend () -> Unit = { data.load(); session.loadRequestAccount() }
-    SettingsGroup("Plex", "What you watch on Plex is marked automatically.") {
+    SettingsGroup("Plex", "What you watch in Plex is marked watched here.") {
         if (p == null) NotLoaded(data, "your Plex account")
         else if (p.isLinked) {
             ValueRow("Linked to ${p.plexUsername}", null, p.lastEvent?.let { "Last sync ${MQTime.medium(it)}" })

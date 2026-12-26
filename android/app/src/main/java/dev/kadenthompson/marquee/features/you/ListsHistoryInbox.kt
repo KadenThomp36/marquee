@@ -143,7 +143,7 @@ fun ListsScreen() {
             else {
                 items(v.lists, key = { "l${it.id}" }) { l -> ListTile(l) { nav.push(ListRoute(l.id)) } }
                 v.shared?.takeIf { it.isNotEmpty() }?.let { sh ->
-                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shared with you", count = "${sh.size}") }
+                    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Shared with the house", count = "${sh.size}") }
                     items(sh, key = { "s${it.id}" }) { l -> ListTile(l) { nav.push(ListRoute(l.id)) } }
                 }
             }
