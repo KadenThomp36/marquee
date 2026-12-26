@@ -1,5 +1,23 @@
 # iOS changelog
 
+## 1.0 (8) — requests through Plex, and a simpler book page (2026-12-26)
+
+Asks people to link Plex before a movie or TV request on servers that need it
+(web build `20261226a` or newer). Works as before with older ones.
+
+- Requesting a movie or show needs a linked Plex account. The request page says so before you pick
+  anything, with a button to link it, and shows the server's reason if it still says no.
+- The Pages / % switch moved from the book page into the progress sheet, so it's also there when
+  you update progress from Home or the Library, or end a session. Switching keeps your exact page.
+- Choosing another copy of a requested book is a page with Back, not a second sheet. If a copy is
+  refused, the list stays up so you can pick another.
+- A book request's sheet keeps moving after you pick a copy.
+- A slow reader's stats say the finish is more than a year away, instead of asking for more sittings.
+- "Sign in" instead of "Take your seat", "Take a bow" instead of "Nice", and "movie" and
+  "favorite" everywhere.
+- The screening room's clock fits a session of ten hours or more, and main buttons shrink to fit
+  at the largest text sizes instead of being cut off.
+
 ## 1.0 (7) — widgets, the Lock Screen and Settings (2026-12-25)
 
 Same servers as build 6.
