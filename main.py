@@ -9,6 +9,7 @@ import functools
 import gzip
 import inspect
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -321,6 +322,17 @@ def tmdb(path, **params):
                 raise
             time.sleep(0.3 if live else 1 + attempt)
     return None
+
+
+_io_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="upstream")
+
+
+def _parallel(fn, items, pool=None):
+    """[fn(x) for x in items], all at once, for calls that mostly wait on the network. Each
+    keeps the caller's context, so it still knows whether someone is waiting. The first
+    failure is raised. fn must not call _parallel itself: a full pool would wait on itself."""
+    jobs = [(pool or _io_pool).submit(contextvars.copy_context().run, fn, x) for x in items]
+    return [j.result() for j in jobs]
 
 
 def img(path, size="w342"):
@@ -802,7 +814,7 @@ def openlibrary(path, **params):
                     return {}
                 r.raise_for_status()
                 return r.json()
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 if attempt == 2:
                     return None
                 time.sleep(1 + attempt)
@@ -823,7 +835,7 @@ def anilist(query, variables, attempts=3):
                     continue
                 r.raise_for_status()
                 return r.json().get("data")
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 if attempt + 1 >= attempts:
                     return None
                 time.sleep(1 + attempt)
@@ -858,8 +870,8 @@ def upsert_show(con, tmdb_id, fetch_episodes=True):
     d = tmdb(f"/tv/{tmdb_id}", append_to_response="credits,content_ratings,external_ids")
     if not d:
         return None
-    season_data = [sd for sd in (tmdb(f"/tv/{tmdb_id}/season/{s['season_number']}")
-                                 for s in d.get("seasons", []))
+    season_data = [sd for sd in _parallel(lambda s: tmdb(f"/tv/{tmdb_id}/season/{s['season_number']}"),
+                                          d.get("seasons") or [])
                    if sd] if fetch_episodes else []
     ratings = {c["iso_3166_1"]: c["rating"] for c in
                (d.get("content_ratings") or {}).get("results", []) if c.get("rating")}
@@ -906,7 +918,25 @@ def upsert_show(con, tmdb_id, fetch_episodes=True):
                     (tmdb_id, e["season_number"], e["episode_number"], e.get("name"),
                      e.get("air_date"), e.get("runtime"), e.get("overview"),
                      img(e.get("still_path"), "w500"), round(e.get("vote_average") or 0, 1) or None))
+            _drop_withdrawn_episodes(con, tmdb_id, sd)
     return d
+
+
+def _drop_withdrawn_episodes(con, show_id, sd):
+    """TMDB lists placeholder episodes for a season, then drops the ones that never existed.
+    Left here they stay unwatched forever and the season can never be finished. Anything
+    someone has watched or reviewed is kept."""
+    keep = {(e["season_number"], e["episode_number"]) for e in sd.get("episodes") or []}
+    for season in {s for s, _ in keep}:
+        for r in con.execute("""SELECT number FROM episodes e WHERE show_id=? AND season=? AND source='tmdb'
+                AND NOT EXISTS(SELECT 1 FROM watches w WHERE w.show_id=e.show_id AND w.season=e.season
+                               AND w.number=e.number)""", (show_id, season)).fetchall():
+            if (season, r["number"]) in keep or con.execute(
+                    "SELECT 1 FROM reviews WHERE item_type='episode' AND item_id=?",
+                    (show_id * 1000000 + season * 1000 + r["number"],)).fetchone():
+                continue
+            con.execute("DELETE FROM episodes WHERE show_id=? AND season=? AND number=?",
+                        (show_id, season, r["number"]))
 
 
 def movie_details_json(d):
@@ -955,22 +985,33 @@ def upsert_movie(con, tmdb_id):
     return d
 
 
-def backfill_movie_details(con, ids, cap=8):
-    """Populate movies.details for up to `cap` already-watched movies that lack it.
-    Best-effort + bounded so the advanced-stats endpoint stays responsive; studios /
-    movie-people / movie-countries therefore fill in progressively over repeat visits."""
-    if not (setting(con, "tmdb_token") or os.environ.get("TMDB_TOKEN")):
+_movie_backfill = threading.Lock()       # held while a sweep runs; the sweep releases it
+
+
+def backfill_movie_details(con, ids, cap=40):
+    """Fetch details for up to `cap` watched films that lack them, in the background: the
+    studios, people and countries in the stats fill in over repeat visits, and the page
+    doesn't wait on TMDB for them."""
+    if not ids or not (setting(con, "tmdb_token") or os.environ.get("TMDB_TOKEN")):
         return
-    todo = [i for i in ids if con.execute(
-        """SELECT 1 FROM movies WHERE id=? AND (details IS NULL OR details NOT LIKE ?
-           OR details NOT LIKE '%"companies"%')""", (i, MOVIE_FULL_DETAILS)).fetchone()]
-    for mid in todo[:cap]:
+    todo = [r["id"] for r in con.execute(f"""SELECT id FROM movies WHERE id IN ({_ph(ids)})
+        AND (details IS NULL OR details NOT LIKE ? OR details NOT LIKE '%"companies"%') LIMIT ?""",
+        (*ids, MOVIE_FULL_DETAILS, cap))]
+    if not todo or not _movie_backfill.acquire(blocking=False):
+        return
+
+    def sweep():
         try:
-            d = tmdb(f"/movie/{mid}", append_to_response="credits,release_dates")
-            if d:
-                con.execute("UPDATE movies SET details=? WHERE id=?", (movie_details_json(d), mid))
-        except Exception:
-            pass
+            for mid in todo:
+                d = tmdb(f"/movie/{mid}", append_to_response="credits,release_dates")
+                if d:
+                    with db() as c:
+                        c.execute("UPDATE movies SET details=? WHERE id=?", (movie_details_json(d), mid))
+        except Exception as e:  # noqa: BLE001 — the next visit carries on
+            log.warning("movie details backfill: %s", e)
+        finally:
+            _movie_backfill.release()
+    threading.Thread(target=sweep, daemon=True).start()
 
 
 # ---------------------------------------------------------------- app + auth
@@ -1600,7 +1641,7 @@ def favorites_add(user=Depends(current_user), body=Depends(json_body)):
     with db() as con:
         ensure_read_item(con, it, iid)
         if it == "show" and not con.execute("SELECT 1 FROM shows WHERE id=?", (iid,)).fetchone():
-            if not upsert_show(con, iid, fetch_episodes=False):
+            if not upsert_show(con, iid):
                 raise HTTPException(404, "not found on TMDB")
         if it == "movie" and not con.execute("SELECT 1 FROM movies WHERE id=?", (iid,)).fetchone():
             if not upsert_movie(con, iid):
@@ -1622,10 +1663,13 @@ def favorites_remove(item_type: str, item_id: int, user=Depends(current_user)):
 
 @app.post("/api/favorites/reorder")
 def favorites_reorder(user=Depends(current_user), body=Depends(json_body)):
+    order = body.get("order") or []
+    if not isinstance(order, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in order):
+        raise HTTPException(400, "order must be a list of [type, id] pairs")
     with db() as con:
-        for pos, pair in enumerate(body.get("order") or []):
+        for pos, (kind, iid) in enumerate(order):
             con.execute("""UPDATE favorites SET position=? WHERE user_id=? AND item_type=? AND item_id=?""",
-                        (pos, user["id"], pair[0], int_or_400(pair[1], "item_id")))
+                        (pos, user["id"], str(kind), int_or_400(iid, "item_id")))
         return {"favorites": get_favorites(con, user["id"])}
 
 
@@ -1750,7 +1794,8 @@ def list_item_row(con, it, uid):
                "ended": (s["status"] or "").lower() in ENDED_STATUSES}
         row["total"] = con.execute(
             "SELECT COUNT(*) c FROM episodes WHERE show_id=? AND season>0", (s["id"],)).fetchone()["c"]
-        w = con.execute("""SELECT COUNT(*) c, MIN(watched_at) f, MAX(watched_at) l
+        # specials aren't in the total, so they don't count towards it either
+        w = con.execute("""SELECT COALESCE(SUM(season>0),0) c, MIN(watched_at) f, MAX(watched_at) l
             FROM watches WHERE user_id=? AND show_id=?""", (uid, s["id"])).fetchone()
         f = con.execute("SELECT archived FROM follows WHERE user_id=? AND show_id=?",
                         (uid, s["id"])).fetchone()
@@ -1828,7 +1873,9 @@ def set_list_shares(con, list_id, owner_id, shared_with):
     if shared_with is None:
         return
     valid = {r["id"] for r in con.execute("SELECT id FROM users").fetchall()}
-    ids = ({int(x) for x in shared_with} & valid) - {owner_id}
+    if not isinstance(shared_with, list):
+        raise HTTPException(400, "shared_with must be a list of member ids")
+    ids = ({int_or_400(x, "shared_with") for x in shared_with} & valid) - {owner_id}
     con.execute("DELETE FROM list_shares WHERE list_id=?", (list_id,))
     con.executemany("INSERT INTO list_shares(list_id,user_id) VALUES(?,?)",
                     [(list_id, i) for i in sorted(ids)])
@@ -1901,6 +1948,8 @@ def item_images(item_type: str, tmdb_id: int, user=Depends(current_user)):
     """Poster + backdrop artwork for the full-screen gallery. English (or
     language-neutral) art first — a wall of foreign posters isn't what you want when
     you tap the cover."""
+    if item_type not in ("show", "tv", "movie"):      # other ids aren't TMDB ids
+        return {"posters": [], "backdrops": [], "count": 0}
     kind = "movie" if item_type == "movie" else "tv"
 
     def fetch():
@@ -1938,9 +1987,9 @@ def user_lists(username: str, user=Depends(current_user)):
 
 @app.post("/api/lists")
 def create_list(user=Depends(current_user), body=Depends(json_body)):
-    name = (body.get("name") or "").strip()
+    name = str(body.get("name") or "").strip()
     if not name:
-        raise HTTPException(400, "name required")
+        raise HTTPException(400, "Give the list a name.")
     visibility = norm_vis(body.get("visibility"))
     with db() as con:
         cur = con.execute("INSERT INTO lists(user_id,name,visibility,created_at) VALUES(?,?,?,?)",
@@ -2024,9 +2073,11 @@ def list_item_toggle(list_id: int, user=Depends(current_user), body=Depends(json
         else:
             ensure_read_item(con, it_type, it_id)
             if it_type == "show" and not con.execute("SELECT 1 FROM shows WHERE id=?", (it_id,)).fetchone():
-                upsert_show(con, it_id)
+                if not upsert_show(con, it_id):     # else the list counts something it can't show
+                    raise HTTPException(404, "not found on TMDB")
             elif it_type == "movie" and not con.execute("SELECT 1 FROM movies WHERE id=?", (it_id,)).fetchone():
-                upsert_movie(con, it_id)
+                if not upsert_movie(con, it_id):
+                    raise HTTPException(404, "not found on TMDB")
             con.execute("""INSERT OR IGNORE INTO list_items(list_id,item_type,item_id,added_at)
                 VALUES(?,?,?,?)""", (list_id, it_type, it_id, datetime.now().isoformat()))
     return {"ok": True}
@@ -2099,7 +2150,7 @@ def trakt_comments(url_path, limit):
             if cid in seen or not c.get("comment") or c.get("spoiler"):
                 continue
             seen.add(cid)
-            yield {"source": "Trakt", "author": c["user"]["username"],
+            yield {"source": "Trakt", "author": (c.get("user") or {}).get("username"),
                    "rating": c.get("user_rating"), "likes": c.get("likes", 0),
                    "body": c["comment"][:1400], "date": (c.get("created_at") or "")[:10]}
 
@@ -2152,15 +2203,16 @@ def external_reviews(item_type: str, item_id: int, user=Depends(current_user)):
     hit = _ext_cache.get(ck)
     if hit and time.time() - hit[0] < 43200:
         return hit[1]
-    out, failed = [], False
+    failed = []
 
-    def add(fetch):
-        nonlocal failed
+    def ask(fetch):
+        got = []
         try:
-            out.extend(fetch())
-        except (httpx.HTTPError, ValueError) as ex:
-            failed = True
-            log.warning("external reviews for %s: %s", ck, ex)
+            got.extend(fetch())
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as ex:
+            failed.append(True)
+            log.warning("external reviews for %s: %s", ck, _err_text(ex))
+        return got
 
     def from_trakt():
         kind, tmdb_id, sub = "movie" if item_type == "movie" else "tv", item_id, ""
@@ -2181,15 +2233,19 @@ def external_reviews(item_type: str, item_id: int, user=Depends(current_user)):
                  "body": (r.get("content") or "")[:1400], "date": (r.get("created_at") or "")[:10]}
                 for r in (d.get("results") or [])[:10]]
 
-    add(from_trakt)
+    sources = [from_trakt]
     if item_type != "episode":
-        add(from_tmdb)
+        sources.append(from_tmdb)
     if item_type == "show":
-        add(lambda: mal_reviews(show_is_anime(item_id)))
-    out.sort(key=lambda x: x.get("likes", 0), reverse=True)
+        sources.append(lambda: mal_reviews(show_is_anime(item_id)))
+    out = [x for got in _parallel(ask, sources) for x in got]
+    out.sort(key=lambda x: x.get("likes") or 0, reverse=True)
     data = {"reviews": out[:40]}
+    now = time.time()
     if not failed:
-        _ext_cache[ck] = (time.time(), data)
+        for k in [k for k, (at, _) in list(_ext_cache.items()) if now - at >= 43200]:
+            _ext_cache.pop(k, None)
+        _ext_cache[ck] = (now, data)
     return data
 
 
@@ -2228,11 +2284,11 @@ def post_review(item_type: str, item_id: int, user=Depends(current_user), body=D
     if item_type not in ("show", "movie", "episode", "book", "manga", "game"):
         raise HTTPException(400, "item_type must be show, movie, episode, book, manga or game")
     rating = rating_or_none(body.get("rating"))
-    text = (body.get("body") or "").strip()
+    text = str(body.get("body") or "").strip()
     if not text and not rating:
-        raise HTTPException(400, "a rating or some words, please")
+        raise HTTPException(400, "Add a rating or some words.")
     now = datetime.now().isoformat()
-    with db() as con:
+    with db(write=True) as con:
         is_new = not con.execute("SELECT 1 FROM reviews WHERE user_id=? AND item_type=? AND item_id=?",
                                  (user["id"], item_type, item_id)).fetchone()
         con.execute("""INSERT INTO reviews(user_id,item_type,item_id,rating,body,created_at,updated_at)
@@ -2256,9 +2312,9 @@ def delete_review(review_id: int, user=Depends(current_user)):
 
 @app.post("/api/review/{review_id}/reply")
 def post_reply(review_id: int, user=Depends(current_user), body=Depends(json_body)):
-    text = (body.get("body") or "").strip()
+    text = str(body.get("body") or "").strip()
     if not text:
-        raise HTTPException(400, "write something")
+        raise HTTPException(400, "Write something first.")
     now = datetime.now().isoformat()
     with db() as con:
         rv = con.execute("SELECT user_id, item_type, item_id FROM reviews WHERE id=?",
@@ -2291,7 +2347,7 @@ def fmt_when(iso):
 NOTIF_TYPES = [
     ("reply",      "Replies to your reviews",      "When someone replies to a review or comment you wrote.", None),
     ("comment",    "New reviews on your watches",  "When someone reviews a show, movie or episode you've watched.", None),
-    ("airing",     "New episode airing soon",      "Get a heads-up before a new episode of a show you follow — pick your timing below.", "1"),
+    ("airing",     "New episode airing soon",      "Before a new episode of a show you follow airs. Pick how far ahead below.", "1"),
     ("new_season", "A followed show returns",      "A new season of a show you follow gets a premiere date.", None),
     ("available",  "Your request is ready",        "A title you requested finishes downloading and is on Plex.", None),
     ("plex",       "Auto-tracked from Plex",       "Marquee marks something watched because you played it in Plex.", None),
@@ -2343,6 +2399,17 @@ def review_link(item_type, item_id):
     return f"show/{item_id}"
 
 
+def _item_title(con, item_type, item_id):
+    """What a review is about, by name: "Severance S1E4" for an episode."""
+    if item_type == "episode":
+        show_id, season, number = split_episode_id(item_id)
+        s = con.execute("SELECT title FROM shows WHERE id=?", (show_id,)).fetchone()
+        return f"{s['title']} S{season}E{number}" if s and s["title"] else None
+    tbl = {"show": "shows", "movie": "movies", "book": "books", "manga": "manga", "game": "games"}.get(item_type)
+    r = tbl and con.execute(f"SELECT title FROM {tbl} WHERE id=?", (item_id,)).fetchone()
+    return r["title"] if r else None
+
+
 def _actor_name(actor):
     return actor.get("display_name") or actor.get("username") or "Someone"
 
@@ -2357,9 +2424,11 @@ def notify_reply(review_id, rv, actor):
                              (review_id,)).fetchall():
             if x["user_id"] != actor["id"]:
                 recips.add(x["user_id"])
-        link, title = review_link(rv["item_type"], rv["item_id"]), f"{_actor_name(actor)} replied to a review"
+        link, about = review_link(rv["item_type"], rv["item_id"]), _item_title(con, rv["item_type"], rv["item_id"])
+        of = f" of {about}" if about else ""
         for uid in recips:
-            push_notif(con, uid, "reply", title, "", link)
+            whose = "your" if uid == rv["user_id"] else "a"
+            push_notif(con, uid, "reply", f"{_actor_name(actor)} replied to {whose} review{of}", "", link)
 
 
 def notify_new_review(item_type, item_id, actor):
@@ -2382,7 +2451,8 @@ def notify_new_review(item_type, item_id, actor):
         else:
             rows = con.execute("SELECT DISTINCT user_id FROM watches WHERE show_id=?", (item_id,)).fetchall()
         verb = "read" if item_type in ("book", "manga") else "played" if item_type == "game" else "watched"
-        link, title = review_link(item_type, item_id), f"{_actor_name(actor)} reviewed something you {verb}"
+        about = _item_title(con, item_type, item_id) or f"something you {verb}"
+        link, title = review_link(item_type, item_id), f"{_actor_name(actor)} reviewed {about}"
         for r in rows:
             if r["user_id"] != actor["id"]:
                 push_notif(con, r["user_id"], "comment", title, "", link)
@@ -2401,24 +2471,26 @@ def notify_auto_tracked(con, new_watches):
         name = row["title"] if row else "a show"
         if len(lst) == 1:
             s, n = lst[0]
-            push_notif(con, uid, "plex", f"Marked {name} S{s}E{n} watched — from Plex", "",
+            push_notif(con, uid, "plex", f"Marked {name} S{s}E{n} as watched", "You played it on Plex",
                        f"show/{show}/e/{s}/{n}")
         else:
-            push_notif(con, uid, "plex", f"Marked {len(lst)} episodes of {name} watched — from Plex",
-                       "", f"show/{show}")
+            push_notif(con, uid, "plex", f"Marked {len(lst)} episodes of {name} as watched",
+                       "You played them on Plex", f"show/{show}")
     for uid, mid in movies:
         row = con.execute("SELECT title FROM movies WHERE id=?", (mid,)).fetchone()
-        push_notif(con, uid, "plex", f"Marked {row['title'] if row else 'a movie'} watched — from Plex",
-                   "", f"movie/{mid}")
+        push_notif(con, uid, "plex", f"Marked {row['title'] if row else 'a movie'} as watched",
+                   "You played it on Plex", f"movie/{mid}")
 
 
 def scan_airing(con):
     today_s = date.today().isoformat()
     soon = (date.today() + timedelta(days=14)).isoformat()   # premiere look-ahead window
+    prefs = {}
     for f in con.execute("SELECT user_id, show_id FROM follows WHERE archived=0").fetchall():
         uid = f["user_id"]
-        en, val = notif_pref(con, uid, "airing")
-        ns_en, _ = notif_pref(con, uid, "new_season")
+        if uid not in prefs:
+            prefs[uid] = (*notif_pref(con, uid, "airing"), notif_pref(con, uid, "new_season")[0])
+        en, val, ns_en = prefs[uid]
         if not en and not ns_en:
             continue
         sh = con.execute("SELECT title FROM shows WHERE id=?", (f["show_id"],)).fetchone()
@@ -2432,9 +2504,9 @@ def scan_airing(con):
             for e in con.execute("""SELECT season, air_date FROM episodes
                 WHERE show_id=? AND number=1 AND season>0 AND air_date>=? AND air_date<=?
                 ORDER BY air_date""", (f["show_id"], today_s, soon)).fetchall():
-                what = "premieres" if e["season"] == 1 else f"Season {e['season']} premieres"
+                what = "premieres" if e["season"] == 1 else f"season {e['season']} premieres"
                 push_notif(con, uid, "new_season" if ns_en else "airing",
-                           f"{sname} — {what} {fmt_when(e['air_date'])}",
+                           f"{sname} {what} {fmt_when(e['air_date'])}",
                            "It's on your watchlist", f"show/{f['show_id']}",
                            dedup=f"newseason:{f['show_id']}:{e['season']}")
             continue
@@ -2448,14 +2520,14 @@ def scan_airing(con):
                     WHERE show_id=? AND air_date=? AND season>0 ORDER BY season, number""",
                     (f["show_id"], target)).fetchall():
                     when = "today" if d == 0 else ("tomorrow" if d == 1 else f"in {d} days")
-                    push_notif(con, uid, "airing", f"{sname} — S{e['season']}E{e['number']} airs {when}",
+                    push_notif(con, uid, "airing", f"{sname} S{e['season']}E{e['number']} airs {when}",
                                e["title"] or "", f"show/{f['show_id']}/e/{e['season']}/{e['number']}",
                                dedup=f"airing:{f['show_id']}:{e['season']}:{e['number']}:{d}")
         if ns_en:
             for e in con.execute("""SELECT season, air_date FROM episodes
                 WHERE show_id=? AND number=1 AND season>1 AND air_date>=? AND air_date<=?
                 ORDER BY air_date""", (f["show_id"], today_s, soon)).fetchall():
-                push_notif(con, uid, "new_season", f"{sname} — Season {e['season']} premieres {fmt_when(e['air_date'])}",
+                push_notif(con, uid, "new_season", f"{sname} season {e['season']} premieres {fmt_when(e['air_date'])}",
                            "", f"show/{f['show_id']}", dedup=f"newseason:{f['show_id']}:{e['season']}")
 
 
@@ -2472,7 +2544,7 @@ def scan_available(con, seed=False, only_user=None):
                       headers={"X-Api-Key": key}, timeout=15)
         r.raise_for_status()
         results = r.json().get("results", [])
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError):
         return
     for req in results:
         m = req.get("media") or {}
@@ -2492,6 +2564,7 @@ def scan_available(con, seed=False, only_user=None):
 def notif_scan():
     with db() as con:
         scan_airing(con)
+    with db() as con:          # its own: this one waits on Overseerr before it writes anything
         scan_available(con)
 
 
@@ -2599,7 +2672,7 @@ def deliver_push(user_id, title, body, link):
         try:
             webpush(subscription_info={"endpoint": s["endpoint"],
                                        "keys": {"p256dh": s["p256dh"], "auth": s["auth"]}},
-                    data=payload, vapid_private_key=pem_path, vapid_claims={"sub": VAPID_SUB})
+                    data=payload, vapid_private_key=pem_path, vapid_claims={"sub": VAPID_SUB}, timeout=10)
         except WebPushException as ex:
             if getattr(ex.response, "status_code", None) in (404, 410):
                 with db() as con:
@@ -2616,11 +2689,29 @@ def push_pubkey(user=Depends(current_user)):
         return {"enabled": PUSH_OK, "key": setting(con, "vapid_public")}
 
 
+def _public_https(url):
+    """Is this an https address on the internet, by name? Push services always are."""
+    try:
+        u = urllib.parse.urlsplit(str(url))
+        host = (u.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if u.scheme != "https" or "." not in host or host.endswith((".local", ".internal", ".lan", ".home", ".arpa", ".ts.net")):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return not host.replace(".", "").isdigit()
+
+
 @app.post("/api/push/subscribe")
 def push_subscribe(user=Depends(current_user), body=Depends(json_body)):
     sub = body
     ep, keys = sub.get("endpoint"), (sub.get("keys") or {})
     if not ep or not keys.get("p256dh") or not keys.get("auth"):
+        raise HTTPException(400, "bad subscription")
+    if not _public_https(ep):       # the server POSTs to this address, so not to one on its own network
         raise HTTPException(400, "bad subscription")
     with db() as con:
         con.execute("""INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,created_at)
@@ -2645,7 +2736,7 @@ def push_test(user=Depends(current_user)):
                         (user["id"],)).fetchone()["c"]
     if not n:
         return {"ok": False, "reason": "no_device"}
-    deliver_push(user["id"], "Marquee 🔔", "Test notification — push works on this device.", "")
+    deliver_push(user["id"], "Test notification", "Notifications work on this device.", "")
     return {"ok": True, "devices": n}
 
 
@@ -2669,20 +2760,29 @@ def rating_or_none(v, real=False):
 
 
 def date_or_none(v, field="date"):
-    """None, or an ISO date / naive datetime string (returned as given)."""
+    """None, "YYYY-MM-DD", or a naive household-local ISO timestamp. Everything stored is one
+    of those two spellings, because dates are compared and sliced as text all over."""
     if v is None or v == "":
         return None
+    s = str(v)
     try:
-        datetime.fromisoformat(str(v))
-    except ValueError:
+        try:
+            out = d = date.fromisoformat(s)
+        except ValueError:
+            out = d = datetime.fromisoformat(s)
+            if d.tzinfo:
+                out = d.astimezone().replace(tzinfo=None)
+    except (ValueError, OverflowError):
         raise HTTPException(400, f"{field} must be an ISO date")
-    return str(v)
+    if d.year < 1900:
+        raise HTTPException(400, f"{field} is too long ago")
+    return out.isoformat()
 
 
 def int_or_400(v, field="value"):
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(400, f"{field} must be a whole number")
 
 
@@ -4424,7 +4524,7 @@ def itunes_ebooks(term):
                           params={"term": term, "entity": "ebook", "limit": 20})
             r.raise_for_status()
             return r.json().get("results") or []
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             return None
     return _cached_get(f"itl:{term}", fetch) or []
 
@@ -4875,7 +4975,7 @@ def refresh_manga_releases():
                         WHERE manga_id=? AND state='reading'""", (m["id"],)).fetchall():
                     behind = n - (r["progress"] or 0)
                     push_notif(con, r["user_id"], "new_chapter",
-                               f"{m['title']} — chapter {n} is out",
+                               f"{m['title']} chapter {n} is out",
                                f"You're {behind} chapter{'s' if behind != 1 else ''} behind" if behind > 0 else "",
                                f"manga/{m['id']}", dedup=f"newch:{m['id']}:{n}")
         time.sleep(1.2)          # MangaDex asks for gentle clients
@@ -4930,7 +5030,9 @@ def mangadex_chlist(al_id, title, expect=None):
                     elif not merged[n] and t:
                         merged[n] = t
             return [[n, merged[n]] for n in sorted(merged)]
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError, KeyError):
+            # remembered briefly: the page would otherwise wait out the same timeouts on every visit
+            _read_cache[f"md:{al_id}"] = (time.time() + 600, [])
             return None
     return _cached_get(f"md:{al_id}", fetch) or []
 
@@ -7055,7 +7157,7 @@ def compute_advanced(con, uid, backfill=False):
     mov_ids = [r["movie_id"] for r in con.execute(
         "SELECT movie_id FROM movie_states WHERE user_id=? AND state='watched'", (uid,))]
     if backfill:
-        backfill_movie_details(con, mov_ids, cap=8)
+        backfill_movie_details(con, mov_ids)
     studios = {}
     if mov_ids:
         rows = con.execute(f"SELECT id,title,details FROM movies WHERE id IN ({_ph(mov_ids)})",
