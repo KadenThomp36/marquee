@@ -149,7 +149,7 @@ struct BookStatsScreen: View {
             }
             if !stats.chapters.isEmpty {
                 section("Chapter by chapter") {
-                    Text("Coloured where you read faster or slower than usual.")
+                    Text("Colored where you read faster or slower than usual.")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -407,9 +407,13 @@ private struct MarqueeSign: View {
             return Content(kicker: "Finishing around",
                            date: date.formatted(.dateTime.month(.abbreviated).day()), line: line)
         }
-        if state?.readingState == .reading {
+        // On the last page there's nothing left to forecast.
+        if state?.readingState == .reading, (state?.fraction ?? 0) < 1 {
             return Content(kicker: "No finish date yet", date: nil,
-                           line: "A forecast appears after a few sittings in the last three weeks.")
+                           // A pace with no date is one the server left out for being too far off.
+                           line: (stats.pace.perDay ?? 0) > 0 && stats.book.pages != nil
+                               ? "At your recent pace it\u{2019}s more than a year away."
+                               : "A forecast appears after a few sittings in the last three weeks.")
         }
         return nil
     }
