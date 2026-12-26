@@ -133,7 +133,7 @@ struct CelebrationView: View {
                 .multilineTextAlignment(.center)
 
             HStack(spacing: 10) {
-                Button("Nice") { dismiss() }
+                Button("Take a bow") { dismiss() }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.mqBrassFill)
                     .foregroundStyle(Color.mqBrassOnFill)

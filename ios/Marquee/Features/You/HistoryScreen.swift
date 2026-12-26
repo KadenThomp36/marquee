@@ -295,13 +295,13 @@ struct WatchedGridScreen: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     Picker("Kind", selection: $selected) {
                         Text("Shows").tag("shows")
-                        Text("Films").tag("movies")
+                        Text("Movies").tag("movies")
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, MQ.gutter)
 
                     if let total {
-                        Text("\(total) \(selected == "shows" ? "series" : "films")")
+                        Text("\(total) \(selected == "shows" ? "series" : "movies")")
                             .mqLabelStyle()
                             .padding(.horizontal, MQ.gutter)
                     } else if error == nil {

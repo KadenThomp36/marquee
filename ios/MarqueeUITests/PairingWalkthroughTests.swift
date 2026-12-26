@@ -120,7 +120,7 @@ final class PairingWalkthroughTests: MarqueeUITestCase {
     }
 
     private func dismissCelebrationIfPresent() {
-        let nice = app.buttons["Nice"]
+        let nice = app.buttons["Take a bow"]
         if nice.waitForExistence(timeout: 4) {
             attach(name: "04a-celebration")
             // Re-checked: the celebration can auto-dismiss between existence and tap.

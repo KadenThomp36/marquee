@@ -35,7 +35,7 @@ struct SearchScreen: View {
 
     enum Scope: String, CaseIterable, Identifiable {
         case all = "All"
-        case screen = "Shows and films"
+        case screen = "Shows and movies"
         case books = "Books"
         case manga = "Manga"
         case games = "Games"
@@ -101,7 +101,7 @@ struct SearchScreen: View {
     }
 
     private var searchPrompt: String {
-        var kinds = ["Shows", "films"]
+        var kinds = ["Shows", "movies"]
         if features?.tracksReading == true { kinds.append("books") }
         if features?.tracksGames == true { kinds.append("games") }
         return kinds.formatted(.list(type: .and))
@@ -187,7 +187,7 @@ struct SearchScreen: View {
             if showsScreen, !results.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if headed {
-                        SectionHeader("Shows and films", count: "\(results.count)")
+                        SectionHeader("Shows and movies", count: "\(results.count)")
                             .padding(.horizontal, MQ.gutter)
                     }
                     LazyVGrid(columns: columns, spacing: 16) {
@@ -553,7 +553,7 @@ struct QuickAddTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(result.displayTitle), \(result.isShow ? "TV" : "film")")
+        .accessibilityLabel("\(result.displayTitle), \(result.isShow ? "TV" : "movie")")
     }
 
     @ViewBuilder

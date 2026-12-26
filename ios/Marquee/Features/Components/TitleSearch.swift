@@ -38,7 +38,7 @@ struct TitleSearch: View {
                 .padding(MQ.gutter)
             }
         }
-        .searchable(text: $query, prompt: "Shows and films")
+        .searchable(text: $query, prompt: "Shows and movies")
         .onChange(of: query) { _, new in schedule(new) }
     }
 
@@ -50,7 +50,7 @@ struct TitleSearch: View {
                     .font(MarqueeFont.body(14, .semibold, relativeTo: .subheadline))
                     .foregroundStyle(Color.mqInk)
                     .multilineTextAlignment(.leading)
-                Text([result.isShow ? "TV" : "Film", result.year?.text]
+                Text([result.isShow ? "TV" : "Movie", result.year?.text]
                         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)

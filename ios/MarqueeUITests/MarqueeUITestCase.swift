@@ -38,7 +38,7 @@ class MarqueeUITestCase: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Next"].waitForExistence(timeout: 25))
         dismissSystemPrompts()
         // They queue: the seeded server owes a new session several, one after another.
-        let nice = app.buttons["Nice"]
+        let nice = app.buttons["Take a bow"]
         for turn in 0..<5 {
             guard nice.waitForExistence(timeout: turn == 0 ? 4 : 2) else { break }
             // By coordinate: the celebration may be on its way out by itself, and asking

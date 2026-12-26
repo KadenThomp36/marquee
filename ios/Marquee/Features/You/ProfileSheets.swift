@@ -252,7 +252,7 @@ struct FavoritePickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            TitleSearch(prompt: "Type to search shows and films.", symbol: "star") { result in
+            TitleSearch(prompt: "Type to search shows and movies.", symbol: "star") { result in
                 await add(result)
             }
             .failureBanner($failure)

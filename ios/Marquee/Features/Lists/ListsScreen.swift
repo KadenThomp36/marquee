@@ -607,7 +607,7 @@ struct AddTitlesSheet: View {
 
     var body: some View {
         NavigationStack {
-            TitleSearch(prompt: "Type to search shows and films.", symbol: "plus",
+            TitleSearch(prompt: "Type to search shows and movies.", symbol: "plus",
                         picked: added) { result in
                 await add(result)
             }

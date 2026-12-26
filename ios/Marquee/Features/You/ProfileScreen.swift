@@ -386,7 +386,7 @@ struct ProfileScreen: View {
         }
         if let films, !films.items.isEmpty {
             watchedRail(films, kind: "movies",
-                        title: isMe ? "Films you've watched" : "Films watched")
+                        title: isMe ? "Movies you've watched" : "Movies watched")
         }
     }
 

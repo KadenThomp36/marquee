@@ -27,10 +27,10 @@ struct PersonScreen: View {
                                 .padding(.horizontal, MQ.gutter)
                         }
                         if person.credits.isEmpty {
-                            EmptyLine("No films or shows listed.")
+                            EmptyLine("No movies or shows listed.")
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
-                                SectionHeader("Filmography", count: "\(person.credits.count)")
+                                SectionHeader("Movies and shows", count: "\(person.credits.count)")
                                     .padding(.horizontal, MQ.gutter)
                                 LazyVGrid(columns: columns, spacing: 16) {
                                     ForEach(person.credits, id: \.uniqueID) { credit in

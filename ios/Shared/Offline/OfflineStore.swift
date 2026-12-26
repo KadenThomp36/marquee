@@ -295,7 +295,7 @@ public struct PendingWrite: Codable, Sendable, Identifiable, Hashable {
             "\(unwatch ? "Unmarked" : "Marked") season \(season)"
         case .rateShow: "Rated a show"
         case .archiveShow: "Changed a show's status"
-        case .movieState: "Updated a film"
+        case .movieState: "Updated a movie"
         case .listToggle: "Edited a list"
         case .favorite: "Changed a favorite"
         case .readingProgress: "Updated reading progress"

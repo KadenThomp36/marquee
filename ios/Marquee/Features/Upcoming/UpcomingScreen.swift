@@ -74,7 +74,7 @@ struct UpcomingScreen: View {
                                 ForEach(day.movies) { movie in
                                     UpcomingRow(poster: movie.poster,
                                                 title: movie.title ?? "",
-                                                subtitle: "Film release",
+                                                subtitle: "Movie release",
                                                 route: .movie(movie.id))
                                 }
                             }

@@ -223,7 +223,7 @@ struct PairingView: View {
             deviceNameField
 
             Button { Task { await signIn() } } label: {
-                BusyLabel("Take your seat", busy: busy)
+                BusyLabel("Sign in", busy: busy)
             }
             .buttonStyle(.mqPrimary)
             .disabled(username.isEmpty || password.isEmpty || busy)

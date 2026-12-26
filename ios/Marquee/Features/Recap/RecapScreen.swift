@@ -196,7 +196,7 @@ struct RecapScreen: View {
         var bits: [String] = []
         if (recap.episodes ?? 0) + (recap.movies ?? 0) > 0 {
             bits.append("\(RecapText.hours(recap.minutes)) hours watched, \(RecapText.plural(recap.episodes ?? 0, "episode")), "
-                        + RecapText.plural(recap.movies ?? 0, "film"))
+                        + RecapText.plural(recap.movies ?? 0, "movie"))
         }
         if let books = recap.reading?.books, books > 0 { bits.append("\(RecapText.plural(books, "book")) read") }
         let persona = recap.persona.map { " (\($0.title))" } ?? ""

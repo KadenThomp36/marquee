@@ -714,7 +714,7 @@ struct PosterTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(result.displayTitle), \(result.isShow ? "TV" : "film")\(result.year?.text.isEmpty == false ? ", \(result.year!.text)" : "")")
+        .accessibilityLabel("\(result.displayTitle), \(result.isShow ? "TV" : "movie")\(result.year?.text.isEmpty == false ? ", \(result.year!.text)" : "")")
     }
 }
 
@@ -722,7 +722,7 @@ struct TypeBadge: View {
     let isShow: Bool
 
     var body: some View {
-        Text(isShow ? "TV" : "Film")
+        Text(isShow ? "TV" : "Movie")
             .font(MarqueeFont.body(11, .bold, relativeTo: .caption2))
             .foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 6)

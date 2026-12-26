@@ -20,7 +20,7 @@ struct RequestStatesGallery: View {
         MarqueeScreen {
             FoldSpread(spacing: 18) {
                 VStack(alignment: .leading, spacing: 14) {
-                    SectionHeader("Films and shows")
+                    SectionHeader("Movies and shows")
                     labelled("Nothing asked for") { RequestButton(status: RequestSamples.none) { sheet = .filmNone } }
                     labelled("Waiting for approval") { RequestButton(status: RequestSamples.pending) {} }
                     labelled("Approved, searching") { RequestButton(status: RequestSamples.processing) {} }
@@ -40,9 +40,9 @@ struct RequestStatesGallery: View {
                     SectionHeader("Sheets")
                     ChipRow {
                         Button("Show details") { sheet = .seasons }.buttonStyle(.mqChip)
-                        Button("Film, not requested") { sheet = .filmNone }.buttonStyle(.mqChip)
-                        Button("Film, downloading") { sheet = .filmDownloading }.buttonStyle(.mqChip)
-                        Button("Film, on Plex") { sheet = .filmOnPlex }.buttonStyle(.mqChip)
+                        Button("Movie, not requested") { sheet = .filmNone }.buttonStyle(.mqChip)
+                        Button("Movie, downloading") { sheet = .filmDownloading }.buttonStyle(.mqChip)
+                        Button("Movie, on Plex") { sheet = .filmOnPlex }.buttonStyle(.mqChip)
                         Button("Confirmation") { confirming = true }.buttonStyle(.mqChip)
                     }
                 }

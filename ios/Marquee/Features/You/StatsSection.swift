@@ -71,7 +71,7 @@ struct StatsSection: View {
         // The counts themselves are at the top of the page; this is the time behind them.
         StatTileGrid(tiles: [
             StatTile(value: MQTime.duration(minutes: stats.tvMinutes), unit: nil, label: "of TV"),
-            StatTile(value: MQTime.duration(minutes: stats.movieMinutes), unit: nil, label: "of film"),
+            StatTile(value: MQTime.duration(minutes: stats.movieMinutes), unit: nil, label: "of movies"),
         ])
     }
 
@@ -110,7 +110,7 @@ struct StatsSection: View {
         let points = months.map { (key: $0, value: counts[$0] ?? 0) }
         if points.contains(where: { $0.value > 0 }) {
             ChartCard(title: "Month by month",
-                      badge: nil, subtitle: "Episodes and films, last two years") {
+                      badge: nil, subtitle: "Episodes and movies, last two years") {
                 Chart(points, id: \.key) { point in
                     AreaMark(x: .value("Month", point.key),
                              y: .value("Watched", point.value))
@@ -387,7 +387,7 @@ struct StatsSection: View {
 
             if let total = advanced.moviesTotal, let enriched = advanced.moviesEnriched,
                enriched < total {
-                Text("Details for \(enriched) of \(total) films so far. The rest fill in over time.")
+                Text("Details for \(enriched) of \(total) movies so far. The rest fill in over time.")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .padding(.horizontal, MQ.gutter)
@@ -401,7 +401,7 @@ struct StatsSection: View {
                 }
             }
             if !advanced.studios.isEmpty {
-                ChartCard(title: "Studios", badge: nil, subtitle: "Films watched") {
+                ChartCard(title: "Studios", badge: nil, subtitle: "Movies watched") {
                     RankedBars(rows: advanced.studios.map {
                         RankedBar(name: $0.name, value: Double($0.count), display: "\($0.count)")
                     }, tint: .mqChartViolet)
@@ -409,11 +409,11 @@ struct StatsSection: View {
             }
             if !advanced.actors.isEmpty {
                 ChartCard(title: "Most-watched faces", badge: nil,
-                          subtitle: "Across shows and films") {
+                          subtitle: "Across shows and movies") {
                     RankedBars(rows: advanced.actors.map { actor in
                         RankedBar(name: actor.name, value: Double(actor.total),
                                   display: [actor.shows > 0 ? "\(actor.shows) show\(actor.shows == 1 ? "" : "s")" : nil,
-                                            actor.movies > 0 ? "\(actor.movies) film\(actor.movies == 1 ? "" : "s")" : nil]
+                                            actor.movies > 0 ? "\(actor.movies) movie\(actor.movies == 1 ? "" : "s")" : nil]
                                     .compactMap { $0 }.joined(separator: ", "),
                                   image: actor.img)
                     }, tint: .mqChartPink)

@@ -14,7 +14,7 @@ struct LibraryTab: View {
 
     enum Section: String, CaseIterable, Identifiable {
         case shows = "Shows"
-        case films = "Films"
+        case films = "Movies"
         case reading = "Reading"
         case games = "Games"
         var id: String { rawValue }
@@ -110,9 +110,9 @@ struct FilmsShelf: View {
 
                 if films.isEmpty, data.value != nil {
                     EmptyLine(query.isEmpty
-                              ? (tab == .watchlist ? "Films you want to see go here. Add them from Search."
-                                                  : "Films you\u{2019}ve watched go here.")
-                              : "No film on this shelf matches \u{201C}\(query)\u{201D}.")
+                              ? (tab == .watchlist ? "Movies you want to see go here. Add them from Search."
+                                                  : "Movies you\u{2019}ve watched go here.")
+                              : "No movie on this shelf matches \u{201C}\(query)\u{201D}.")
                 } else if tab == .watchlist {
                     // Out now first — what you could put on tonight — then what's
                     // still on its way, soonest first.

@@ -112,7 +112,7 @@ enum RecapText {
         if h < 1 { return "" }
         if h < 8 {
             let films = max(1, Int((h / 2).rounded()))
-            return "About \(films) feature film\(films == 1 ? "" : "s")' worth."
+            return films == 1 ? "About one movie's worth." : "About \(films) movies' worth."
         }
         if h < 24 { return "That's a whole waking day, start to finish." }
         let days = h / 24, flights = Int((h / 22).rounded())
@@ -328,7 +328,7 @@ struct RecapSlideView: View {
             CountUp(value: recap.episodes ?? 0, size: 112).rise(1)
             Unit(text: recap.episodes == 1 ? "episode" : "episodes").rise(2)
             VStack(spacing: 7) {
-                if let movies = recap.movies, movies > 0 { Fact(figure: "\(movies)", words: movies == 1 ? "film" : "films") }
+                if let movies = recap.movies, movies > 0 { Fact(figure: "\(movies)", words: movies == 1 ? "movie" : "movies") }
                 if let fresh = recap.newShows, fresh > 0 { Fact(figure: "\(fresh)", words: fresh == 1 ? "new show" : "new shows") }
                 if let days = recap.daysWatched, days > 0 { Fact(figure: "\(days)", words: "days with something on") }
             }
@@ -506,7 +506,7 @@ struct RecapSlideView: View {
         let rated = films.contains { ($0.rating ?? 0) > 0 }
         let mid = Double(films.count - 1) / 2
         return Column(spacing: 10) {
-            Say(text: rated ? (isMe ? "Films you loved" : "Films they loved") : "On the big screen").rise(0)
+            Say(text: rated ? (isMe ? "Movies you loved" : "Movies they loved") : "On the big screen").rise(0)
             HStack(alignment: .bottom, spacing: -6) {
                 ForEach(Array(films.enumerated()), id: \.offset) { offset, film in
                     let o = Double(offset) - mid
@@ -608,7 +608,7 @@ struct RecapSlideView: View {
                     CoverArt(url: fav.cover, radius: 6).frame(width: 90)
                         .shadow(color: .black.opacity(0.6), radius: 10, y: 6)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Favourite read").font(MarqueeFont.canvasBody(11.5, .semibold)).foregroundStyle(RecapGel.inkSoft)
+                        Text("Favorite read").font(MarqueeFont.canvasBody(11.5, .semibold)).foregroundStyle(RecapGel.inkSoft)
                         Text(fav.title).font(MarqueeFont.canvasBody(21, .heavy)).foregroundStyle(RecapGel.ink).lineLimit(3)
                         if let author = fav.author { Text(author).font(MarqueeFont.canvasBody(13)).foregroundStyle(RecapGel.inkSoft) }
                         if let rating = fav.rating {
@@ -755,7 +755,7 @@ private struct RecapIntro: View {
             VStack {
                 Spacer()
                 if step == 0 {
-                    Text("Tap to roll film")
+                    Text("Tap to start")
                         .font(MarqueeFont.canvasBody(13))
                         .foregroundStyle(RecapGel.inkSoft)
                         .transition(.opacity)
@@ -792,7 +792,7 @@ private struct RecapQuizView: View {
                     .font(MarqueeFont.canvasBody(24, .bold))
                     .foregroundStyle(RecapGel.ink)
                 CountUp(value: quiz.truth, size: 120, gel: RecapGel.velvet)
-                Unit(text: quiz.isHours ? "hours of watching" : "episodes and films")
+                Unit(text: quiz.isHours ? "hours of watching" : "episodes and movies")
                 Meta(text: RecapText.compare(recap.minutes)).padding(.top, 6)
             } else {
                 Text(question)
@@ -825,7 +825,7 @@ private struct RecapQuizView: View {
 
     private var question: String {
         let who = isMe ? "do you think you" : "do you think they"
-        return quiz.isHours ? "How many hours \(who) spent watching?" : "How many episodes and films \(who) watched?"
+        return quiz.isHours ? "How many hours \(who) spent watching?" : "How many episodes and movies \(who) watched?"
     }
 }
 
@@ -961,7 +961,7 @@ struct RecapTicket: View {
         if watched {
             out.append((RecapText.hours(recap.minutes).mqGrouped, "hours watched"))
             out.append(((recap.episodes ?? 0).mqGrouped, recap.episodes == 1 ? "episode" : "episodes"))
-            out.append(("\(recap.movies ?? 0)", recap.movies == 1 ? "film" : "films"))
+            out.append(("\(recap.movies ?? 0)", recap.movies == 1 ? "movie" : "movies"))
         }
         if let books = recap.reading?.books, books > 0 { out.append(("\(books)", books == 1 ? "book" : "books")) }
         else if let manga = recap.reading?.manga, manga > 0 { out.append(("\(manga)", "manga")) }

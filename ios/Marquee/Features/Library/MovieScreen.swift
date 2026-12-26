@@ -30,7 +30,7 @@ struct MovieScreen: View {
                     hero(movie)
                     about(movie)
                 } trailing: {
-                    ReviewsSection(itemType: "movie", itemID: movieID, subject: "this film")
+                    ReviewsSection(itemType: "movie", itemID: movieID, subject: "this movie")
                 }
                 // See ShowScreen: the wash belongs behind the page, not inside the
                 // scrolling column, or the safe area can't be reached.
@@ -43,7 +43,7 @@ struct MovieScreen: View {
                 SkeletonBlock(height: 240).padding(MQ.gutter)
             }
         }
-        .navigationTitle(movie?.displayTitle ?? "Film")
+        .navigationTitle(movie?.displayTitle ?? "Movie")
         .navigationBarTitleDisplayMode(.inline)
         .environment(gate)
         .onChange(of: movie?.isWatched) { _, watched in gate.earned = watched ?? false }
@@ -55,9 +55,9 @@ struct MovieScreen: View {
         }
         .task(id: requestStatus?.isBusy) { await pollRequest() }
         .failureBanner($failure)
-        .confirmationDialog("Remove \(movie?.displayTitle ?? "this film")?", isPresented: $confirmingRemove,
+        .confirmationDialog("Remove \(movie?.displayTitle ?? "this movie")?", isPresented: $confirmingRemove,
                             titleVisibility: .visible) {
-            Button("Remove film", role: .destructive) { Task { await setState("none") } }
+            Button("Remove movie", role: .destructive) { Task { await setState("none") } }
         } message: {
             Text("Its watch date and your rating are deleted.")
         }
