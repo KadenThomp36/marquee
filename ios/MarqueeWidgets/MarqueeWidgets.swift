@@ -50,12 +50,30 @@ struct UpNextWidget: Widget {
         StaticConfiguration(kind: "dev.kadenthompson.marquee.upnext",
                             provider: SnapshotProvider()) { entry in
             UpNextWidgetView(entry: entry)
-                .containerBackground(Color.mqGround, for: .widget)
+                .containerBackground(for: .widget) { UpNextBackground(entry: entry) }
         }
         .configurationDisplayName("Up Next")
         .description("The next episode waiting for you, with a button to cross it off.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge,
                             .accessoryRectangular, .accessoryInline])
+    }
+}
+
+/// The small widget is all poster, so its art fills the widget edge to edge.
+struct UpNextBackground: View {
+    let entry: SnapshotEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        Color.mqGround
+            .overlay {
+                if family == .systemSmall, entry.snapshot.isPaired, let show = entry.snapshot.upNext.first {
+                    WidgetPoster(url: show.poster, contentMode: .fill)
+                    LinearGradient(colors: [.clear, .black.opacity(0.92)],
+                                   startPoint: .center, endPoint: .bottom)
+                }
+            }
+            .clipped()
     }
 }
 
@@ -73,9 +91,9 @@ struct UpNextWidgetView: View {
         } else {
             switch family {
             case .accessoryInline:
-                Text(inlineText(shows[0]))
+                Text(inlineText(shows[0])).widgetURL(deepLink(shows[0]))
             case .accessoryRectangular:
-                rectangular(shows[0])
+                rectangular(shows[0]).widgetURL(deepLink(shows[0]))
             case .systemSmall:
                 small(shows[0])
             case .systemLarge:
@@ -102,22 +120,18 @@ struct UpNextWidgetView: View {
     }
 
     private func small(_ show: WidgetShow) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            WidgetPoster(url: show.poster)
-            LinearGradient(colors: [.clear, .black.opacity(0.92)],
-                           startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(show.title)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(show.episodeCode ?? "")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.mqBrassBright)
-            }
-            .padding(10)
+        VStack(alignment: .leading, spacing: 2) {
+            punchButton(show)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 0)
+            Text(show.title)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Text(show.episodeCode ?? "")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.mqBrassBright)
         }
-        .overlay(alignment: .topTrailing) { punchButton(show).padding(8) }
         .widgetURL(deepLink(show))
     }
 
@@ -217,13 +231,17 @@ struct EpisodesWaitingView: View {
     let entry: SnapshotEntry
     @Environment(\.widgetFamily) private var family
 
+    private var noun: String {
+        entry.snapshot.episodesWaiting == 1 ? "episode waiting" : "episodes waiting"
+    }
+
     var body: some View {
         if !entry.snapshot.isPaired {
             UnpairedFace()
         } else {
             switch family {
             case .accessoryInline:
-                Text("\(entry.snapshot.episodesWaiting) episodes waiting")
+                Text("\(entry.snapshot.episodesWaiting) \(noun)")
             case .accessoryCircular:
                 Gauge(value: Double(min(entry.snapshot.episodesWaiting, 50)), in: 0...50) {
                     Image(systemName: "play.rectangle.on.rectangle")
@@ -237,7 +255,7 @@ struct EpisodesWaitingView: View {
                         .font(.system(size: 44, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.mqBrass)
                         .minimumScaleFactor(0.5)
-                    Text(entry.snapshot.episodesWaiting == 1 ? "episode waiting" : "episodes waiting")
+                    Text(noun)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Color.mqInkSoft)
                         .multilineTextAlignment(.center)
@@ -286,31 +304,68 @@ struct ReadingWidgetView: View {
                 Text(reads[0].title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 ProgressView(value: reads[0].fraction).widgetAccentable()
             }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(reads.prefix(family == .systemMedium ? 3 : 1)) { read in
-                    HStack(spacing: 10) {
-                        WidgetPoster(url: read.cover, symbol: "book.closed")
-                            .frame(width: family == .systemSmall ? 44 : 38)
-                            .clipShape(.rect(cornerRadius: 5))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(read.title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.mqInk)
-                                .lineLimit(2)
-                            WidgetProgress(fraction: read.fraction)
-                            if let total = read.total {
-                                Text("\(read.progress) of \(total)")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Color.mqInkMuted)
-                            }
-                        }
-                    }
+            .widgetURL(deepLink(reads[0]))
+        } else if family == .systemMedium {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(reads.prefix(3), id: \.self) { read in
+                    Link(destination: deepLink(read)) { row(read) }
                 }
                 Spacer(minLength: 0)
             }
-            .widgetURL(URL(string: "marquee://library"))
+        } else {
+            small(reads[0])
+                .widgetURL(deepLink(reads[0]))
         }
+    }
+
+    private func small(_ read: WidgetRead) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top) {
+                WidgetPoster(url: read.cover, symbol: "book.closed")
+                    .clipShape(.rect(cornerRadius: 5))
+                Spacer(minLength: 0)
+                pages(read)
+            }
+            Text(read.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.mqInk)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            WidgetProgress(fraction: read.fraction)
+        }
+    }
+
+    /// Three of these have to fit a medium widget, so the count shares the title's line.
+    private func row(_ read: WidgetRead) -> some View {
+        HStack(spacing: 10) {
+            WidgetPoster(url: read.cover, symbol: "book.closed")
+                .frame(width: 24)
+                .clipShape(.rect(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(read.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.mqInk)
+                    Spacer(minLength: 0)
+                    pages(read).layoutPriority(1)
+                }
+                .lineLimit(1)
+                WidgetProgress(fraction: read.fraction)
+            }
+        }
+    }
+
+    @ViewBuilder private func pages(_ read: WidgetRead) -> some View {
+        if let total = read.total {
+            Text("\(read.progress) of \(total)")
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(Color.mqInkSoft)
+        }
+    }
+
+    private func deepLink(_ read: WidgetRead) -> URL {
+        URL(string: "marquee://\(read.kind)/\(read.id)")!
     }
 }
 
@@ -319,6 +374,7 @@ struct ReadingWidgetView: View {
 struct WidgetPoster: View {
     let url: String?
     var symbol = "film"
+    var contentMode: ContentMode = .fit
 
     var body: some View {
         // A widget timeline can't await a download, so art comes from the small cache
@@ -333,7 +389,7 @@ struct WidgetPoster: View {
                     .foregroundStyle(Color.mqInkMuted.opacity(0.6))
             }
         }
-        .aspectRatio(MQ.posterAspect, contentMode: .fit)
+        .aspectRatio(MQ.posterAspect, contentMode: contentMode)
         .clipped()
     }
 }
@@ -387,9 +443,17 @@ extension WidgetSnapshot {
         updatedAt: .now,
         upNext: [WidgetShow(id: 1, title: "The Long Weekend", poster: nil,
                             episodeCode: "S4 · E7", episodeTitle: "Small Hours",
-                            season: 4, number: 7, watched: 31, aired: 36)],
+                            season: 4, number: 7, watched: 31, aired: 36),
+                 WidgetShow(id: 2, title: "Harbour Lights", poster: nil,
+                            episodeCode: "S1 · E3", episodeTitle: "Low Water",
+                            season: 1, number: 3, watched: 2, aired: 8),
+                 WidgetShow(id: 3, title: "Second Shift", poster: nil,
+                            episodeCode: "S2 · E10", episodeTitle: "Clocking Off",
+                            season: 2, number: 10, watched: 19, aired: 20)],
         reading: [WidgetRead(id: 1, kind: "book", title: "The Glasshouse Year",
-                             cover: nil, progress: 184, total: 452)],
+                             cover: nil, progress: 184, total: 452),
+                  WidgetRead(id: 2, kind: "book", title: "Salt Roads",
+                             cover: nil, progress: 61, total: 318)],
         episodesWaiting: 12,
         isPaired: true)
 }
