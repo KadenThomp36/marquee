@@ -715,16 +715,38 @@ struct BookRequestsScreen: View {
 
 // MARK: - Choose a copy
 
-/// Every copy the indexers found, best matches first, the ones already tried marked —
-/// for when no copy matched well enough, or the good ones failed.
+/// The copies on their own, for the request list, where there's no details sheet to be in.
 struct CopyPickerSheet: View {
+    let request: BookRequest
+    let onPicked: (BookRequest) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            CopyPicker(request: request, onPicked: onPicked)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                }
+        }
+        .presentationBackground(Color.mqGround)
+    }
+}
+
+/// Every copy the indexers found, best matches first, the ones already tried marked —
+/// for when no copy matched well enough, or the good ones failed. Picking one goes back to
+/// whatever opened this; a refusal stays here, with the list still up.
+struct CopyPicker: View {
     let request: BookRequest
     let onPicked: (BookRequest) -> Void
 
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var detail: BookRequest?
+    /// Why there's no list.
     @State private var error: String?
+    /// Why the copy picked wasn't taken.
+    @State private var failure: String?
     @State private var confirming: BookRequestChoice?
     @State private var busy = false
 
@@ -735,54 +757,49 @@ struct CopyPickerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            MarqueeScreen {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let message = (detail ?? request).message, !message.isEmpty {
-                            Text(message)
-                                .font(.mqSub)
-                                .foregroundStyle(Color.mqInkSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if detail == nil, error == nil {
-                            ProgressView().tint(Color.mqBrass)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 30)
-                        } else if let error {
-                            LoadFailure(message: error) { await load() }
-                        } else if choices.isEmpty {
-                            EmptyLine("No copies to choose from. Search again from the request.")
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(choices) { choice in
-                                    row(choice)
-                                    if choice.id != choices.last?.id {
-                                        Divider().overlay(Color.mqHairline)
-                                    }
+        MarqueeScreen {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let message = (detail ?? request).message, !message.isEmpty {
+                        Text(message)
+                            .font(.mqSub)
+                            .foregroundStyle(Color.mqInkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if detail == nil, error == nil {
+                        ProgressView().tint(Color.mqBrass)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 30)
+                    } else if let error {
+                        LoadFailure(message: error) { await load() }
+                    } else if choices.isEmpty {
+                        EmptyLine("No copies to choose from. Search again from the request.")
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(choices) { choice in
+                                row(choice)
+                                if choice.id != choices.last?.id {
+                                    Divider().overlay(Color.mqHairline)
                                 }
                             }
-                            .mqPanel(radius: MQ.radius)
                         }
+                        .mqPanel(radius: MQ.radius)
                     }
-                    .padding(MQ.gutter)
                 }
-            }
-            .navigationTitle("Choose a copy")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-            }
-            .confirmationDialog("Download this copy?", isPresented: Binding(
-                get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                                titleVisibility: .visible, presenting: confirming) { choice in
-                Button("Download it") { Task { await pick(choice) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { choice in
-                Text(choice.title ?? "")
+                .padding(MQ.gutter)
             }
         }
-        .presentationBackground(Color.mqGround)
+        .navigationTitle("Choose a copy")
+        .navigationBarTitleDisplayMode(.inline)
+        .failureBanner($failure)
+        .confirmationDialog("Download this copy?", isPresented: Binding(
+            get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            titleVisibility: .visible, presenting: confirming) { choice in
+            Button("Download it") { Task { await pick(choice) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { choice in
+            Text(choice.title ?? "")
+        }
         .task { await load() }
     }
 
@@ -833,8 +850,9 @@ struct CopyPickerSheet: View {
     }
 
     private func pick(_ choice: BookRequestChoice) async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
+        failure = nil
         defer { busy = false }
         do {
             let updated = try await client.post("book-requests/\(request.id)/pick",
@@ -843,7 +861,7 @@ struct CopyPickerSheet: View {
             onPicked(updated)
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            failure = error.localizedDescription
         }
     }
 }
@@ -919,9 +937,9 @@ struct BookRequestDetailSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
-            .sheet(isPresented: $picking) {
+            .navigationDestination(isPresented: $picking) {
                 if let shown {
-                    CopyPickerSheet(request: shown) { picked in
+                    CopyPicker(request: shown) { picked in
                         current = picked
                         onUpdate(picked)
                     }
@@ -956,6 +974,11 @@ struct BookRequestDetailSheet: View {
         .presentationDetents([.medium, .large])
         .presentationBackground(Color.mqGround)
         .task { await load() }
+        // The page behind polls while a request moves; what it hears is newer than the answer
+        // to the last tap here. It drops a cancelled request, which this still shows.
+        .onChange(of: request) { _, new in
+            if new != nil { current = nil }
+        }
     }
 
     // MARK: Pieces
