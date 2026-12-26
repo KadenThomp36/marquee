@@ -40,7 +40,7 @@ extension BookRequestPhase {
         case .done: "In Calibre"
         case .pick: "Choose a copy"
         case .failed: "No copy yet"
-        case .cancelled: "Cancelled"
+        case .cancelled: "Canceled"
         case .unknown: "Requested"
         }
     }
@@ -541,7 +541,7 @@ struct BookRequestsScreen: View {
                 .foregroundStyle(Color.mqInkMuted)
                 .fixedSize(horizontal: false, vertical: true)
         } else if unavailable {
-            Label("The book downloader isn\u{2019}t answering. Try again in a bit.", systemImage: "wifi.exclamationmark")
+            Label("The book downloader isn\u{2019}t answering. Try again in a minute.", systemImage: "wifi.exclamationmark")
                 .font(.mqSub)
                 .foregroundStyle(Color.mqInkSoft)
         } else if results.isEmpty, !searching, searched == trimmed {

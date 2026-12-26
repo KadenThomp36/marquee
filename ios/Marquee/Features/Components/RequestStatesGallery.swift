@@ -183,7 +183,7 @@ enum BookRequestSamples {
            "message": "No copies found (12 results, none were ebooks).", "requested_by": "Kaden", "mine": true,
            "created_at": "\(MQTime.stamp(Date().addingTimeInterval(-90000)))"},
           {"id": 9007, "title": "Klara and the Sun", "author": "Kazuo Ishiguro", "state": "cancelled",
-           "message": "Cancelled", "requested_by": "Sam", "mine": false,
+           "message": "Canceled", "requested_by": "Sam", "mine": false,
            "created_at": "\(MQTime.stamp(Date().addingTimeInterval(-3600)))"}
         ]
         """

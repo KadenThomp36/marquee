@@ -568,7 +568,7 @@ struct SeasonRequestSheet: View {
                 Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 21))
                     .foregroundStyle(allSelected ? Color.mqBrass : Color.mqHairlineBold)
-                Text(allSelected ? "Clear selection" : "Select every season not on Plex")
+                Text(allSelected ? "Clear selection" : "Select all not on Plex")
                     .font(.mqSub)
                     .foregroundStyle(Color.mqInk)
                 Spacer()
@@ -777,7 +777,7 @@ struct MovieRequestSheet: View {
         case .processing: "Approved. Radarr is looking for a copy."
         case .downloading: "It appears on Plex when it finishes."
         case .partial, .available: ""
-        case .unknown: "The request server didn\u{2019}t answer. Try again in a bit."
+        case .unknown: "The request server didn\u{2019}t answer. Try again in a minute."
         }
     }
 

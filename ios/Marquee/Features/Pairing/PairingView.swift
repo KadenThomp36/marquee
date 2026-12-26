@@ -164,7 +164,7 @@ struct PairingView: View {
 
             MethodCard(
                 title: "Use a pairing code",
-                detail: "Get one in the web app, under Settings, Devices.",
+                detail: "Get one in the web app, under Settings, Account and devices.",
                 symbol: "number.circle.fill",
                 emphasised: true
             ) {
@@ -253,7 +253,7 @@ struct PairingView: View {
                     if new.count == 6 { Task { await claim() } }
                 }
 
-            Text("In the web app, open **Settings**, then **Devices**, then **Pair a new device**. Codes last five minutes and work once.")
+            Text("In the web app, open **Settings**, then **Account and devices**, then **Pair a new device**. Codes last five minutes and work once.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
 
