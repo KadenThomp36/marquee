@@ -8123,7 +8123,7 @@ def plex_status(user=Depends(current_user)):
 
 PLEX_URL = os.environ.get("PLEX_URL", "http://192.168.10.42:32400")
 _plex_meta_cache = {}     # ratingKey -> tmdb id
-_plex_accounts = {"at": 0, "map": {}}
+_plex_accounts = {"at": 0, "map": {}, "complete": True}
 
 
 def plex_get(path, token, **params):
@@ -8141,29 +8141,35 @@ def plex_owner_token(con):
 
 
 def plex_account_map(token, refresh=False):
-    """plex accountID -> plex username (owner id 1 + real id + friends). Cached 12h, or ten
-    minutes when `refresh` asks again. Raises httpx.HTTPError when plex.tv can't say and
-    nothing is cached: a partial map would pass someone's plays over for good."""
+    """plex accountID -> plex username (owner id 1 + real id + everyone the server is shared
+    with). Cached 12h, or ten minutes when `refresh` asks again. When plex.tv can't give all
+    of it, _plex_accounts["complete"] is False and it's asked again in ten minutes."""
     age = time.time() - _plex_accounts["at"]
     if _plex_accounts["map"] and age < (600 if refresh else 43200):
         return _plex_accounts["map"]
     with db() as con:
         headers = {**plex_headers(plex_client_id(con)), "X-Plex-Token": token}
+    m, complete = {}, True
     try:
-        got = []
-        for what in ("user", "friends"):
-            r = httpx.get(f"https://plex.tv/api/v2/{what}", headers=headers, timeout=20)
-            r.raise_for_status()
-            got.append(r.json())
-        me, friends = got
-        m = {f.get("id"): f.get("username") or f.get("title") for f in friends}
-        m[1] = m[me.get("id")] = me.get("username")
-    except (httpx.HTTPError, ValueError, AttributeError) as e:
-        log.warning("plex account map: %s", _err_text(e))
-        if _plex_accounts["map"] and not refresh:
-            return _plex_accounts["map"]
-        raise httpx.ConnectError("plex.tv isn't answering")
-    _plex_accounts.update({"at": time.time(), "map": m})
+        r = httpx.get("https://plex.tv/api/v2/user", headers=headers, timeout=20)
+        r.raise_for_status()
+        me = r.json()
+        m[1] = m[me["id"]] = me.get("username")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        log.warning("plex account: %s", _err_text(e))
+        complete = False
+    try:
+        # XML, and older than /api/v2/friends, which plex.tv now answers 410 Gone
+        r = httpx.get("https://plex.tv/api/users", headers=headers, timeout=20)
+        r.raise_for_status()
+        for u in ET.fromstring(r.content).iter("User"):
+            m[int(u.get("id"))] = u.get("username") or u.get("title")
+    except (httpx.HTTPError, ET.ParseError, ValueError, TypeError) as e:
+        log.warning("plex friends: %s", _err_text(e))
+        complete = False
+    if not complete:
+        m = {**_plex_accounts["map"], **m}
+    _plex_accounts.update(at=time.time() - (0 if complete else 43200 - 600), map=m, complete=complete)
     return m
 
 
@@ -8277,11 +8283,17 @@ def plex_poll_once():
     entries = d.get("MediaContainer", {}).get("Metadata", []) or []
     if any(e.get("accountID") not in amap for e in entries):
         amap = plex_account_map(token, refresh=True)      # a friend added since it was cached
+    # someone here whose account we can't recognise right now: an unknown play may be theirs
+    unnamed = not _plex_accounts["complete"] and \
+        set(users_by_plex) - {(name or "").lower() for name in amap.values()}
     newest = cursor
     # first everything that asks Plex or TMDB, then the writes in one go: SQLite has a
     # single write lock, and nobody's tap should wait for TMDB behind it
     plays = []
     for e in entries:
+        if unnamed and e.get("accountID") not in amap:
+            log.warning("plex poll: can't tell whose play this is yet, waiting")
+            break     # passing it over would lose it for good
         uid = users_by_plex.get((amap.get(e.get("accountID")) or "").lower())
         mtype = e.get("type")
         if uid and mtype in ("movie", "episode"):
@@ -8324,7 +8336,10 @@ def plex_poll_once():
 
 
 def plex_poll_tick():
-    log.debug("plex poll: %s", plex_poll_once())
+    try:
+        log.debug("plex poll: %s", plex_poll_once())
+    except httpx.HTTPError as e:          # Plex restarting is no news: one line, not a traceback
+        log.warning("plex poll: %s", _err_text(e))
 
 
 @app.post("/api/webhook/plex")
