@@ -1026,7 +1026,7 @@ routes.login = async (mode = "login") => {
         autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next">
       <input id="p" name="password" placeholder="Password" aria-label="Password" type="password"
         autocomplete="${isReg ? "new-password" : "current-password"}" enterkeyhint="go">
-      <button class="btn pri" type="submit" id="go">${isReg ? "Create account" : "Take your seat"}</button>
+      <button class="btn pri" type="submit" id="go">${isReg ? "Create account" : "Sign in"}</button>
     </form>
     <div class="err" id="err"></div>
     ${SIGNUP_OPEN ? `<div class="switch">${isReg
@@ -2145,11 +2145,11 @@ const LIB = {
     },
   },
   movies: {
-    path: "/movies", noun: ["film", "films"], def: "watchlist",
+    path: "/movies", noun: ["movie", "movies"], def: "watchlist",
     shelves: [["watchlist", "Watchlist"], ["watched", "Watched"]],
     empty: {
-      watched: `No films logged yet. Find one in <a class="tlink" href="#/search">Discover</a>.`,
-      watchlist: `Films you want to see land here. Find one in <a class="tlink" href="#/search">Discover</a>.`,
+      watched: `No movies logged yet. Find one in <a class="tlink" href="#/search">Discover</a>.`,
+      watchlist: `Movies you want to see land here. Find one in <a class="tlink" href="#/search">Discover</a>.`,
     },
   },
 };
@@ -2440,7 +2440,7 @@ function libSheet(kind, d, id, act) {
   if (kind === "movies" && k === "watchlist")
     rows.push(`<button class="sortopt" data-x="watched"><span>Mark watched</span>${I.check}</button>`);
   rows.push(`<button class="sortopt" data-x="list"><span>Add to a list</span>${I.listadd}</button>`);
-  rows.push(`<button class="sortopt" data-x="open"><span>Open ${kind === "shows" ? "show" : "film"}</span>${I.chevS}</button>`);
+  rows.push(`<button class="sortopt" data-x="open"><span>Open ${kind === "shows" ? "show" : "movie"}</span>${I.chevS}</button>`);
   if (kind === "movies" || k === "watchlist")
     rows.push(`<button class="sortopt danger" data-x="remove"><span>${kind === "movies" ? "Remove from Library" : it.last_watched ? "Remove show and watch history" : "Remove from watchlist"}</span>${I.trash}</button>`);
   const s = sheet(`<div class="lsh-head"><img src="${POSTER(it.poster)}" alt=""><div><div class="sh-t">${esc(it.title)}</div>
@@ -5076,7 +5076,7 @@ routes.list = async (id, quiet) => {
       <img class="poster" loading="lazy" src="${POSTER(it.poster)}" alt="">
       <div class="scrim"></div>
       <a class="fill" href="#/${it.type}/${it.id}" aria-label="${esc(it.title)}"></a>
-      ${mixed ? `<span class="badge">${{ show: "TV", movie: "Film", book: "Book", manga: "Manga", game: "Game" }[it.type] || ""}</span>` : ""}
+      ${mixed ? `<span class="badge">${{ show: "TV", movie: "Movie", book: "Book", manga: "Manga", game: "Game" }[it.type] || ""}</span>` : ""}
       ${canEdit ? `<button class="lc-rm rmlist" title="Remove from list">${I.x}</button>` : ""}
       <div class="info">
         <div class="t">${esc(it.title)}</div>
@@ -5281,7 +5281,7 @@ routes.movie = async id => {
 const FIRST_CREDITS = 24;      // the best known come first; a long career is hundreds of titles
 const credit = c => `
   <div class="pcard"><div class="pshot"><a href="#/${c.type}/${c.id}"><img class="poster" loading="lazy" src="${POSTER(c.poster)}" alt=""></a>
-    <span class="badge">${c.type === "show" ? "TV" : "Film"}</span>
+    <span class="badge">${c.type === "show" ? "TV" : "Movie"}</span>
     ${c.vote ? `<span class="votebadge">${I.star} ${c.vote}</span>` : ""}</div>
     <a class="t" href="#/${c.type}/${c.id}">${esc(c.title)}</a>
     <div class="y">${c.character ? esc(c.character) : (c.year || "")}</div></div>`;
@@ -5358,10 +5358,10 @@ function watchedYearsHTML(items, kind, animate = true) {
 }
 const watchedHref = (username, kind, me) =>
   me ? `#/watched/${kind}` : `#/u/${encodeURIComponent(username)}/watched/${kind}`;
-const watchedNoun = (kind, n) => `${n} ${{ shows: "series", movies: n === 1 ? "film" : "films",
+const watchedNoun = (kind, n) => `${n} ${{ shows: "series", movies: n === 1 ? "movie" : "movies",
   books: n === 1 ? "book" : "books", manga: "manga" }[kind]}`;
 // the grid's tabs: books / manga only exist for members who keep that shelf
-const watchedKinds = feats => [["shows", "Shows"], ["movies", "Films"],
+const watchedKinds = feats => [["shows", "Shows"], ["movies", "Movies"],
   ...(feats?.books ? [["books", "Books"]] : []), ...(feats?.manga ? [["manga", "Manga"]] : [])];
 
 async function loadWatchedRails(username, me, host, feats = {}) {
@@ -5372,8 +5372,8 @@ async function loadWatchedRails(username, me, host, feats = {}) {
   const data = await Promise.all(kinds.map(k =>
     api(`/watched/${encodeURIComponent(who)}/${k}?limit=14`).catch(() => null)));
   const titles = me
-    ? { shows: "Shows you've watched", movies: "Films you've watched", books: "Books you've read", manga: "Manga you've read" }
-    : { shows: "Shows watched", movies: "Films watched", books: "Books read", manga: "Manga read" };
+    ? { shows: "Shows you've watched", movies: "Movies you've watched", books: "Books you've read", manga: "Manga you've read" }
+    : { shows: "Shows watched", movies: "Movies watched", books: "Books read", manga: "Manga read" };
   const rail = (d, kind, title) => {
     if (!d || !d.items.length) return "";
     return `<div class="section"><h2>${title}</h2><div class="rule"></div>
@@ -6050,7 +6050,7 @@ function posterTile(r) {
   return `<div class="pcard" data-id="${r.id}" data-type="${r.type}">
     <div class="pshot">
       <a href="#/${r.type}/${r.id}"><img class="poster" loading="lazy" src="${POSTER(r.poster)}" alt=""></a>
-      <span class="badge">${r.type === "show" ? "TV" : "Film"}</span>
+      <span class="badge">${r.type === "show" ? "TV" : "Movie"}</span>
       ${r.vote ? `<span class="votebadge">${I.star} ${r.vote}</span>` : ""}
       <span data-listmark="${r.type}:${r.id}">${listMark(r.type, r.id)}</span>
       <div class="act">
@@ -6151,7 +6151,7 @@ routes.search = () => {
   // one search box for everything you track: TV/film from TMDB, and — for people who
   // read — books (Hardcover) and manga (AniList) in the same results
   const f = ME.features || {};
-  const kinds = [["all", "All"], ["screen", "Shows & films"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
+  const kinds = [["all", "All"], ["screen", "Shows & movies"], ...(f.books ? [["books", "Books"]] : []), ...(f.manga ? [["manga", "Manga"]] : []),
     ...(f.games ? [["games", "Games"]] : [])];
   let SF = kinds.some(([k]) => k === part(2)) ? part(2) : "all";
   // Each source answers at its own pace (TMDB in ~200 ms, Hardcover/AniList can take a
@@ -6160,7 +6160,7 @@ routes.search = () => {
   // Answers are kept per query so backspacing is instant, and a newer keystroke cancels
   // the requests of the one before so they don't hog the browser's connections.
   const SRC = [
-    { k: "screen", on: true, path: "/search", title: "Shows & films", more: null, tile: posterTile },
+    { k: "screen", on: true, path: "/search", title: "Shows & movies", more: null, tile: posterTile },
     { k: "books", on: !!f.books, path: "/books/search", title: "Books", more: "books", tile: x => readTile(x, "book") },
     { k: "manga", on: !!f.manga, path: "/manga/search", title: "Manga", more: "manga", tile: x => readTile(x, "manga") },
     { k: "games", on: !!f.games, path: "/games/search", title: "Games", more: "games", tile: gameTile }];
@@ -6766,7 +6766,7 @@ function advancedSection(a) {
     <div class="charts2">
       ${has("actors") ? `<div class="chart"><h3>Most-watched faces</h3><div class="sub">Titles watched</div>
         ${rankBars(a.actors.map(p => ({ name: p.name, img: p.img, v: p.shows + p.movies,
-          label: [p.shows ? p.shows + " show" + (p.shows > 1 ? "s" : "") : "", p.movies ? p.movies + " film" + (p.movies > 1 ? "s" : "") : ""].filter(Boolean).join(", ") })), { face: true, hue: "pink" })}</div>` : ""}
+          label: [p.shows ? p.shows + " show" + (p.shows > 1 ? "s" : "") : "", p.movies ? p.movies + " movie" + (p.movies > 1 ? "s" : "") : ""].filter(Boolean).join(", ") })), { face: true, hue: "pink" })}</div>` : ""}
       ${has("directors") ? `<div class="chart"><h3>Creators &amp; directors</h3>
         ${rankBars(a.directors.map(n => ({ name: n.name, v: n.count, label: n.count + " title" + (n.count > 1 ? "s" : "") })), { hue: "aqua" })}</div>` : ""}
     </div>` : "";
@@ -6815,7 +6815,7 @@ function yrSwitch(years, cur, me, who) {
 function ryCompare(minutes) {
   const h = (minutes || 0) / 60;
   if (h < 1) return "";
-  if (h < 8) return `About ${Math.max(1, Math.round(h / 2))} feature film${Math.round(h / 2) === 1 ? "" : "s"}' worth.`;
+  if (h < 8) return `About ${Math.max(1, Math.round(h / 2))} movie${Math.round(h / 2) === 1 ? "'s" : "s'"} worth.`;
   if (h < 24) return `That's a whole waking day, start to finish.`;
   const days = h / 24, flights = Math.round(h / 22);
   return `That's ${days < 10 ? days.toFixed(1) : Math.round(days)} days back to back${flights >= 2
@@ -6836,7 +6836,7 @@ function ryQuiz(d) {
   const r = d.year % 3;                         // a stable shuffle, so replays match
   const order = [[1, 0, 2], [0, 2, 1], [2, 1, 0]][r].map(i => opts[i]);
   return { truth, unit: useHours ? "hours" : "things", order,
-    q: useHours ? "How many hours do you think you spent watching?" : "How many episodes and films do you think you watched?" };
+    q: useHours ? "How many hours do you think you spent watching?" : "How many episodes and movies do you think you watched?" };
 }
 
 // the ticket: the summary that ends the show, sits on the landing, and gets shared
@@ -6848,7 +6848,7 @@ function ryTicket(d, me, username, { stub = true } = {}) {
   if (watched) {
     if (d.minutes >= 60) add(ryHours(d.minutes), "hour watched", "hours watched");
     else add(Math.round(d.minutes || 0), "minute watched", "minutes watched");
-    add(d.episodes, "episode"); add(d.movies, "film");
+    add(d.episodes, "episode"); add(d.movies, "movie");
   }
   if (R && R.books) add(R.books, "book");
   else if (R && R.manga) add(R.manga, "manga", "manga");
@@ -6916,7 +6916,7 @@ function recapSlides(d, me, username) {
       <h2 class="ry-big-year">${d.year}</h2>
       <p class="ry-lede">${first} year in lights</p>
     </div>
-    <p class="ry-tap">Tap to roll film</p></div>`]);
+    <p class="ry-tap">Tap to start</p></div>`]);
 
   // 2 · the guessing game
   const quiz = watched ? ryQuiz(d) : null;
@@ -6926,7 +6926,7 @@ function recapSlides(d, me, username) {
       `<button class="ry-opt" data-v="${v}">${v.toLocaleString()}</button>`).join("")}</div>
     <div class="ry-answer">
       <p class="ry-num" data-count="${quiz.truth}">${quiz.truth.toLocaleString()}</p>
-      <p class="ry-unit">${quiz.unit === "hours" ? "hours of watching" : "episodes and films"}</p>
+      <p class="ry-unit">${quiz.unit === "hours" ? "hours of watching" : "episodes and movies"}</p>
       <p class="ry-say">${ryCompare(d.minutes)}</p>
     </div></div>`]);
 
@@ -6936,7 +6936,7 @@ function recapSlides(d, me, username) {
     <p class="ry-num" data-count="${d.episodes || 0}">${(d.episodes || 0).toLocaleString()}</p>
     <p class="ry-unit">${d.episodes === 1 ? "episode" : "episodes"}</p>
     <ul class="ry-facts">
-      ${d.movies ? `<li><b>${d.movies}</b> ${d.movies === 1 ? "film" : "films"}</li>` : ""}
+      ${d.movies ? `<li><b>${d.movies}</b> ${d.movies === 1 ? "movie" : "movies"}</li>` : ""}
       ${d.new_shows ? `<li><b>${d.new_shows}</b> new ${d.new_shows === 1 ? "show" : "shows"}</li>` : ""}
       ${d.days_watched ? `<li><b>${d.days_watched}</b> ${d.days_watched === 1 ? "day" : "days"} with something on</li>` : ""}
     </ul></div>`]);
@@ -7007,7 +7007,7 @@ function recapSlides(d, me, username) {
   // 9 · films
   const films = (d.top_movies || []).slice(0, 5);
   if (films.length) S.push(["velvet", `<div class="ry-films">
-    <p class="ry-say">${films.some(f => f.rating) ? (me ? "Films you loved" : "Films they loved") : "On the big screen"}</p>
+    <p class="ry-say">${films.some(f => f.rating) ? (me ? "Movies you loved" : "Movies they loved") : "On the big screen"}</p>
     <div class="ry-filmrow n${films.length}">${films.map((f, i) => `<figure style="--i:${i}">
       <img src="${POSTER(f.poster)}" alt="">${f.rating ? `<b>${num(f.rating)}</b>` : ""}
       <figcaption>${esc(f.title)}</figcaption></figure>`).join("")}</div>
@@ -7080,7 +7080,7 @@ function recapReadingSlides(R, me) {
   if (fav || rec.length) S.push(["velvet", `<div class="ry-record">
     <p class="ry-say">${me ? "Your" : "Their"} reading, on the record</p>
     ${fav ? `<div class="ry-fav"><img src="${POSTER(fav.cover)}" alt="">
-      <div><small>Favourite read</small><b>${esc(fav.title)}</b>${fav.author ? `<span>${esc(fav.author)}</span>` : ""}<em>${fav.rating}<small>/10</small></em></div></div>` : ""}
+      <div><small>Favorite read</small><b>${esc(fav.title)}</b>${fav.author ? `<span>${esc(fav.author)}</span>` : ""}<em>${fav.rating}<small>/10</small></em></div></div>` : ""}
     ${rec.length ? `<dl>${rec.map(([k, v, s]) => `<div><dt>${k}</dt><dd><b>${v}</b><span>${s}</span></dd></div>`).join("")}</dl>` : ""}
   </div>`]);
   return S;
@@ -7089,7 +7089,7 @@ function recapReadingSlides(R, me) {
 async function shareRecap(d, me, username) {
   const R = d.reading, bits = [];
   if ((d.episodes || 0) + (d.movies || 0)) bits.push(...[d.minutes >= 60 && `${ryPlural(ryHours(d.minutes), "hour")} watched`,
-    d.episodes && ryPlural(d.episodes, "episode"), d.movies && ryPlural(d.movies, "film")].filter(Boolean));
+    d.episodes && ryPlural(d.episodes, "episode"), d.movies && ryPlural(d.movies, "movie")].filter(Boolean));
   if (R && R.books) bits.push(`${ryPlural(R.books, "book")} read`);
   if (R && R.manga) bits.push(`${R.manga} manga finished`);
   if (R && !R.books && !R.manga && R.pages) bits.push(`${ryPlural(R.pages, "page")} read`);
