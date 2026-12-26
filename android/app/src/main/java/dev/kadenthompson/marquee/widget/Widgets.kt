@@ -14,7 +14,6 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
-import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -22,6 +21,7 @@ import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -31,7 +31,6 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
-import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -45,9 +44,9 @@ import androidx.glance.unit.ColorProvider
 import dev.kadenthompson.marquee.R
 import dev.kadenthompson.marquee.model.Dashboard
 import dev.kadenthompson.marquee.model.MarkResponse
+import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.notify.Background
 import dev.kadenthompson.marquee.notify.RefreshWorker
-import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.shortcuts.Shortcuts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +78,7 @@ class PunchAction : ActionCallback {
         val number = parameters[NumberKey] ?: return
         val client = Background.client(context) ?: return
         val ok = runCatching { client.post<MarkResponse>("show/$show/watch", body("season" to season, "number" to number)) }.isSuccess
-        withContext(Dispatchers.Main) { Toast.makeText(context, if (ok) "Marked S$season · E$number watched" else "Couldn't reach your Marquee server", Toast.LENGTH_SHORT).show() }
+        withContext(Dispatchers.Main) { Toast.makeText(context, if (ok) "Marked S$season E$number watched" else "Couldn't reach your Marquee server", Toast.LENGTH_SHORT).show() }
         runCatching { WidgetData.publish(context, client.get<Dashboard>("dashboard"), client) }.onFailure { RefreshWorker.now(context) }
     }
 }
@@ -110,7 +109,7 @@ private fun Frame(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Label(text: String) = Text(text, style = TextStyle(color = cp(Brass), fontSize = 10.sp, fontWeight = FontWeight.Bold))
+private fun Label(text: String) = Text(text, style = TextStyle(color = cp(Brass), fontSize = 11.sp, fontWeight = FontWeight.Bold))
 
 @Composable
 private fun Face(title: String, line: String, link: String, c: Context) {
@@ -143,12 +142,12 @@ class UpNextWidget : GlanceAppWidget() {
             !s.paired -> Face("Not paired", "Open the app to pair with your server.", "next", c)
             s.upNext.isEmpty() -> Face("All caught up", "Nothing in the queue.", "next", c)
             size.height >= 240.dp || (size.height >= 165.dp && size.width < 250.dp) -> Column(GlanceModifier.fillMaxSize()) {
-                Label("UP NEXT")
+                Label("Up Next")
                 Spacer(GlanceModifier.height(8.dp))
                 s.upNext.take(if (size.height >= 240.dp) 4 else 2).forEach { Row(c, it); Spacer(GlanceModifier.height(8.dp)) }
             }
             size.width >= 250.dp -> Column(GlanceModifier.fillMaxSize()) {
-                Label("UP NEXT")
+                Label("Up Next")
                 Spacer(GlanceModifier.height(6.dp))
                 androidx.glance.layout.Row(GlanceModifier.fillMaxWidth()) {
                     s.upNext.take(3).forEachIndexed { i, sh -> if (i > 0) Spacer(GlanceModifier.width(8.dp)); Card(c, sh, GlanceModifier.defaultWeight()) }
@@ -166,7 +165,7 @@ class UpNextWidget : GlanceAppWidget() {
                 Art(s.art, 54, 81)
                 Spacer(GlanceModifier.width(8.dp))
                 Column(GlanceModifier.defaultWeight()) {
-                    Label("UP NEXT")
+                    Label("Up Next")
                     Text(s.title, style = TextStyle(color = cp(Ink), fontSize = 13.sp, fontWeight = FontWeight.Bold), maxLines = 3)
                 }
             }
@@ -218,7 +217,12 @@ class UpNextWidget : GlanceAppWidget() {
     }
 }
 
-class UpNextWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = UpNextWidget() }
+/** Art is only fetched for a widget that's placed, so the first one asks for a refresh to get its own. */
+abstract class MarqueeWidgetReceiver(override val glanceAppWidget: GlanceAppWidget) : GlanceAppWidgetReceiver() {
+    override fun onEnabled(context: Context) { super.onEnabled(context); RefreshWorker.now(context) }
+}
+
+class UpNextWidgetReceiver : MarqueeWidgetReceiver(UpNextWidget())
 
 class WaitingWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -227,7 +231,7 @@ class WaitingWidget : GlanceAppWidget() {
             Frame {
                 if (!s.paired) Face("Not paired", "Open the app to pair.", "next", context)
                 else Column(GlanceModifier.fillMaxSize().clickable(open(context, "next")), verticalAlignment = Alignment.CenterVertically) {
-                    Label("UP NEXT")
+                    Label("Up Next")
                     Text("${s.waiting}", style = TextStyle(color = cp(Brass), fontSize = 44.sp, fontWeight = FontWeight.Bold))
                     Text(if (s.waiting == 1) "episode waiting" else "episodes waiting", style = TextStyle(color = cp(InkSoft), fontSize = 12.sp))
                     s.upNext.firstOrNull()?.let { Text("Next: ${it.title}", style = TextStyle(color = cp(Muted), fontSize = 11.sp), maxLines = 1) }
@@ -237,7 +241,7 @@ class WaitingWidget : GlanceAppWidget() {
     }
 }
 
-class WaitingWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = WaitingWidget() }
+class WaitingWidgetReceiver : MarqueeWidgetReceiver(WaitingWidget())
 
 class ReadingWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(DpSize(120.dp, 120.dp), DpSize(170.dp, 170.dp), DpSize(260.dp, 120.dp), DpSize(260.dp, 260.dp)))
@@ -252,7 +256,7 @@ class ReadingWidget : GlanceAppWidget() {
                     s.reading.isEmpty() -> Face("Nothing on the go", "Start something from your shelf.", "library/reading", context)
                     size.width < 250.dp && size.height < 165.dp -> Big(context, s.reading.first())
                     else -> Column(GlanceModifier.fillMaxSize()) {
-                        Label("READING")
+                        Label("Reading")
                         Spacer(GlanceModifier.height(6.dp))
                         s.reading.take(if (size.height >= 240.dp) 4 else 2).forEach { ReadRow(context, it); Spacer(GlanceModifier.height(8.dp)) }
                     }
@@ -268,7 +272,7 @@ class ReadingWidget : GlanceAppWidget() {
                 Art(r.art, 52, 78)
                 Spacer(GlanceModifier.width(8.dp))
                 Column(GlanceModifier.defaultWeight()) {
-                    Label(if (r.kind == "book") "BOOK" else "MANGA")
+                    Label(if (r.kind == "book") "Book" else "Manga")
                     Text(r.title, style = TextStyle(color = cp(Ink), fontSize = 13.sp, fontWeight = FontWeight.Bold), maxLines = 3)
                 }
             }
@@ -285,7 +289,7 @@ class ReadingWidget : GlanceAppWidget() {
             Spacer(GlanceModifier.width(10.dp))
             Column(GlanceModifier.defaultWeight()) {
                 Text(r.title, style = TextStyle(color = cp(Ink), fontSize = 13.sp, fontWeight = FontWeight.Bold), maxLines = 1)
-                Text(listOfNotNull(r.label, r.subline).joinToString(" · "), style = TextStyle(color = cp(InkSoft), fontSize = 11.sp), maxLines = 1)
+                Text(listOfNotNull(r.label, r.subline).joinToString(", "), style = TextStyle(color = cp(InkSoft), fontSize = 11.sp), maxLines = 1)
                 r.fraction?.let { LinearProgressIndicator(it, GlanceModifier.fillMaxWidth().height(4.dp).padding(top = 3.dp), color = cp(Brass), backgroundColor = cp(Panel)) }
             }
             r.next?.let { n ->
@@ -299,4 +303,4 @@ class ReadingWidget : GlanceAppWidget() {
     }
 }
 
-class ReadingWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ReadingWidget() }
+class ReadingWidgetReceiver : MarqueeWidgetReceiver(ReadingWidget())

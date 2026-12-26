@@ -1,5 +1,7 @@
 package dev.kadenthompson.marquee.widget
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,11 +12,13 @@ import dev.kadenthompson.marquee.net.MarqueeClient
 import dev.kadenthompson.marquee.net.MarqueeJson
 import dev.kadenthompson.marquee.net.sha1Hex
 import dev.kadenthompson.marquee.shortcuts.Shortcuts
+import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.Request
-import java.io.File
 
 @Serializable
 data class WidgetShow(
@@ -51,32 +55,44 @@ object WidgetData {
 
     fun bitmap(path: String?): Bitmap? = path?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
 
-    suspend fun publish(context: Context, d: Dashboard, client: MarqueeClient) = withContext(Dispatchers.IO) {
+    // The app, a worker and a widget's own button can all publish at once, into the same files.
+    private val lock = Mutex()
+
+    suspend fun publish(context: Context, d: Dashboard, client: MarqueeClient) = lock.withLock { withContext(Dispatchers.IO) {
         val c = context.applicationContext
+        val placed = anyPlaced(c)
+        fun art(url: String?) = if (placed) art(c, client.absolute(url)) else null
         val shows = (d.upNext + d.stale).filter { it.nextEp != null }.distinctBy { it.id }.take(6).map { s ->
-            WidgetShow(s.id, s.displayTitle, art(c, client.absolute(s.poster)), s.nextEp?.code, s.nextEp?.title, s.nextEp?.season, s.nextEp?.number, s.watched, s.aired)
+            WidgetShow(s.id, s.displayTitle, art(s.poster), s.nextEp?.code, s.nextEp?.title, s.nextEp?.season, s.nextEp?.number, s.watched, s.aired)
         }
         val reads = (d.reading ?: emptyList()).take(4).map { r ->
             val k = r.readingKind
             val total = r.total(k)
             val next = r.incrementedProgress(k).takeIf { r.supportsIncrement(k) && (total == null || it < total) }
-            WidgetRead(k.path, r.id, r.displayTitle, art(c, client.absolute(r.cover)), r.progressLabel(k),
+            WidgetRead(k.path, r.id, r.displayTitle, art(r.cover), r.progressLabel(k),
                 total?.let { r.fraction(k) }, next, r.paceLine ?: if (k == ReadingKind.BOOK) r.author else r.origin)
         }
         val snap = WidgetSnapshot(true, shows, reads, (d.upNext + d.stale).distinctBy { it.id }.sumOf { it.remaining }, System.currentTimeMillis())
         file(c).writeText(MarqueeJson.encodeToString(WidgetSnapshot.serializer(), snap))
         prune(c, (shows.mapNotNull { it.art } + reads.mapNotNull { it.art }).toSet())
-        updateAll(c)
+        if (placed) updateAll(c)
         Shortcuts.publish(c, snap)
-    }
+    } }
 
     /** Unpaired: the widgets ask you to open the app, and the art goes with the token. */
-    suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun clear(context: Context) = lock.withLock { withContext(Dispatchers.IO) {
         val c = context.applicationContext
         file(c).writeText(MarqueeJson.encodeToString(WidgetSnapshot.serializer(), WidgetSnapshot()))
         artDir(c).listFiles()?.forEach { it.delete() }
         updateAll(c)
         Shortcuts.clear(c)
+    } }
+
+    /** With no widget on the home screen there's no art to fetch and nothing to redraw. */
+    private fun anyPlaced(c: Context): Boolean {
+        val mgr = AppWidgetManager.getInstance(c)
+        return listOf(UpNextWidgetReceiver::class, WaitingWidgetReceiver::class, ReadingWidgetReceiver::class)
+            .any { mgr.getAppWidgetIds(ComponentName(c, it.java)).isNotEmpty() }
     }
 
     val Version = androidx.datastore.preferences.core.longPreferencesKey("snapshot_version")

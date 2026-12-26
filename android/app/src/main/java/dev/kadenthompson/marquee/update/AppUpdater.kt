@@ -25,6 +25,10 @@ import dev.kadenthompson.marquee.net.Http
 import dev.kadenthompson.marquee.net.MarqueeClient
 import dev.kadenthompson.marquee.notify.Background
 import dev.kadenthompson.marquee.notify.Notifier
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,10 +38,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.Request
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /** What `/api/android/latest` says about the newest APK the server holds. */
 @Serializable
@@ -90,7 +90,8 @@ object AppUpdater {
 
     /** Settings › Check for updates: report only. */
     suspend fun refresh(context: Context) {
-        if (!enabled) return
+        // A download already under way has more to say than another check would.
+        if (!enabled || lock.isLocked) return
         val client = Background.client(context) ?: return
         _state.value = State.Checking
         _state.value = try {

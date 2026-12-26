@@ -13,7 +13,7 @@ import dev.kadenthompson.marquee.widget.WidgetSnapshot
 /**
  * Launcher shortcuts — the Android side of iOS's App Intents. Static ones (Up Next,
  * Search) live in res/xml/shortcuts.xml; these dynamic ones follow your queue:
- * "Mark S2 · E5 of The Bear" for the top shows, and "Start reading …" for what's on the go.
+ * "Mark S2 E5 of The Bear" for the top shows, and "Start reading …" for what's on the go.
  */
 object Shortcuts {
     const val ACTION_MARK = "dev.kadenthompson.marquee.action.MARK_NEXT"
@@ -24,7 +24,7 @@ object Shortcuts {
         val list = mutableListOf<ShortcutInfoCompat>()
         s.upNext.filter { it.season != null && it.number != null }.take(2).forEachIndexed { i, sh ->
             list += ShortcutInfoCompat.Builder(context, "mark-${sh.id}")
-                .setShortLabel(trim("${sh.code?.replace(" · ", "")} ${sh.title}", 24))
+                .setShortLabel(trim("${sh.code?.replace(" ", "")} ${sh.title}", 24))
                 .setLongLabel(trim("Mark ${sh.code} of ${sh.title} watched", 40))
                 .setIcon(IconCompat.createWithResource(context, R.drawable.ic_shortcut_check))
                 .setIntent(Intent(context, ActionActivity::class.java).setAction(ACTION_MARK)

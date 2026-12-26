@@ -17,8 +17,8 @@ import dev.kadenthompson.marquee.model.NotificationsResponse
 import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.widget.WidgetData
-import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 
 /**
  * Every half hour, on any network: refresh the widgets and shortcuts from the
@@ -50,7 +50,8 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         // The first check only sets the baseline, so turning this on doesn't replay the backlog.
         if (last >= 0) inbox.items.filter { it.id > last && it.read != true }.sortedBy { it.id }.takeLast(5)
             .forEach { Notifier.show(ctx, 10_000 + it.id, it.title, it.body, it.link) }
-        NotifyPrefs.setLastId(ctx, maxOf(last, maxId))
+        // Never below 0: an empty inbox is a baseline too, or the first thing to land in it would only set one.
+        NotifyPrefs.setLastId(ctx, maxOf(last, maxId, 0))
     }
 
     companion object {
@@ -85,6 +86,8 @@ class SubscribeWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val endpoint = inputData.getString("endpoint") ?: return Result.failure()
         val client = Background.client(ctx) ?: return Result.failure()
         return try {
+            // Switched off while this waited for a network.
+            if (NotifyPrefs.mode(ctx) == NotifyPrefs.OFF) return Result.success()
             client.send("push/subscribe", body("endpoint" to endpoint, "keys" to mapOf("p256dh" to inputData.getString("p256dh"), "auth" to inputData.getString("auth"))))
             NotifyPrefs.setEndpoint(ctx, endpoint); NotifyPrefs.setMode(ctx, NotifyPrefs.PUSH)
             Result.success()

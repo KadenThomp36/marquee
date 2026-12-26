@@ -15,9 +15,14 @@ import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.T
 import dev.kadenthompson.marquee.features.celebration.CelebrationHost
 import dev.kadenthompson.marquee.features.pairing.PairingScreen
+import dev.kadenthompson.marquee.model.RecapIndex
 import dev.kadenthompson.marquee.nav.MainShell
+import dev.kadenthompson.marquee.nav.Navigator
+import dev.kadenthompson.marquee.nav.RecapRoute
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.Session
+import dev.kadenthompson.marquee.update.UpdatePrompt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Decides which of the app's three states you're in, and hosts the completion fanfare over all of them. */
@@ -27,13 +32,13 @@ fun RootView() {
     LaunchedEffect(Unit) { if (session.phase == Session.Phase.STARTING) session.start() }
     LaunchedEffect(session.phase) {
         if (session.phase != Session.Phase.READY) return@LaunchedEffect
-        session.refreshListMembership()
-        session.loadRequestConfig()
-        session.loadBookRequestConfig()
-        session.checkCelebrations()
+        launch { session.refreshListMembership() }
+        launch { session.loadRequestConfig() }
+        launch { session.loadBookRequestConfig() }
+        launch { session.checkCelebrations() }
         // This year's Year in Review premieres by itself, once, on whichever device opens first.
-        val idx = runCatching { session.client?.get<dev.kadenthompson.marquee.model.RecapIndex>("recap") }.getOrNull()
-        idx?.autoshow?.let { y -> kotlinx.coroutines.delay(1200); dev.kadenthompson.marquee.nav.Navigator.open(dev.kadenthompson.marquee.nav.RecapRoute(y)) }
+        val idx = runCatching { session.client?.get<RecapIndex>("recap") }.getOrNull()
+        idx?.autoshow?.let { y -> delay(1200); Navigator.open(RecapRoute(y)) }
     }
     // Plex may have finished a season for you while you were away.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -50,6 +55,6 @@ fun RootView() {
             }
         }
         CelebrationHost()
-        if (session.phase == Session.Phase.READY) dev.kadenthompson.marquee.update.UpdatePrompt()
+        if (session.phase == Session.Phase.READY) UpdatePrompt()
     }
 }

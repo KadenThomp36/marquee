@@ -27,7 +27,7 @@ class MarqueePushService : PushService() {
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
-        if (!message.decrypted) return
+        if (!message.decrypted || NotifyPrefs.mode(this) == NotifyPrefs.OFF) return
         val p = runCatching { MarqueeJson.decodeFromString(PushPayload.serializer(), message.content.decodeToString()) }.getOrNull() ?: return
         Notifier.show(this, (System.currentTimeMillis() % 1_000_000).toInt(), p.title, p.body, p.link)
         // Something changed server-side (a Plex mark, a download): bring the widgets up to date.
@@ -60,7 +60,8 @@ object PushSetup {
      */
     suspend fun enable(activity: Activity, done: (String) -> Unit) {
         val client = Background.client(activity) ?: return
-        // Baseline the inbox so the first poll doesn't replay old items.
+        // Baseline the inbox so the first poll doesn't replay old items. If it can't be read now, the first poll sets it.
+        NotifyPrefs.setLastId(activity, -1)
         runCatching { client.get<dev.kadenthompson.marquee.model.NotificationsResponse>("notifications") }.getOrNull()
             ?.let { r -> NotifyPrefs.setLastId(activity, r.items.maxOfOrNull { it.id } ?: 0) }
         NotifyPrefs.setMode(activity, NotifyPrefs.POLL)
@@ -73,10 +74,13 @@ object PushSetup {
         }
     }
 
+    /** Only the distributor's side; the server is told by [disable]. */
+    fun unregister(context: Context) { runCatching { UnifiedPush.unregister(context) } }
+
     /** Off: tell the server to forget the endpoint, unregister, stop polling. */
     suspend fun disable(context: Context) {
         NotifyPrefs.endpoint(context)?.let { ep -> runCatching { Background.client(context)?.send("push/unsubscribe", body("endpoint" to ep)) } }
-        runCatching { UnifiedPush.unregister(context) }
+        unregister(context)
         NotifyPrefs.setEndpoint(context, null)
         NotifyPrefs.setMode(context, NotifyPrefs.OFF)
     }

@@ -1,6 +1,14 @@
 package dev.kadenthompson.marquee.net
 
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
@@ -8,6 +16,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.serializer
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -16,12 +27,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
+import okhttp3.Response
 
 /** Where the household's server lives and the token that opens it. Both are secrets. */
 @kotlinx.serialization.Serializable
@@ -42,6 +48,8 @@ object Http {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(120, TimeUnit.SECONDS)
+            // Every call goes to the one server, and a detail page asks it for seven things at once.
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 12 })
             .build()
     }
 
@@ -128,24 +136,37 @@ class MarqueeClient(val server: PairedServer, private val http: OkHttpClient = H
             .header("Accept", "application/json")
     }
 
-    private suspend fun execute(req: Request): String = withContext(Dispatchers.IO) {
-        val response = try {
-            http.newCall(req).execute()
-        } catch (e: IOException) {
-            throw ApiError.Offline(Http.reason(e))
-        }
-        response.use { r ->
-            val text = r.body.string()
-            if (r.code == 401) throw ApiError.Unauthorized()
-            if (!r.isSuccessful) throw ApiError.Http(r.code, Http.detail(text, r.code))
-            text
+    /**
+     * A read stops when nobody is waiting for it any more: a newer search, a closed screen.
+     * A write runs to its end, because giving up on it halfway wouldn't un-send it.
+     */
+    private suspend fun execute(req: Request): String {
+        val call = http.newCall(req)
+        return if (req.method == "GET") suspendCancellableCoroutine { waiting ->
+            waiting.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = waiting.resumeWith(Result.failure(ApiError.Offline(Http.reason(e))))
+                override fun onResponse(call: Call, response: Response) = waiting.resumeWith(runCatching { read(response) })
+            })
+        } else withContext(NonCancellable + Dispatchers.IO) {
+            read(try { call.execute() } catch (e: IOException) { throw ApiError.Offline(Http.reason(e)) })
         }
     }
 
-    private fun <T> decode(text: String, s: KSerializer<T>): T = try {
-        MarqueeJson.decodeFromString(s, text.ifEmpty { "{}" })
-    } catch (e: Exception) {
-        android.util.Log.w("Marquee", "decode ${s.descriptor.serialName} failed: ${e.message}")
-        throw ApiError.Decoding(s.descriptor.serialName.substringAfterLast('.'))
+    private fun read(response: Response): String = response.use { r ->
+        // The connection can still drop partway through the body.
+        val text = try { r.body.string() } catch (e: IOException) { throw ApiError.Offline(Http.reason(e)) }
+        if (r.code == 401) throw ApiError.Unauthorized()
+        if (!r.isSuccessful) throw ApiError.Http(r.code, Http.detail(text, r.code))
+        text
+    }
+
+    private suspend fun <T> decode(text: String, s: KSerializer<T>): T = withContext(Dispatchers.Default) {
+        try {
+            MarqueeJson.decodeFromString(s, text.ifEmpty { "{}" })
+        } catch (e: Exception) {
+            android.util.Log.w("Marquee", "decode ${s.descriptor.serialName} failed: ${e.message}")
+            throw ApiError.Decoding(s.descriptor.serialName.substringAfterLast('.'))
+        }
     }
 }
