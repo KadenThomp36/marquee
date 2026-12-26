@@ -5341,7 +5341,7 @@ routes.person = async id => {
       </div>
     </div>
     ${p.bio ? `<p class="overview clamp" id="ov">${esc(p.bio)}</p>` : ""}
-    ${p.credits.length ? `<div class="section"><h2>Filmography</h2><div class="rule"></div><span class="cnt">${p.credits.length}</span></div>
+    ${p.credits.length ? `<div class="section"><h2>Movies and shows</h2><div class="rule"></div><span class="cnt">${p.credits.length}</span></div>
     <div class="pgrid reveal" id="credits">${p.credits.slice(0, FIRST_CREDITS).map(credit).join("")}</div>
     ${p.credits.length > FIRST_CREDITS ? `<div class="loadmore"><button class="btn" id="allcredits">Show all ${p.credits.length}</button></div>` : ""}` : ""}`;
   if ($("#allcredits")) $("#allcredits").onclick = e => {
