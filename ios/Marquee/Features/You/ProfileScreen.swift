@@ -16,19 +16,40 @@ struct ProfileScreen: View {
     /// with them instead of floating on the art. Measured, not inferred from the size
     /// class: the outer display has the rail but a compact size class.
     @State private var railWidth: CGFloat = 0
-    @State private var profile: ProfilePayload?
-    @State private var stats: Stats?
-    @State private var advanced: AdvancedStats?
-    @State private var shows: WatchedPage?
-    @State private var films: WatchedPage?
-    @State private var lists: [ListCard] = []
-    @State private var members: [Person] = []
+    @State private var profileData: RemoteData<ProfilePayload>
+    @State private var statsData: RemoteData<Stats>
+    @State private var advancedData: RemoteData<AdvancedStats>
+    @State private var showsData: RemoteData<WatchedPage>
+    @State private var filmsData: RemoteData<WatchedPage>
+    @State private var listsData: RemoteData<UserListsResponse>
+    @State private var membersData: RemoteData<MembersResponse>
     @State private var editing = false
     @State private var refreshing = false
     @State private var pickingBanner = false
     @State private var pickingFavorite = false
     @State private var confirmingUnpair = false
     @State private var failure: String?
+
+    /// Your own profile is kept for when the server is out of reach. Other people's aren't.
+    init(username: String? = nil) {
+        self.username = username
+        func key(_ name: String) -> String? { username == nil ? "profile-\(name)" : nil }
+        _profileData = State(initialValue: RemoteData(cacheKey: key("main")))
+        _statsData = State(initialValue: RemoteData(cacheKey: key("stats")))
+        _advancedData = State(initialValue: RemoteData(cacheKey: key("advanced")))
+        _showsData = State(initialValue: RemoteData(cacheKey: key("shows")))
+        _filmsData = State(initialValue: RemoteData(cacheKey: key("films")))
+        _listsData = State(initialValue: RemoteData(cacheKey: key("lists")))
+        _membersData = State(initialValue: RemoteData(cacheKey: key("members")))
+    }
+
+    private var profile: ProfilePayload? { profileData.value }
+    private var stats: Stats? { statsData.value }
+    private var advanced: AdvancedStats? { advancedData.value }
+    private var shows: WatchedPage? { showsData.value }
+    private var films: WatchedPage? { filmsData.value }
+    private var lists: [ListCard] { listsData.value?.lists ?? [] }
+    private var members: [Person] { membersData.value?.members ?? [] }
 
     private var isMe: Bool {
         guard let username else { return true }
@@ -51,6 +72,11 @@ struct ProfileScreen: View {
                         if isMe { hubLinks }
                         household
                         numbers(profile)
+                        if isMe { signOut }
+                        if profileData.isOffline { StaleFooter(cachedAt: profileData.cachedAt) }
+                    } else if let error = profileData.error {
+                        LoadFailure(message: error) { await loadAll(force: true) }
+                        // The one screen that has to work without a server.
                         if isMe { signOut }
                     } else {
                         VStack(spacing: 14) {
@@ -85,7 +111,7 @@ struct ProfileScreen: View {
                         try? await Task.sleep(for: .seconds(3))
                     }
                     #endif
-                    await loadAll()
+                    await loadAll(force: true)
                 }
                 await job.value
             }
@@ -133,15 +159,15 @@ struct ProfileScreen: View {
             }
         }
         .failureBanner($failure)
-        .task { await loadAll() }
+        .loads { await loadAll() }
         .sheet(isPresented: $editing) {
-            EditProfileSheet(profile: profile) { await loadProfile() }
+            EditProfileSheet(profile: profile) { await loadProfile(force: true) }
         }
         .sheet(isPresented: $pickingBanner) {
-            BannerPickerSheet { await loadProfile() }
+            BannerPickerSheet { await loadProfile(force: true) }
         }
         .sheet(isPresented: $pickingFavorite) {
-            FavoritePickerSheet { await loadProfile() }
+            FavoritePickerSheet { await loadProfile(force: true) }
         }
     }
 
@@ -209,9 +235,9 @@ struct ProfileScreen: View {
         var parts = ["@\(profile.username)"]
         if profile.isAdmin == true { parts.append("admin") }
         if let since = profile.memberSince, !since.isEmpty {
-            parts.append("since \(MQTime.medium(since))")
+            parts.append("here since \(MQTime.medium(since))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private func headlineRow(_ headline: Headline) -> some View {
@@ -219,7 +245,7 @@ struct ProfileScreen: View {
                    lineSpacing: 8, alignment: .center) {
             headlinePill(headline.shows, "shows")
             headlinePill(headline.episodes, "episodes")
-            headlinePill(headline.movies, "movies")
+            headlinePill(headline.movies, "films")
             headlinePill(headline.hours, "hours")
         }
         .frame(maxWidth: .infinity)
@@ -233,9 +259,7 @@ struct ProfileScreen: View {
                 .foregroundStyle(hasBanner ? Color.mqBrassOnArt : Color.mqBrass)
                 .monospacedDigit()
             Text(label)
-                .font(MarqueeFont.body(10.5, .semibold, relativeTo: .caption2))
-                .textCase(.uppercase)
-                .tracking(0.8)
+                .font(MarqueeFont.body(11, .semibold, relativeTo: .caption2))
                 .foregroundStyle(hasBanner ? Color.mqInkSoftOnArt : Color.mqInkMuted)
         }
         .shadow(color: .black.opacity(hasBanner ? 0.5 : 0), radius: 6, y: 1)
@@ -311,7 +335,7 @@ struct ProfileScreen: View {
                                                         username: isMe ? nil : profile.username)) {
                 recapCard(kicker: "Year in Review",
                           title: "\(isMe ? "Your" : profile.person.shortName + "'s") \(year), now showing",
-                          detail: "The year in lights, with a quiz, a ticket and a few surprises",
+                          detail: nil,
                           locked: false)
             }
             .buttonStyle(.plain)
@@ -326,16 +350,18 @@ struct ProfileScreen: View {
         }
     }
 
-    private func recapCard(kicker: String, title: String, detail: String, locked: Bool) -> some View {
+    private func recapCard(kicker: String, title: String, detail: String?, locked: Bool) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(kicker).mqEyebrowStyle().foregroundStyle(Color.mqBrass)
+                Text(kicker).mqLabelStyle().foregroundStyle(Color.mqBrass)
                 Text(title)
                     .font(MarqueeFont.wordmark(19, relativeTo: .title3))
                     .foregroundStyle(Color.mqInk)
-                Text(detail)
-                    .font(.mqCaption)
-                    .foregroundStyle(Color.mqInkMuted)
+                if let detail {
+                    Text(detail)
+                        .font(.mqCaption)
+                        .foregroundStyle(Color.mqInkMuted)
+                }
             }
             Spacer(minLength: 6)
             Image(systemName: locked ? "lock.fill" : "chevron.right")
@@ -346,11 +372,6 @@ struct ProfileScreen: View {
         .background {
             RoundedRectangle(cornerRadius: MQ.radius)
                 .fill(Color.mqPanel)
-                .overlay(alignment: .topTrailing) {
-                    RadialGradient(colors: [Color.mqBrass.opacity(0.22), .clear],
-                                   center: .topTrailing, startRadius: 0, endRadius: 190)
-                }
-                .clipShape(.rect(cornerRadius: MQ.radius))
         }
         .overlay(RoundedRectangle(cornerRadius: MQ.radius)
             .strokeBorder(Color.mqBrassDim.opacity(0.6), lineWidth: 1))
@@ -371,17 +392,17 @@ struct ProfileScreen: View {
 
     private func watchedRail(_ page: WatchedPage, kind: String, title: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).mqEyebrowStyle()
-                Spacer(minLength: 8)
-                NavigationLink(value: Navigator.Route.watched(username: username,
-                                                              kind: kind)) {
-                    HStack(spacing: 3) {
-                        Text("\(page.total) · Show all")
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+            SectionHeader(title, count: "\(page.total)") {
+                NavigationLink(value: Navigator.Route.watched(username: username, kind: kind)) {
+                    HStack(spacing: 2) {
+                        Text("All")
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
                     }
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqBrass)
+                    .padding(.vertical, 6)
+                    .contentShape(.rect)
+                    .accessibilityLabel("All, \(title)")
                 }
             }
             .padding(.horizontal, MQ.gutter)
@@ -411,8 +432,7 @@ struct ProfileScreen: View {
 
     private var hubLinks: some View {
         VStack(spacing: 0) {
-            NavigationLink { ListsScreen() } label: { hubLabel("My Lists", "bookmark") }
-                .buttonStyle(.plain)
+            hubLink("Lists", "bookmark", destination: .lists)
             Divider().overlay(Color.mqHairline).padding(.leading, 46)
             hubLink("History", "clock.arrow.circlepath", destination: .history)
             if session.bookRequestConfig?.isEnabled == true {
@@ -479,14 +499,16 @@ struct ProfileScreen: View {
     @ViewBuilder
     private func numbers(_ profile: ProfilePayload) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionHeader(isMe ? "Your numbers" : "\(profile.person.shortName) numbers")
+            SectionHeader(isMe ? "Your numbers" : "\(profile.person.shortName)\u{2019}s numbers")
                 .padding(.horizontal, MQ.gutter)
             if let stats {
                 StatsSection(stats: stats, advanced: advanced)
             } else {
-                StatTileGrid(tiles: [
-                    StatTile(value: "—", unit: nil, label: "loading", detail: nil, tint: .mqChartAmber),
-                ])
+                VStack(spacing: 10) {
+                    SkeletonBlock(height: 86, radius: MQ.radius)
+                    SkeletonBlock(height: 190, radius: MQ.radius)
+                }
+                .padding(.horizontal, MQ.gutter)
             }
         }
     }
@@ -504,7 +526,7 @@ struct ProfileScreen: View {
                 Task { await session.unpair() }
             }
         } message: {
-            Text("Marquee forgets your server address and signs this device out. Your history stays on the server.")
+            Text(Session.unpairWarning + " Your history stays on the server.")
         }
     }
 
@@ -514,75 +536,40 @@ struct ProfileScreen: View {
 
     // MARK: - Loading
 
-    private func loadAll() async {
-        await loadProfile()
-        async let statsTask: Void = loadStats()
-        async let watchedTask: Void = loadWatched()
-        async let listsTask: Void = loadLists()
-        async let membersTask: Void = loadMembers()
-        _ = await (statsTask, watchedTask, listsTask, membersTask)
+    private func loadAll(force: Bool = false) async {
+        guard let client = session.client else { return }
+        let stats = isMe ? "stats" : "profile/\(username ?? "")/stats"
+        let watched = "watched/\(who)"
+        async let profile: Void = loadProfile(force: force)
+        async let numbers: Void = statsData.load(force: force) { try await client.get(stats) }
+        async let deeper: Void = advancedData.load(force: force) { try await client.get("\(stats)/advanced") }
+        async let shows: Void = showsData.load(force: force) {
+            try await client.get("\(watched)/shows", query: ["limit": "14"])
+        }
+        async let films: Void = filmsData.load(force: force) {
+            try await client.get("\(watched)/movies", query: ["limit": "14"])
+        }
+        async let house: Void = membersData.load(force: force) { try await client.get("members") }
+        // Lists are asked for by name, and only the server knows yours for certain.
+        _ = await profile
+        if let name = self.profile?.username {
+            await listsData.load(force: force) { try await client.get("user/\(name)/lists") }
+        }
+        _ = await (numbers, deeper, shows, films, house)
     }
 
-    // Each loader keeps what it has unless the request actually delivers. A refresh
-    // that fails — offline, cancelled, server hiccup — must never blank a page the
-    // person is already reading, so never write `x = try? await …`.
-
-    private func loadProfile() async {
+    private func loadProfile(force: Bool = false) async {
         guard let client = session.client else { return }
         let path = isMe ? "profile" : "profile/\(username ?? "")"
-        if let fresh = try? await client.get(path, as: ProfilePayload.self) {
-            profile = fresh
-        }
-    }
-
-    private func loadStats() async {
-        guard let client = session.client else { return }
-        let base = isMe ? "stats" : "profile/\(username ?? "")/stats"
-        if let fresh = try? await client.get(base, as: Stats.self) {
-            stats = fresh
-        }
-        if let fresh = try? await client.get("\(base)/advanced", as: AdvancedStats.self) {
-            advanced = fresh
-        }
-    }
-
-    private func loadWatched() async {
-        guard let client = session.client else { return }
-        if let fresh = try? await client.get("watched/\(who)/shows", query: ["limit": "14"],
-                                             as: WatchedPage.self) {
-            shows = fresh
-        }
-        if let fresh = try? await client.get("watched/\(who)/movies", query: ["limit": "14"],
-                                             as: WatchedPage.self) {
-            films = fresh
-        }
-    }
-
-    private func loadLists() async {
-        guard let client = session.client, let name = profile?.username else { return }
-        if let fresh = try? await client.get("user/\(name)/lists", as: UserListsResponse.self) {
-            lists = fresh.lists
-        }
-    }
-
-    private func loadMembers() async {
-        guard let client = session.client else { return }
-        if let fresh = try? await client.get("members", as: MembersResponse.self) {
-            members = fresh.members
-        }
+        await profileData.load(force: force) { try await client.get(path) }
     }
 
     private func removeFavorite(_ favorite: Favorite) async {
-        guard let client = session.client, let before = profile?.favorites else { return }
-        profile?.favorites.removeAll { $0.uniqueID == favorite.uniqueID }
-        failure = nil
-        do {
-            try await client.delete("favorites/\(favorite.type)/\(favorite.id)",
-                                    as: FavoritesResponse.self)
-        } catch {
-            profile?.favorites = before
-            failure = error.localizedDescription
-        }
+        guard let before = profile?.favorites else { return }
+        profileData.mutate { $0.favorites.removeAll { $0.uniqueID == favorite.uniqueID } }
+        failure = await session.deliver(
+            .favorite(itemType: favorite.type, itemID: favorite.id, remove: true)).refusal
+        if failure != nil { profileData.mutate { $0.favorites = before } }
     }
 }
 

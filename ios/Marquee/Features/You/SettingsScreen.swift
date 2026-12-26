@@ -22,6 +22,8 @@ struct SettingsScreen: View {
     @State private var plexWaiting = false
     @State private var confirmingUnpair = false
     @State private var revoking: DeviceSession?
+    @State private var confirmingOthers = false
+    @State private var confirmingUnlink = false
     /// Set when iOS has already been told no — a toggle here can't undo that.
     @State private var notificationsBlocked = false
     @State private var hinge = Hinge.shared
@@ -52,7 +54,7 @@ struct SettingsScreen: View {
         }
         .mqUntitledNavigationBar()
         .failureBanner($failure)
-        .task { await loadAll() }
+        .loads { await loadAll() }
         .task(id: imdb?.running) { await followIMDbSync() }
         .task(id: prefs.first { $0.type == "airing" }) { await rescheduleAirDates() }
         .confirmationDialog("Unpair this device?", isPresented: $confirmingUnpair,
@@ -61,16 +63,27 @@ struct SettingsScreen: View {
                 Task { await session.unpair() }
             }
         } message: {
-            Text("Marquee forgets your server address and signs this device out.")
+            Text(Session.unpairWarning)
         }
         .confirmationDialog("Sign out \(revoking?.deviceName ?? "")?",
                             isPresented: .init(get: { revoking != nil },
                                                set: { if !$0 { revoking = nil } }),
                             titleVisibility: .visible) {
             Button("Sign it out", role: .destructive) {
-                if let device = revoking { Task { await revoke(device) } }
+                if let device = revoking { Task { await revoke(device.id) } }
                 revoking = nil
             }
+        }
+        .confirmationDialog("Sign out every other device?", isPresented: $confirmingOthers,
+                            titleVisibility: .visible) {
+            Button("Sign them out", role: .destructive) { Task { await revoke("others") } }
+        } message: {
+            Text("Browsers, phones and readers signed in as you have to sign in again.")
+        }
+        .confirmationDialog("Unlink Plex?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
+            Button("Unlink", role: .destructive) { Task { await unlinkPlex() } }
+        } message: {
+            Text("What you watch in Plex stops being marked here. Your history stays.")
         }
     }
 
@@ -95,7 +108,7 @@ struct SettingsScreen: View {
 
     private var devicesPanel: some View {
         Panel(title: "Devices", symbol: "lock.shield",
-              note: "Every device signed in as you. Unpairing one revokes its session on the server, so it can't reach your data again without pairing afresh.") {
+              note: nil) {
             VStack(spacing: 0) {
                 ForEach(devices) { device in
                     HStack(spacing: 11) {
@@ -103,7 +116,7 @@ struct SettingsScreen: View {
                             .foregroundStyle(device.current ? Color.mqBrass : Color.mqInkMuted)
                             .frame(width: 24)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(device.deviceName + (device.current ? " · this device" : ""))
+                            Text(device.deviceName + (device.current ? " (this device)" : ""))
                                 .font(MarqueeFont.body(13.5, .semibold, relativeTo: .caption))
                                 .foregroundStyle(Color.mqInk)
                             Text(detail(for: device))
@@ -131,15 +144,19 @@ struct SettingsScreen: View {
                 if devices.isEmpty { notLoaded }
                 if hiddenDevices > 0 {
                     Divider().overlay(Color.mqHairline)
-                    // Years of browser logins pile up behind these. Naming the number
-                    // is more use than listing them, and there's one button for it.
                     // One literal, not two joined with `+`: concatenation produces a
                     // plain String, which takes the non-localized Text initialiser and
                     // prints the inflection markup verbatim instead of applying it.
-                    Text("^[\(hiddenDevices) older session](inflect: true) not shown. Signing out every other device clears them.")
+                    Text("^[\(hiddenDevices) older session](inflect: true) not shown.")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 10)
+                }
+                if devices.count + hiddenDevices > 1 {
+                    Button("Sign out every other device") { confirmingOthers = true }
+                        .buttonStyle(.mqChip(on: false, destructive: true))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 10)
                 }
             }
@@ -150,9 +167,9 @@ struct SettingsScreen: View {
     private var offlinePanel: some View {
         if pendingWrites > 0 {
             Panel(title: "Waiting to sync", symbol: "arrow.triangle.2.circlepath",
-                  note: "Changes you made while your server was out of reach. They're replayed automatically the next time it answers.") {
+                  note: "These go to your server the next time it answers.") {
                 HStack {
-                    Text("\(pendingWrites) change\(pendingWrites == 1 ? "" : "s") queued")
+                    Text("\(pendingWrites) change\(pendingWrites == 1 ? "" : "s")")
                         .font(.mqSub)
                         .foregroundStyle(Color.mqInk)
                     Spacer()
@@ -170,7 +187,7 @@ struct SettingsScreen: View {
 
     private var plexPanel: some View {
         Panel(title: "Plex sync", symbol: "play.tv",
-              note: "Anything you watch in Plex gets crossed off here automatically.") {
+              note: "What you watch in Plex is marked watched here.") {
             VStack(alignment: .leading, spacing: 12) {
                 if let plex, plex.isLinked {
                     HStack(spacing: 10) {
@@ -180,13 +197,13 @@ struct SettingsScreen: View {
                                 .font(MarqueeFont.body(13.5, .bold, relativeTo: .caption))
                                 .foregroundStyle(Color.mqInk)
                             Text(plex.directSync == true
-                                 ? "Direct connection active — history checked every minute."
-                                 : "Linked by name only. Re-link once to enable the direct connection.")
+                                 ? "Checked every minute."
+                                 : "Linked by name only. Link again for faster syncing.")
                                 .font(.mqCaption)
                                 .foregroundStyle(Color.mqInkMuted)
                             if let last = plex.lastEvent, !last.isEmpty {
                                 Text("Last sync \(MQTime.medium(last))"
-                                     + (plex.lastEventUser.map { " · \($0)" } ?? ""))
+                                     + (plex.lastEventUser.map { " by \($0)" } ?? ""))
                                     .font(.mqCaption)
                                     .foregroundStyle(Color.mqInkMuted)
                             }
@@ -194,10 +211,10 @@ struct SettingsScreen: View {
                     }
                     HStack(spacing: 8) {
                         if plex.hasOwnToken != true {
-                            Button("Re-link") { Task { await startPlexLink() } }
+                            Button("Link again") { Task { await startPlexLink() } }
                                 .buttonStyle(.mqChip)
                         }
-                        Button("Unlink") { Task { await unlinkPlex() } }
+                        Button("Unlink") { confirmingUnlink = true }
                             .buttonStyle(.mqChip(on: false, destructive: true))
                     }
                 } else if plex != nil {
@@ -223,7 +240,7 @@ struct SettingsScreen: View {
                             .foregroundStyle(Color.mqOverseerr)
                             .frame(width: 24)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Requests" + (overseerr.account.map { " · \($0)" } ?? ""))
+                            Text("Requests" + (overseerr.account.map { " as \($0)" } ?? ""))
                                 .font(MarqueeFont.body(13.5, .bold, relativeTo: .caption))
                                 .foregroundStyle(Color.mqInk)
                             Text(overseerr.linked == true
@@ -244,20 +261,20 @@ struct SettingsScreen: View {
 
     private func imdbPanel(_ imdb: IMDbStatus) -> some View {
         Panel(title: "IMDb ratings", symbol: "star.circle",
-              note: "Episode, season, show and film ratings come from IMDb's daily dataset — no account, no API key. TMDB fills the gaps.") {
+              note: nil) {
             HStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text((imdb.episodesRated ?? 0).mqGrouped)
                         .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
-                        .foregroundStyle(Color.mqBrassBright)
+                        .foregroundStyle(Color.mqInk)
                     Text("of \((imdb.episodes ?? 0).mqGrouped) episodes rated")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(imdb.last.map { MQTime.medium($0) } ?? "never")
+                    Text(imdb.last.map { MQTime.short($0) } ?? "Never")
                         .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
-                        .foregroundStyle(Color.mqBrassBright)
+                        .foregroundStyle(Color.mqInk)
                     Text("last sync")
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
@@ -276,14 +293,14 @@ struct SettingsScreen: View {
 
     private var notificationsPanel: some View {
         Panel(title: "Notifications", symbol: "bell",
-              note: "Off by default — switch on only what you want. Alerts land in your inbox, and on this device once you allow them.") {
+              note: nil) {
             VStack(spacing: 0) {
                 if notificationsBlocked {
                     // A switch that silently does nothing is worse than no switch.
                     HStack(spacing: 9) {
                         Image(systemName: "bell.slash")
                             .foregroundStyle(Color.mqInkMuted)
-                        Text("iOS is holding notifications for Marquee. Turn them back on in the Settings app and these will start arriving.")
+                        Text("Notifications are off for Marquee in iOS Settings.")
                             .font(.mqCaption)
                             .foregroundStyle(Color.mqInkMuted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -341,28 +358,27 @@ struct SettingsScreen: View {
 
     private var trackingPanel: some View {
         Panel(title: "Tracking extras", symbol: "books.vertical",
-              note: "Off by default. Switching one on adds it to your Library — nobody else's changes.") {
+              note: "Each one you switch on gets its own shelf in your Library.") {
             VStack(spacing: 0) {
                 Toggle(isOn: Binding(
                     get: { session.me?.features?.tracksBooks == true },
                     set: { value in Task { await setFeature(books: value) } })) {
                     featureLabel("Books",
-                                 "Reads, to-reads, page progress and ratings, via Hardcover.")
+                                 "Details from Hardcover.")
                 }
                 .tint(Color.mqBrassFill)
                 Divider().overlay(Color.mqHairline).padding(.vertical, 8)
                 Toggle(isOn: Binding(
                     get: { session.me?.features?.tracksManga == true },
                     set: { value in Task { await setFeature(manga: value) } })) {
-                    featureLabel("Manga · manhwa · manhua",
-                                 "Chapter-by-chapter progress via AniList and MangaDex.")
+                    featureLabel("Manga, manhwa and manhua", "Details from AniList and MangaDex.")
                 }
                 .tint(Color.mqBrassFill)
                 Divider().overlay(Color.mqHairline).padding(.vertical, 8)
                 Toggle(isOn: Binding(
                     get: { session.me?.features?.tracksGames == true },
                     set: { value in Task { await setFeature(games: value) } })) {
-                    featureLabel("Video games", "Game shelves, play sessions and match history.")
+                    featureLabel("Video games", "Shelves, play sessions and match history.")
                 }
                 .tint(Color.mqBrassFill)
                 if let featureError {
@@ -374,17 +390,17 @@ struct SettingsScreen: View {
 
     private var foldPanel: some View {
         Panel(title: "When it folds", symbol: "iphone.gen3",
-              note: "Just this phone. Nothing here changes what's saved on your server.") {
+              note: nil) {
             VStack(spacing: 0) {
                 Toggle(isOn: $screeningRoom) {
                     featureLabel("Screening room",
-                                 "Prop the phone half-open and Up Next becomes a marquee, with a clock for the episode and a button to mark it watched.")
+                                 "Prop the phone half-open for a clock and a button to mark the episode watched.")
                 }
                 .tint(Color.mqBrassFill)
                 Divider().overlay(Color.mqHairline).padding(.vertical, 8)
                 Toggle(isOn: $curtainUp) {
                     featureLabel("Curtain up",
-                                 "Opening the phone raises a curtain from the crease. Off when Reduce Motion is on.")
+                                 "Opening the phone raises a curtain.")
                 }
                 .tint(Color.mqBrassFill)
             }
@@ -406,11 +422,11 @@ struct SettingsScreen: View {
     private var aboutPanel: some View {
         Panel(title: "About", symbol: "info.circle", note: nil) {
             VStack(alignment: .leading, spacing: 8) {
-                row("Signed in as", session.me?.name ?? "—")
-                row("This device", session.server?.deviceName ?? "—")
+                row("Signed in as", session.me?.name ?? "Unknown")
+                row("This device", session.server?.deviceName ?? "Unknown")
                 row("App version",
                     (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0")
-                Text("Marquee talks to your server and to the image CDNs your server points at — nothing else. No analytics, no crash reporting.")
+                Text("Marquee only talks to your server and the image hosts it points at. No analytics and no crash reporting.")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .padding(.top, 4)
@@ -429,12 +445,12 @@ struct SettingsScreen: View {
     private func detail(for device: DeviceSession) -> String {
         var parts: [String] = []
         if let created = device.createdAt, !created.isEmpty {
-            parts.append("paired \(MQTime.medium(created))")
+            parts.append("Paired \(MQTime.medium(created))")
         }
         if let seen = device.lastSeen, !seen.isEmpty {
             parts.append("last used \(MQTime.relative(seen))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Loading
@@ -606,12 +622,13 @@ struct SettingsScreen: View {
         }
     }
 
-    private func revoke(_ device: DeviceSession) async {
+    /// One session by id, or "others" for all but this one.
+    private func revoke(_ id: String) async {
         guard let client = session.client else { return }
         failure = nil
         do {
-            try await client.delete("sessions/\(device.id)", as: Empty.self)
-            devices.removeAll { $0.id == device.id }
+            try await client.delete("sessions/\(id)", as: Empty.self)
+            devices.removeAll { id == "others" ? !$0.current : $0.id == id }
         } catch {
             failure = error.localizedDescription
         }
@@ -659,12 +676,15 @@ struct NotificationsScreen: View {
                     if let error, response == nil {
                         LoadFailure(message: error) { await load() }
                     }
+                    if response == nil, error == nil {
+                        ForEach(0..<5, id: \.self) { _ in SkeletonBlock(height: 64) }
+                    }
                     ForEach(response?.items ?? []) { item in
                         row(item)
                     }
                     if response?.items.isEmpty == true {
                         VStack(spacing: 10) {
-                            Text("Nothing yet.")
+                            Text("New episodes, replies and finished requests show up here.")
                                 .font(.mqSub)
                                 .foregroundStyle(Color.mqInkMuted)
                             NavigationLink(value: Navigator.Route.settings) {
@@ -713,21 +733,20 @@ struct NotificationsScreen: View {
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkSoft)
                 }
-                Text(MQTime.medium(item.createdAt))
+                Text(MQTime.relative(item.createdAt).capitalizedFirst)
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
             }
             Spacer(minLength: 4)
-            if !item.read {
-                Circle().fill(Color.mqBrass).frame(width: 7, height: 7).padding(.top, 5)
-            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(item.read ? Color.mqPanel : Color.mqBrassSoft,
                     in: .rect(cornerRadius: MQ.radiusSmall))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.read ? "" : "Unread. ")\(item.title)")
+        .accessibilityLabel([item.read ? "" : "Unread", item.title, item.body ?? "",
+                             MQTime.relative(item.createdAt)]
+            .filter { !$0.isEmpty }.joined(separator: ". "))
     }
 
     private func symbol(for type: String) -> String {
@@ -746,6 +765,7 @@ struct NotificationsScreen: View {
         guard let client = session.client else { return }
         do {
             response = try await client.get("notifications", as: NotificationsResponse.self)
+            error = nil
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
             return

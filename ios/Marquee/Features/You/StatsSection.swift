@@ -68,45 +68,33 @@ struct StatsSection: View {
     // MARK: - Tiles
 
     private var headline: some View {
+        // The counts themselves are at the top of the page; this is the time behind them.
         StatTileGrid(tiles: [
-            StatTile(value: MQTime.duration(minutes: stats.totalMinutes), unit: nil,
-                     label: "in front of the screen",
-                     detail: "\((stats.totalMinutes / 60).mqGrouped) hours all told",
-                     tint: .mqChartAmber, isWide: true),
-            StatTile(value: stats.episodes.mqGrouped, unit: nil, label: "episodes",
-                     detail: "\(MQTime.duration(minutes: stats.tvMinutes)) of TV",
-                     tint: .mqChartBlue),
-            StatTile(value: stats.movies.mqGrouped, unit: nil, label: "movies",
-                     detail: "\(MQTime.duration(minutes: stats.movieMinutes)) of film",
-                     tint: .mqChartViolet),
-            StatTile(value: "\(stats.shows)", unit: nil, label: "shows followed",
-                     detail: "\(stats.completion?.finished ?? 0) finished",
-                     tint: .mqChartAqua),
+            StatTile(value: MQTime.duration(minutes: stats.tvMinutes), unit: nil, label: "of TV"),
+            StatTile(value: MQTime.duration(minutes: stats.movieMinutes), unit: nil, label: "of film"),
         ])
     }
 
     private var records: some View {
         var tiles: [StatTile] = [
-            StatTile(value: "\(stats.streak.current)", unit: "days", label: "current streak",
-                     detail: "best \(stats.streak.longest) days"
-                        + (stats.streak.longestEnd.map { " · ended \(MQTime.medium($0))" } ?? ""),
-                     tint: .mqChartGreen),
+            StatTile(value: "\(stats.streak.current)", unit: stats.streak.current == 1 ? "day" : "days",
+                     label: "current streak",
+                     detail: "Best \(stats.streak.longest) days"
+                        + (stats.streak.longestEnd.map { ", ended \(MQTime.medium($0))" } ?? "")),
         ]
         if let bigDay = stats.bigDay {
-            tiles.append(StatTile(value: "\(bigDay.count)", unit: "eps",
+            tiles.append(StatTile(value: "\(bigDay.count)", unit: "episodes",
                                   label: "biggest binge day",
                                   detail: MQTime.medium(bigDay.date)
-                                    + (bigDay.top.map { " · mostly \($0)" } ?? ""),
-                                  tint: .mqChartOrange))
+                                    + (bigDay.top.map { ", mostly \($0)" } ?? "")))
         }
         tiles.append(StatTile(value: String(format: "%.2f", stats.perDay), unit: nil,
-                              label: "watches / day",
+                              label: "watched a day",
                               detail: stats.firstWatch?.watchedAt
-                                .map { "since \(MQTime.medium($0))" } ?? "since the start",
-                              tint: .mqChartBlue))
+                                .map { "Since \(MQTime.medium($0))" }))
         if let first = stats.firstWatch, let title = first.title {
             tiles.append(StatTile(value: title, unit: nil, label: "first ever watch",
-                                  detail: MQTime.medium(first.watchedAt), tint: .mqChartPink))
+                                  detail: MQTime.medium(first.watchedAt)))
         }
         return StatTileGrid(tiles: tiles)
     }
@@ -118,24 +106,21 @@ struct StatsSection: View {
         // The API sends only months with activity; the empty ones matter to the shape
         // of the line, so they're padded back in here.
         let months = lastMonths(24)
-        let counts = Dictionary(uniqueKeysWithValues: stats.monthly.map { ($0.ym, $0.count) })
+        let counts = Dictionary(stats.monthly.map { ($0.ym, $0.count) }, uniquingKeysWith: +)
         let points = months.map { (key: $0, value: counts[$0] ?? 0) }
         if points.contains(where: { $0.value > 0 }) {
             ChartCard(title: "Month by month",
-                      badge: "\(points.reduce(0) { $0 + $1.value }.mqGrouped) in 24 mo",
-                      subtitle: "episodes and films") {
+                      badge: nil, subtitle: "Episodes and films, last two years") {
                 Chart(points, id: \.key) { point in
                     AreaMark(x: .value("Month", point.key),
                              y: .value("Watched", point.value))
                         .foregroundStyle(LinearGradient(
                             colors: [Color.mqBrass.opacity(0.34), Color.mqBrass.opacity(0.02)],
                             startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
                     LineMark(x: .value("Month", point.key),
                              y: .value("Watched", point.value))
                         .foregroundStyle(Color.mqBrass)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
 
                     if pickedMonth == point.key {
                         RuleMark(x: .value("Month", point.key))
@@ -176,8 +161,7 @@ struct StatsSection: View {
     private var watchingLife: some View {
         if stats.yearly.count > 1 {
             ChartCard(title: "Your watching life",
-                      badge: stats.yearly.first.map { "since \($0.y)" },
-                      subtitle: "episodes per year") {
+                      badge: nil, subtitle: "Episodes a year") {
                 Chart(stats.yearly) { year in
                     BarMark(x: .value("Year", year.y), y: .value("Episodes", year.c))
                         .foregroundStyle(pickedYear == year.y
@@ -231,15 +215,14 @@ struct StatsSection: View {
         let total = cells.reduce(0) { $0 + ($1.count > 2 ? $1[2] : 0) }
         guard total > 0,
               let peak = cells.max(by: { ($0.count > 2 ? $0[2] : 0) < ($1.count > 2 ? $1[2] : 0) })
-        else { return "no watches recorded for this range" }
-        return "busiest \(WatchClock.weekdayNames[peak[0] % 7]) around \(WatchClock.hourLabel(peak[1]))"
+        else { return "Nothing recorded for this year" }
+        return "Busiest on \(WatchClock.weekdayNames[peak[0] % 7])s around \(WatchClock.hourLabel(peak[1]))"
     }
 
     @ViewBuilder
     private var topShows: some View {
         if !stats.topShows.isEmpty {
-            ChartCard(title: "Top shows by time", badge: nil,
-                      subtitle: "your biggest commitments") {
+            ChartCard(title: "Top shows by time", badge: nil) {
                 RankedBars(rows: stats.topShows.map {
                     RankedBar(name: $0.title, value: Double($0.mins ?? 0),
                               display: MQTime.duration(minutes: $0.mins ?? 0))
@@ -251,7 +234,7 @@ struct StatsSection: View {
     @ViewBuilder
     private var genres: some View {
         if !stats.genres.isEmpty {
-            ChartCard(title: "Genres", badge: nil, subtitle: "episodes watched, by genre") {
+            ChartCard(title: "Genres", badge: nil, subtitle: "Episodes watched") {
                 RankedBars(rows: stats.genres.enumerated().map { index, genre in
                     RankedBar(name: genre.name, value: Double(genre.count),
                               display: genre.count.mqGrouped,
@@ -267,7 +250,7 @@ struct StatsSection: View {
     private var showShelf: some View {
         if let completion = stats.completion, completion.total > 0 {
             ChartCard(title: "Show shelf", badge: nil,
-                      subtitle: "where your \(completion.total) followed shows stand") {
+                      subtitle: "\(completion.total) shows you follow") {
                 let segments: [(String, Int, Color)] = [
                     ("Finished", completion.finished, .mqChartGreen),
                     ("Up to date", completion.upToDate, .mqChartBlue),
@@ -315,7 +298,7 @@ struct StatsSection: View {
     private var decades: some View {
         if let decades = stats.movieDecades, !decades.isEmpty {
             ChartCard(title: "Movies by decade", badge: nil,
-                      subtitle: "release decade of what you've seen") {
+                      subtitle: "When they were released") {
                 RankedBars(rows: decades.map {
                     RankedBar(name: $0.label, value: Double($0.c), display: "\($0.c)")
                 }, tint: .mqChartOrange)
@@ -331,8 +314,8 @@ struct StatsSection: View {
         if !histogram.isEmpty {
             let total = histogram.reduce(0) { $0 + $1.1 }
             let mean = Double(histogram.reduce(0) { $0 + $1.0 * $1.1 }) / Double(max(1, total))
-            ChartCard(title: "Your ratings", badge: String(format: "avg %.1f", mean),
-                      subtitle: "\(total) scored · red low, green high") {
+            ChartCard(title: "Your ratings", badge: String(format: "Average %.1f", mean),
+                      subtitle: "\(total) titles rated") {
                 Chart(histogram, id: \.0) { score, count in
                     BarMark(x: .value("Score", score), y: .value("Titles", count))
                         // The one place a per-bar colour is a scale, not decoration.
@@ -353,7 +336,7 @@ struct StatsSection: View {
                 }
                 .chartXSelection(value: $pickedScore)
                 .sensoryFeedback(.selection, trigger: pickedScore)
-                .chartXScale(domain: 1...10)
+                .chartXScale(domain: 0.4...10.6)
                 .chartXAxis {
                     AxisMarks(values: Array(1...10)) { value in
                         AxisValueLabel {
@@ -367,7 +350,7 @@ struct StatsSection: View {
             }
 
             if let topRated = stats.topRated, !topRated.isEmpty {
-                ChartCard(title: "All-timers", badge: nil, subtitle: "your highest-rated") {
+                ChartCard(title: "All-timers", badge: nil, subtitle: "Your highest rated") {
                     VStack(spacing: 0) {
                         ForEach(Array(topRated.enumerated()), id: \.offset) { index, title in
                             HStack {
@@ -404,21 +387,21 @@ struct StatsSection: View {
 
             if let total = advanced.moviesTotal, let enriched = advanced.moviesEnriched,
                enriched < total {
-                Text("Studios, film countries and movie cast fill in gradually — \(enriched)/\(total) films enriched so far.")
+                Text("Details for \(enriched) of \(total) films so far. The rest fill in over time.")
                     .font(.mqCaption)
                     .foregroundStyle(Color.mqInkMuted)
                     .padding(.horizontal, MQ.gutter)
             }
 
             if !advanced.networks.isEmpty {
-                ChartCard(title: "Networks", badge: nil, subtitle: "TV homes, by episodes") {
+                ChartCard(title: "Networks", badge: nil, subtitle: "Episodes watched") {
                     RankedBars(rows: advanced.networks.map {
                         RankedBar(name: $0.name, value: Double($0.count), display: $0.count.mqGrouped)
                     }, tint: .mqChartBlue)
                 }
             }
             if !advanced.studios.isEmpty {
-                ChartCard(title: "Studios", badge: nil, subtitle: "film companies, by titles") {
+                ChartCard(title: "Studios", badge: nil, subtitle: "Films watched") {
                     RankedBars(rows: advanced.studios.map {
                         RankedBar(name: $0.name, value: Double($0.count), display: "\($0.count)")
                     }, tint: .mqChartViolet)
@@ -426,19 +409,18 @@ struct StatsSection: View {
             }
             if !advanced.actors.isEmpty {
                 ChartCard(title: "Most-watched faces", badge: nil,
-                          subtitle: "actors across your shows and films") {
+                          subtitle: "Across shows and films") {
                     RankedBars(rows: advanced.actors.map { actor in
                         RankedBar(name: actor.name, value: Double(actor.total),
                                   display: [actor.shows > 0 ? "\(actor.shows) show\(actor.shows == 1 ? "" : "s")" : nil,
                                             actor.movies > 0 ? "\(actor.movies) film\(actor.movies == 1 ? "" : "s")" : nil]
-                                    .compactMap { $0 }.joined(separator: " · "),
+                                    .compactMap { $0 }.joined(separator: ", "),
                                   image: actor.img)
                     }, tint: .mqChartPink)
                 }
             }
             if !advanced.directors.isEmpty {
-                ChartCard(title: "Creators & directors", badge: nil,
-                          subtitle: "whose work you keep coming back to") {
+                ChartCard(title: "Creators and directors", badge: nil) {
                     RankedBars(rows: advanced.directors.map {
                         RankedBar(name: $0.name, value: Double($0.count),
                                   display: "\($0.count) title\($0.count == 1 ? "" : "s")")
@@ -447,7 +429,7 @@ struct StatsSection: View {
             }
             if !advanced.countries.isEmpty {
                 ChartCard(title: "Around the world", badge: nil,
-                          subtitle: "where your stories are made") {
+                          subtitle: "Where they were made") {
                     RankedBars(rows: advanced.countries.map {
                         RankedBar(name: $0.name, value: Double($0.count), display: "\($0.count)")
                     }, tint: .mqChartGreen)
@@ -552,41 +534,61 @@ struct WatchClock: View {
         return out
     }
 
+    private static let gap: CGFloat = 2
+    private static let labels: CGFloat = 30
+    private static let axis: CGFloat = 18
+
+    private static func cell(width: CGFloat) -> CGFloat {
+        max(1, (width - labels - gap * 23) / 24)
+    }
+
+    /// Measured, so the canvas is exactly as tall as seven square rows and the hours.
+    @State private var width: CGFloat = 320
+
     var body: some View {
         let grid = grid
         let peak = max(grid.flatMap { $0 }.max() ?? 1, 1)
-        let total = grid.flatMap { $0 }.reduce(0, +)
 
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(0..<7, id: \.self) { day in
-                HStack(spacing: 2) {
-                    Text(Self.short[day])
-                        .font(MarqueeFont.body(9, .semibold, relativeTo: .caption2))
-                        .foregroundStyle(Color.mqInkMuted)
-                        .frame(width: 26, alignment: .leading)
-                    ForEach(0..<24, id: \.self) { hour in
-                        let count = grid[day][hour]
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.mqBrass.opacity(count == 0 ? 0.06
-                                                        : 0.15 + 0.85 * Double(count) / Double(peak)))
-                            .aspectRatio(1, contentMode: .fit)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityLabel("\(Self.weekdayNames[day]) \(Self.hourLabel(hour)), \(count) watched")
-                    }
+        // One drawing rather than 168 views, which also spares VoiceOver 168 stops.
+        Canvas { context, size in
+            let cell = Self.cell(width: size.width)
+            func label(_ text: String, at point: CGPoint, anchor: UnitPoint) {
+                context.draw(Text(text).font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
+                    .foregroundStyle(Color.mqInkMuted), at: point, anchor: anchor)
+            }
+            for day in 0..<7 {
+                let y = CGFloat(day) * (cell + Self.gap)
+                label(Self.short[day], at: CGPoint(x: 0, y: y + cell / 2), anchor: .leading)
+                for hour in 0..<24 {
+                    let count = grid[day][hour]
+                    let rect = CGRect(x: Self.labels + CGFloat(hour) * (cell + Self.gap), y: y,
+                                      width: cell, height: cell)
+                    let strength = count == 0 ? 0.06 : 0.15 + 0.85 * Double(count) / Double(peak)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 2),
+                                 with: .color(.mqBrass.opacity(strength)))
                 }
             }
-            HStack(spacing: 2) {
-                Spacer().frame(width: 26)
-                ForEach([0, 6, 12, 18], id: \.self) { hour in
-                    Text(Self.hourLabel(hour))
-                        .font(MarqueeFont.body(8.5, .medium, relativeTo: .caption2))
-                        .foregroundStyle(Color.mqInkMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            for hour in [0, 6, 12, 18] {
+                label(Self.hourLabel(hour),
+                      at: CGPoint(x: Self.labels + CGFloat(hour) * (cell + Self.gap), y: size.height),
+                      anchor: .bottomLeading)
             }
-            .padding(.top, 2)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Watch clock, \(total) watches by weekday and hour")
+        .frame(height: 7 * Self.cell(width: width) + 6 * Self.gap + Self.axis)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Watches by weekday and hour")
+        .accessibilityValue(summary(grid))
+    }
+
+    private func summary(_ grid: [[Int]]) -> String {
+        let busiest = grid.enumerated().flatMap { day, hours in
+            hours.enumerated().map { (day: day, hour: $0.offset, count: $0.element) }
+        }
+        .filter { $0.count > 0 }.sorted { $0.count > $1.count }.prefix(3)
+        guard !busiest.isEmpty else { return "Nothing recorded" }
+        return "Most on " + busiest.map {
+            "\(Self.weekdayNames[$0.day]) at \(Self.hourLabel($0.hour)), \($0.count) watched"
+        }.joined(separator: ". ")
     }
 }

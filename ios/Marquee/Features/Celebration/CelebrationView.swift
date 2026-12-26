@@ -107,8 +107,7 @@ struct CelebrationView: View {
     private var card: some View {
         VStack(spacing: 0) {
             Text(isSeries ? "That's a wrap" : "Season complete")
-                .mqEyebrowStyle()
-                .tracking(3)
+                .mqLabelStyle()
                 .foregroundStyle(Color.mqBrass)
                 .padding(.bottom, 16)
 
@@ -126,7 +125,7 @@ struct CelebrationView: View {
             statsRow
                 .padding(.top, 18)
 
-            Text("your \(ordinal(celebration.nthThisYear)) \(isSeries ? "series" : "season") finished in \(String(celebration.year))")
+            Text("Your \(ordinal(celebration.nthThisYear)) \(isSeries ? "series" : "season") finished in \(String(celebration.year))")
                 .font(.mqCaption)
                 .italic()
                 .foregroundStyle(Color.mqInkMuted)
@@ -264,7 +263,7 @@ struct CelebrationView: View {
     private var subtitle: String {
         var parts: [String] = [isSeries ? "The complete series" : (celebration.seasonName ?? "")]
         if let span = spanLabel { parts.append(span) }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private var spanLabel: String? {
@@ -333,9 +332,7 @@ private struct StatPill: View {
                 .foregroundStyle(Color.mqBrassBright)
                 .monospacedDigit()
             Text(label)
-                .font(.mqEyebrow)
-                .textCase(.uppercase)
-                .tracking(1.1)
+                .font(.mqLabel)
                 .foregroundStyle(Color.mqInkSoft)
         }
         .frame(minWidth: 72)
@@ -394,12 +391,29 @@ private struct ConfettiCanvas: View {
         Color(red: 0.224, green: 0.529, blue: 0.898), Color(red: 0.133, green: 0.659, blue: 0.353),
     ]
 
+    /// The pieces for the size being drawn. A box, so filling it during a draw changes no
+    /// state: working out two hundred of them again sixty times a second was most of the
+    /// cost of the fanfare.
+    private final class Deal {
+        var size: CGSize = .zero
+        var bits: [Bit] = []
+    }
+    @State private var deal = Deal()
+
+    private func dealt(for size: CGSize) -> [Bit] {
+        if deal.size != size || deal.bits.isEmpty {
+            deal.bits = Self.bits(rich: rich, size: size)
+            deal.size = size
+        }
+        return deal.bits
+    }
+
     var body: some View {
         TimelineView(.animation) { context in
             let elapsed = context.date.timeIntervalSince(start)
             Canvas { canvas, size in
                 guard elapsed < 11 else { return }
-                for bit in Self.bits(rich: rich, size: size) {
+                for bit in dealt(for: size) {
                     guard elapsed >= bit.delay else { continue }
                     let t = elapsed - bit.delay
                     let x = bit.origin.x + bit.velocity.dx * t

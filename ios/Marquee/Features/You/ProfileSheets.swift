@@ -79,16 +79,16 @@ struct EditProfileSheet: View {
     }
 
     private func save() async {
-        guard let client = session.client else { return }
+        guard !busy, let client = session.client else { return }
         busy = true
         defer { busy = false }
         var request = UpdateProfileRequest(displayName: displayName, username: username)
         if !password.isEmpty { request.password = password }
         do {
             try await client.post("profile", body: request, as: Empty.self)
+            dismiss()
             await session.refreshMe()
             await onSaved()
-            dismiss()
         } catch {
             self.error = error.localizedDescription
         }
@@ -127,6 +127,7 @@ struct BannerPickerSheet: View {
     @State private var options: [BannerOption] = []
     @State private var photo: PhotosPickerItem?
     @State private var failure: String?
+    @State private var loading = true
 
     var body: some View {
         NavigationStack {
@@ -145,7 +146,7 @@ struct BannerPickerSheet: View {
                             .buttonStyle(.mqChip(on: false, destructive: true))
                         }
 
-                        Text("From shows you watch").mqEyebrowStyle()
+                        Text("From shows you watch").mqLabelStyle()
 
                         ForEach(options) { option in
                             Button {
@@ -168,7 +169,7 @@ struct BannerPickerSheet: View {
                         }
 
                         if options.isEmpty {
-                            Text("Watch a few shows and their artwork shows up here.")
+                            Text(loading ? "Loading\u{2026}" : "Artwork from the shows you watch appears here.")
                                 .font(.mqSub)
                                 .foregroundStyle(Color.mqInkMuted)
                                 .padding(.top, 20)
@@ -187,8 +188,13 @@ struct BannerPickerSheet: View {
         .presentationBackground(Color.mqGround)
         .task {
             guard let client = session.client else { return }
-            options = (try? await client.get("profile/banner/options",
-                                             as: BannerOptionsResponse.self))?.options ?? []
+            do {
+                options = try await client.get("profile/banner/options",
+                                               as: BannerOptionsResponse.self).options
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+            loading = false
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
@@ -246,7 +252,7 @@ struct FavoritePickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            TitleSearch(prompt: "Search for something you love.", symbol: "star") { result in
+            TitleSearch(prompt: "Type to search shows and films.", symbol: "star") { result in
                 await add(result)
             }
             .failureBanner($failure)

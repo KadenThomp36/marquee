@@ -22,14 +22,13 @@ struct FolioPanel: View {
 
     var body: some View {
         Panel(title: "Folio", symbol: "book.pages",
-              note: "Your reader sends every sitting here — time, pages and chapters — and your shelf keeps up on its own.") {
+              note: "Your reader sends each sitting to your shelf.") {
             if let state {
                 VStack(alignment: .leading, spacing: 0) {
                     Toggle(isOn: Binding(get: { state.enabled },
                                          set: { value in Task { await update(.init(enabled: value)) } })) {
                         label("Send reading from Folio",
-                              state.enabled ? "On. Sittings from your reader land on your shelf."
-                                            : "Off. Your reader keeps its sittings until you switch this back on.")
+                              state.enabled ? "" : "Your reader keeps its sittings until you switch this on.")
                     }
                     .tint(Color.mqBrassFill)
 
@@ -38,7 +37,7 @@ struct FolioPanel: View {
                         Toggle(isOn: Binding(get: { state.autoCapture },
                                              set: { value in Task { await update(.init(autoCapture: value)) } })) {
                             label("Record sittings automatically",
-                                  "This controls recording on the reader. On, Folio times a sitting from opening a book to putting it down. Off, it records only the sittings you start on the reader. Folio picks up a change the next time it syncs.")
+                                  "Off, Folio only times the sittings you start yourself.")
                         }
                         .tint(Color.mqBrassFill)
 
@@ -65,8 +64,12 @@ struct FolioPanel: View {
                     }
                 }
             } else if failed {
-                Text("Couldn’t reach your server for this.")
-                    .font(.mqCaption).foregroundStyle(Color.mqInkMuted)
+                HStack {
+                    Text("Couldn’t load this from your server.")
+                        .font(.mqCaption).foregroundStyle(Color.mqInkMuted)
+                    Spacer(minLength: 6)
+                    Button("Try again") { Task { await load() } }.buttonStyle(.mqChip)
+                }
             } else {
                 Text("Loading…").font(.mqCaption).foregroundStyle(Color.mqInkMuted)
             }
@@ -131,7 +134,7 @@ struct FolioPanel: View {
                         .foregroundStyle(Color.mqInk)
                         .monospacedDigit()
                     Text(device.sessionsSynced == 1 ? "sitting" : "sittings")
-                        .font(MarqueeFont.body(10.5, .medium, relativeTo: .caption2))
+                        .font(MarqueeFont.body(11, .medium, relativeTo: .caption2))
                         .foregroundStyle(Color.mqInkMuted)
                 }
                 Menu {
@@ -219,7 +222,7 @@ struct FolioPanel: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            Text("Folio sent these sittings, but Marquee can\u{2019}t tell which book they belong to yet. They\u{2019}re kept safe. Match one to put its sittings on your shelf, or ignore personal documents.")
+            Text("Marquee can\u{2019}t tell which book these belong to. Match them, or ignore personal documents.")
                 .font(.mqCaption)
                 .foregroundStyle(Color.mqInkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -282,7 +285,7 @@ struct FolioPanel: View {
         if let first = MQTime.date(from: item.firstAt) {
             parts.append("since \(first.formatted(.dateTime.month(.abbreviated).day()))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     private func why(_ item: FolioWaiting) -> String {
@@ -304,15 +307,17 @@ struct FolioPanel: View {
             Text(title)
                 .font(MarqueeFont.body(13.5, .semibold, relativeTo: .caption))
                 .foregroundStyle(Color.mqInk)
-            Text(detail)
-                .font(.mqCaption)
-                .foregroundStyle(Color.mqInkMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.mqCaption)
+                    .foregroundStyle(Color.mqInkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     private func detail(for device: FolioDevice) -> String {
-        guard device.signedIn != false else { return "Signed out — unpair it, then pair it again" }
+        guard device.signedIn != false else { return "Signed out. Unpair it, then pair it again." }
         var parts: [String] = []
         if let synced = device.lastSyncAt, !synced.isEmpty {
             parts.append("Synced \(MQTime.relative(synced))")
@@ -320,7 +325,7 @@ struct FolioPanel: View {
             parts.append("Paired, waiting for its first sync")
         }
         if let version = device.appVersion, !version.isEmpty { parts.append("Folio \(version)") }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Server
@@ -382,8 +387,8 @@ struct FolioPanel: View {
                                              body: FolioWaitingRequest(key: item.key),
                                              as: FolioIntegration.self)
             let count = next.imported ?? 0
-            notice = count > 0 ? "Found it \u{2014} \(count) sitting\(count == 1 ? "" : "s") added"
-                               : "Still no match \u{2014} Marquee will keep looking"
+            notice = count > 0 ? "Found it. \(count) sitting\(count == 1 ? "" : "s") added"
+                               : "Still no match. Marquee will keep looking."
             state = next
         } catch {
             failure = error.localizedDescription
@@ -473,7 +478,7 @@ struct FolioMatchSheet: View {
                             group("On your shelf")
                             ForEach(local) { item in
                                 row(cover: item.cover, title: item.displayTitle,
-                                    detail: [item.author, item.year?.text, item.pages.map { "\($0)p" }]) {
+                                    detail: [item.author, item.year?.text, item.pages.map { "\($0) pages" }]) {
                                     await pick(FolioWaitingRequest(key: waiting.key, bookID: item.id))
                                 }
                             }
@@ -489,7 +494,7 @@ struct FolioMatchSheet: View {
                         default:
                             ForEach(results) { result in
                                 row(cover: result.cover, title: result.displayTitle,
-                                    detail: [result.author, result.year?.text, result.pages.map { "\($0)p" }]) {
+                                    detail: [result.author, result.year?.text, result.pages.map { "\($0) pages" }]) {
                                     await pick(FolioWaitingRequest(key: waiting.key, result: result))
                                 }
                             }
@@ -525,8 +530,8 @@ struct FolioMatchSheet: View {
     private var fileLine: String {
         var line = "Folio\u{2019}s file: \(waiting.title)"
         if !waiting.authors.isEmpty { line += " by \(waiting.authors.joined(separator: ", "))" }
-        if let isbn = waiting.isbn { line += " · ISBN \(isbn)" }
-        return line + " · \(waiting.sittings) sitting\(waiting.sittings == 1 ? "" : "s") waiting"
+        if let isbn = waiting.isbn { line += ", ISBN \(isbn)" }
+        return line + ", \(waiting.sittings) sitting\(waiting.sittings == 1 ? "" : "s") waiting"
     }
 
     private static let stop: Set<String> = ["the", "and", "for", "with", "from", "into", "book", "novel"]
@@ -569,7 +574,7 @@ struct FolioMatchSheet: View {
     }
 
     private func group(_ title: String) -> some View {
-        Text(title).mqEyebrowStyle().padding(.top, 8)
+        Text(title).mqLabelStyle().padding(.top, 8)
     }
 
     private func hint(_ text: String) -> some View {
@@ -587,7 +592,7 @@ struct FolioMatchSheet: View {
                         .font(MarqueeFont.body(14, .semibold, relativeTo: .subheadline))
                         .foregroundStyle(Color.mqInk)
                         .multilineTextAlignment(.leading)
-                    Text(detail.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text(detail.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
                         .font(.mqCaption)
                         .foregroundStyle(Color.mqInkMuted)
                 }

@@ -136,9 +136,10 @@ enum RecapText {
         "\(n.mqGrouped) \(n == 1 ? one : (many ?? one + "s"))"
     }
 
-    static let glyph: [String: String] = [
-        "owl": "🦉", "lark": "🌅", "weekender": "🛋️", "cinephile": "🎬", "bookworm": "📚",
-        "binger": "🍿", "devotee": "📺", "explorer": "🧭", "regular": "☕",
+    static let symbol: [String: String] = [
+        "owl": "moon.stars.fill", "lark": "sunrise.fill", "weekender": "sofa.fill",
+        "cinephile": "film", "bookworm": "books.vertical.fill", "binger": "popcorn.fill",
+        "devotee": "tv.fill", "explorer": "safari.fill", "regular": "cup.and.saucer.fill",
     ]
 }
 
@@ -215,8 +216,7 @@ private struct Fact: View {
     let figure: String
     let words: String
     var body: some View {
-        (Text(figure).font(MarqueeFont.canvasBody(15, .heavy)).foregroundStyle(RecapGel.ink)
-         + Text(" " + words).font(MarqueeFont.canvasBody(15)).foregroundStyle(RecapGel.inkSoft))
+        Text("\(Text(figure).font(MarqueeFont.canvasBody(15, .heavy)).foregroundStyle(RecapGel.ink)) \(Text(words).font(MarqueeFont.canvasBody(15)).foregroundStyle(RecapGel.inkSoft))")
             .multilineTextAlignment(.center)
     }
 }
@@ -397,7 +397,7 @@ struct RecapSlideView: View {
         let persona = recap.persona
         return Column(spacing: 12) {
             Say(text: isMe ? "This year, you were" : "This year, they were").rise(0)
-            PersonaStamp(glyph: RecapText.glyph[persona?.key ?? ""] ?? "🎟️", year: recap.year, gel: slide.gel)
+            PersonaStamp(symbol: RecapText.symbol[persona?.key ?? ""] ?? "ticket.fill", year: recap.year, gel: slide.gel)
                 .frame(width: 210, height: 210)
                 .padding(.vertical, 8)
             Text(persona?.title ?? "")
@@ -611,8 +611,7 @@ struct RecapSlideView: View {
                         Text(fav.title).font(MarqueeFont.canvasBody(21, .heavy)).foregroundStyle(RecapGel.ink).lineLimit(3)
                         if let author = fav.author { Text(author).font(MarqueeFont.canvasBody(13)).foregroundStyle(RecapGel.inkSoft) }
                         if let rating = fav.rating {
-                            (Text("\(rating)").font(MarqueeFont.canvasDisplay(32)).foregroundStyle(RecapGel.light)
-                             + Text("/10").font(MarqueeFont.canvasBody(12)).foregroundStyle(RecapGel.muted))
+                            Text("\(Text("\(rating)").font(MarqueeFont.canvasDisplay(32)).foregroundStyle(RecapGel.light))\(Text("/10").font(MarqueeFont.canvasBody(12)).foregroundStyle(RecapGel.muted))")
                         }
                     }
                     Spacer(minLength: 0)
@@ -628,7 +627,7 @@ struct RecapSlideView: View {
         let house = recap.household ?? RecapHousehold(rank: 1, of: 1)
         let headline = house.rank == 1 ? "No. 1" : house.rank == house.of ? "Last" : "No. \(house.rank)"
         let line = house.rank == 1 ? "Nobody in the house watched more. Someone has to hold the remote."
-            : house.rank == house.of ? "Everyone else watched more. Maybe you were out living a life."
+            : house.rank == house.of ? "Everyone else watched more. Maybe \(isMe ? "you" : "they") were out living a life."
             : "\(house.rank - 1) \(house.rank - 1 == 1 ? "person" : "people") watched more, \(house.of - house.rank) watched less."
         return Column(spacing: 12) {
             Say(text: "In a household of \(house.of)").rise(0)
@@ -832,7 +831,7 @@ private struct RecapQuizView: View {
 // MARK: - The persona stamp
 
 private struct PersonaStamp: View {
-    let glyph: String
+    let symbol: String
     let year: Int
     let gel: Color
     @State private var landed = false
@@ -851,7 +850,9 @@ private struct PersonaStamp: View {
                     .offset(y: -84)
                     .rotationEffect(.degrees(Double(index) / Double(ring.count) * 360))
             }
-            Text(glyph).font(.system(size: 64)).shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+            Image(systemName: symbol)
+                .font(.system(size: 52, weight: .semibold))
+                .foregroundStyle(RecapGel.light)
         }
         .rotationEffect(.degrees(-9))
         .scaleEffect(landed || reduceMotion ? 1 : 1.8)

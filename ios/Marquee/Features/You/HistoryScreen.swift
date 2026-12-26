@@ -16,7 +16,7 @@ struct HistoryScreen: View {
 
     enum Kind: String, CaseIterable, Identifiable {
         case tv = "Shows"
-        case movie = "Movies"
+        case movie = "Films"
         var id: String { rawValue }
         var query: String { self == .tv ? "tv" : "movie" }
     }
@@ -48,13 +48,9 @@ struct HistoryScreen: View {
                             // page too short to push it off screen.
                             .task(id: [tab.query, cursor]) { await loadMore() }
                     } else if tvGroups.isEmpty && movieItems.isEmpty {
-                        EmptyLine("Nothing here yet.")
+                        EmptyLine("Everything you watch is listed here by day.")
                     } else {
-                        Text("That's everything.")
-                            .font(.mqCaption)
-                            .foregroundStyle(Color.mqInkMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 22)
+                        Color.clear.frame(height: 22)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,10 +88,7 @@ struct HistoryScreen: View {
                     }
                     Spacer(minLength: 6)
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text("\(group.eps.count) ep\(group.eps.count == 1 ? "" : "s")")
-                            .font(MarqueeFont.body(12, .bold, relativeTo: .caption))
-                            .foregroundStyle(Color.mqBrass)
-                        Text(String(format: "%.1f hrs", Double(group.minutes) / 60))
+                        Text(MQTime.clock(minutes: group.minutes))
                             .font(.mqCaption)
                             .foregroundStyle(Color.mqInkMuted)
                     }
@@ -129,8 +122,8 @@ struct HistoryScreen: View {
                             .foregroundStyle(Color.mqInk)
                             .lineLimit(1)
                         Text([item.year?.text,
-                              item.runtime.map { String(format: "%.1f hrs", Double($0) / 60) }]
-                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                              LibraryFormat.runtime(item.runtime)]
+                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
                             .font(.mqCaption)
                             .foregroundStyle(Color.mqInkSoft)
                     }
@@ -156,7 +149,7 @@ struct HistoryScreen: View {
         }
     }
 
-    /// "S2 E4–9 · First → Last" — a run reads as a range, not nine rows.
+    /// "S2 E4–9, First to Last" — a run reads as a range, not nine rows.
     private func episodeLine(_ group: TVHistoryGroup) -> String {
         let episodes = group.episodes.sorted { ($0.season, $0.number) < ($1.season, $1.number) }
         guard !episodes.isEmpty else { return "" }
@@ -176,13 +169,13 @@ struct HistoryScreen: View {
             }
             runs.append(start == previous ? "E\(start)" : "E\(start)–\(previous)")
             return "S\(season) \(runs.joined(separator: ", "))"
-        }.joined(separator: " · ")
+        }.joined(separator: ", ")
 
         let first = episodes.first?.title
         let last = episodes.last?.title
-        if episodes.count == 1, let first, !first.isEmpty { return "\(ranges) · \(first)" }
+        if episodes.count == 1, let first, !first.isEmpty { return "\(ranges) \(first)" }
         if let first, let last, !first.isEmpty, !last.isEmpty {
-            return "\(ranges) · \(first) → \(last)"
+            return "\(ranges), \(first) to \(last)"
         }
         return ranges
     }
@@ -211,7 +204,7 @@ struct HistoryScreen: View {
                 // A giant day can be split across pages; merge the halves rather than
                 // showing the same show twice under the same date.
                 for group in page.items {
-                    if let index = tvGroups.firstIndex(where: {
+                    if let index = tvGroups.lastIndex(where: {
                         $0.day == group.day && $0.showID == group.showID
                     }) {
                         tvGroups[index].eps.append(contentsOf: group.eps)
@@ -239,16 +232,10 @@ private struct MonthRule: View {
     let day: String
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(MQTime.monthLabel(day))
-                .font(MarqueeFont.wordmark(17, relativeTo: .title3))
-                .foregroundStyle(Color.mqBrass)
-            Rectangle().fill(Color.mqHairline).frame(height: 1)
-        }
+        SectionHeader(MQTime.monthLabel(day))
         .padding(.horizontal, MQ.gutter)
         .padding(.top, 22)
         .padding(.bottom, 6)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -257,7 +244,7 @@ private struct DayRule: View {
 
     var body: some View {
         Text(MQTime.dayLabel(day))
-            .mqEyebrowStyle()
+            .mqLabelStyle()
             .padding(.horizontal, MQ.gutter)
             .padding(.top, 10)
             .padding(.bottom, 2)
@@ -277,6 +264,9 @@ struct WatchedGridScreen: View {
     @State private var loading = false
     @State private var error: String?
     @State private var selected: String
+    /// What's on screen, and `WriteClock` when it was asked for.
+    @State private var loadedKind: String?
+    @State private var loadedAt = 0
 
     @Environment(\.dynamicTypeSize) private var gridTypeSize
 
@@ -312,7 +302,7 @@ struct WatchedGridScreen: View {
 
                     if let total {
                         Text("\(total) \(selected == "shows" ? "series" : "films")")
-                            .mqEyebrowStyle()
+                            .mqLabelStyle()
                             .padding(.horizontal, MQ.gutter)
                     } else if error == nil {
                         ProgressView()
@@ -323,18 +313,9 @@ struct WatchedGridScreen: View {
 
                     ForEach(years, id: \.year) { group in
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 10) {
-                                Text(group.year == "?" ? "No date" : group.year)
-                                    .font(MarqueeFont.wordmark(21, relativeTo: .title2))
-                                    .foregroundStyle(Color.mqBrass)
-                                Text("\(group.items.count)")
-                                    .mqEyebrowStyle()
-                                Rectangle()
-                                    .fill(LinearGradient(colors: [Color.mqHairlineBold, .clear],
-                                                         startPoint: .leading, endPoint: .trailing))
-                                    .frame(height: 1)
-                            }
-                            .padding(.horizontal, MQ.gutter)
+                            SectionHeader(group.year == "?" ? "No date" : group.year,
+                                          count: "\(group.items.count)")
+                                .padding(.horizontal, MQ.gutter)
 
                             LazyVGrid(columns: columns, spacing: 16) {
                                 ForEach(group.items, id: \.uniqueID) { item in
@@ -364,12 +345,17 @@ struct WatchedGridScreen: View {
             }
         }
         .mqUntitledNavigationBar()
-        .task(id: selected) { await load() }
+        .task(id: selected) {
+            // Coming back from a title keeps the pages already loaded and the place in them.
+            guard loadedKind != selected || loadedAt != WriteClock.now else { return }
+            await load()
+        }
     }
 
     private func load() async {
         guard let client = session.client else { return }
         let asked = selected
+        let clock = WriteClock.now
         items = []
         total = nil
         next = nil
@@ -381,6 +367,8 @@ struct WatchedGridScreen: View {
             items = page.items
             total = page.total
             next = page.next
+            loadedKind = asked
+            loadedAt = clock
         } catch {
             if asked == selected, !Task.isCancelled { self.error = error.localizedDescription }
         }
