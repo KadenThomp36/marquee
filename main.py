@@ -8328,11 +8328,12 @@ def _webhook_play(account, mtype, tmdb_id, season=None, number=None):
         return bool(u) and record_webhook_watch(con, u["id"], mtype, tmdb_id, season, number)
 
 
-def _webhook_user(account):
-    """Whether this Plex account is someone here. Notes that Plex got in touch, if so."""
+def _webhook_user(account, always=False):
+    """Whether this Plex account is someone here. Notes that Plex got in touch, if so (or
+    `always`)."""
     with db() as con:
         u = con.execute("SELECT id FROM users WHERE plex_username=? COLLATE NOCASE", (account,)).fetchone()
-        if u:
+        if u or always:
             mark_webhook(con, account)
     return bool(u)
 
@@ -8370,7 +8371,7 @@ def tautulli(request: Request, body=Depends(json_body)):
     check_webhook_secret(request)
     account = str(body.get("user") or "").strip()
     mtype = body.get("media_type")
-    if not _webhook_user(account):
+    if not _webhook_user(account, always=True):
         return {"ok": False, "reason": f"no user mapped to plex account {account}"}
     # an episode's own guid can carry the episode's TMDB id; the show's is the one that counts
     keys = ("grandparent_guid", "grandparent_guids", "guids", "guid") if mtype == "episode" else ("guids", "guid")
@@ -8914,8 +8915,24 @@ def _sm_set(con, rid, **fields):
                 (*fields.values(), rid))
 
 
-def _sm_queue(con, req, rel, base):
-    """Hand one copy to Shelfmark. Its queue id is the release's source_id."""
+class RequestChanged(Exception):
+    """The request was cancelled, retried or removed while the downloader was being asked."""
+
+
+def _sm_update(req, **fields):
+    """Write to a request only if nobody has touched it since `req` was read. Talking to the
+    downloader takes seconds, and a cancel in that time has to win."""
+    with db(write=True) as con:
+        cur = con.execute("SELECT state, task_id FROM book_requests WHERE id=?", (req["id"],)).fetchone()
+        if not cur or (cur["state"], cur["task_id"]) != (req["state"], req["task_id"]):
+            return False
+        _sm_set(con, req["id"], **fields)
+        return True
+
+
+def _sm_queue(req, rel, base, **extra):
+    """Hand one copy to Shelfmark. Its queue id is the release's source_id. Never called with
+    a transaction open: Shelfmark can take half a minute to answer."""
     body = {k: v for k, v in rel.items() if not k.startswith("_")}
     body.update({"author": req["author"] or "", "year": str(req["year"] or ""), "content_type": "ebook"})
     if req["cover"]:
@@ -8924,9 +8941,12 @@ def _sm_queue(con, req, rel, base):
     if (res or {}).get("status") != "queued":
         raise RuntimeError((res or {}).get("error") or "Shelfmark didn't queue it")
     tried = json.loads(req["tried"] or "[]") + [rel["source_id"]]
-    _sm_set(con, req["id"], state="downloading", task_id=rel["source_id"], release=json.dumps(body),
-            tried=json.dumps(tried), attempts=(req["attempts"] or 0) + 1, progress=0,
-            message="Queued", stalled_since=None, lost_since=None, queued_at=datetime.now().isoformat())
+    if not _sm_update(req, **{"state": "downloading", "task_id": rel["source_id"], "release": json.dumps(body),
+                              "tried": json.dumps(tried), "attempts": (req["attempts"] or 0) + 1, "progress": 0,
+                              "message": "Queued", "stalled_since": None, "lost_since": None,
+                              "queued_at": datetime.now().isoformat(), **extra}):
+        _sm_cancel_task(rel["source_id"], base)
+        raise RequestChanged
 
 
 # ---- what's already in Calibre ----------------------------------------------------
@@ -8946,11 +8966,16 @@ def calibre_cfg(con=None):
     return (url, setting(con, "calibre_user") or "", setting(con, "calibre_password") or "") if url else None
 
 
+_cal_down = {"until": 0.0}
+
+
 def _calibre_search(query, cfg):
-    key = (cfg[0], query.lower())
+    key, now = (cfg[0], query.lower()), time.time()
     hit = _cal_cache.get(key)
-    if hit and time.time() - hit[0] < _CAL_TTL:
+    if hit and now - hit[0] < _CAL_TTL:
         return hit[1]
+    for k in [k for k, (at, _) in list(_cal_cache.items()) if now - at >= _CAL_TTL]:
+        _cal_cache.pop(k, None)
     url, user, pw = cfg
     r = httpx.get(f"{url}/opds/search/{urllib.parse.quote(query, safe='')}",
                   auth=(user, pw) if user else None, timeout=10)
@@ -8992,10 +9017,13 @@ def calibre_match(title, author, cfg=None):
     # by title first; then by the author, for copies whose metadata came in mangled
     queries = [sm_main_title(title)] + ([surname] if surname and len(surname) > 2 else [])
     for q in queries:
+        if time.time() < _cal_down["until"]:
+            return None
         try:
             found = _calibre_search(q, cfg)
         except (httpx.HTTPError, ET.ParseError) as e:
-            log.info("calibre lookup failed: %s", e)
+            log.info("calibre lookup failed: %s", _err_text(e) if isinstance(e, httpx.HTTPError) else e)
+            _cal_down["until"] = time.time() + 60     # a dozen results shouldn't each wait it out
             return None
         hit = _calibre_pick(found, want, surname, first, sub)
         if hit:
@@ -9118,7 +9146,9 @@ def _sm_find(rid):
                                  else f"No copies found ({len(rels)} results, none were ebooks)."))
                 return
             cur = con.execute("SELECT * FROM book_requests WHERE id=?", (rid,)).fetchone()
-            _sm_queue(con, cur, picks[0], base)
+        _sm_queue(cur, picks[0], base)
+    except RequestChanged:
+        pass
     except Exception as e:  # noqa: BLE001
         if isinstance(e, httpx.HTTPError):
             log.warning("book request %s: finding failed: %s", rid, e)
@@ -9129,8 +9159,10 @@ def _sm_find(rid):
         else:
             log.exception("book request %s: finding failed", rid)
             why = "Something went wrong looking for a copy. Try again in a bit."
-        with db() as con:
-            _sm_set(con, rid, state="failed", message=why)
+        with db(write=True) as con:
+            cur = con.execute("SELECT state FROM book_requests WHERE id=?", (rid,)).fetchone()
+            if cur and cur["state"] == "finding":      # not one cancelled meanwhile
+                _sm_set(con, rid, state="failed", message=why)
     finally:
         with _sm_lock:
             _sm_finding.discard(rid)
@@ -9151,18 +9183,19 @@ def _sm_next_copy(req):
     return ok[0] if ok else None
 
 
-def _sm_fail_copy(con, req, why, base):
+def _sm_fail_copy(req, why, base):
     """A copy didn't make it: fall back to a near-best one, or hand the choice over."""
     _sm_cancel_task(req["task_id"], base)
     c = _sm_next_copy(req)
     if c is not None:
         try:
-            _sm_queue(con, req, c, base)
-            _sm_set(con, req["id"], message=f"Trying another copy ({why.lower()})")
+            _sm_queue(req, c, base, message=f"Trying another copy ({why.lower()})")
+            return
+        except RequestChanged:
             return
         except Exception as e:  # noqa: BLE001
             log.warning("book request %s: fallback failed: %s", req["id"], e)
-    _sm_set(con, req["id"], state="pick", task_id=None, message=f"{why}. Pick another copy.")
+    _sm_update(req, state="pick", task_id=None, message=f"{why}. Pick another copy.")
 
 
 def _sm_bot_stalled(req, bucket, it, now):
@@ -9203,49 +9236,50 @@ def shelfmark_tick():
         for tid, it in (items or {}).items():
             where[tid] = (bucket, it or {})
     now = datetime.now()
-    with db() as con:
-        for r in active:
+    # one short write per request, never across a call to Shelfmark
+    for r in active:
+        with db() as con:
             req = con.execute("SELECT * FROM book_requests WHERE id=?", (r["id"],)).fetchone()
-            if not req or req["state"] not in ("downloading", "importing"):
-                continue
-            hit = where.get(req["task_id"])
-            if not hit:
-                lost = req["lost_since"] or now.isoformat()
-                if not req["lost_since"]:
-                    _sm_set(con, req["id"], lost_since=lost)
-                elif now - datetime.fromisoformat(lost) > timedelta(minutes=SM_LOST_MINUTES):
-                    _sm_fail_copy(con, req, "The downloader lost track of it", base)
-                continue
-            bucket, it = hit
-            msg = re.sub(r"\s+", " ", it.get("status_message") or "").strip()
-            if bucket == "complete":
-                _sm_set(con, req["id"], state="done", progress=100, message="In Calibre",
-                        finished_at=now.isoformat(), lost_since=None)
-            elif bucket in ("error", "cancelled"):
-                why = "Calibre can't import that format" if "format not supported" in msg.lower() else \
-                      ("That copy was cancelled" if bucket == "cancelled" else (msg or "That copy failed"))
-                _sm_fail_copy(con, req, why, base)
-            elif _sm_bot_stalled(req, bucket, it, now) and _sm_next_copy(req) is not None:
-                # Shelfmark would wait 2 minutes for a bot that's offline or has its own queue;
-                # another bot with the same file is seconds away. With no other copy, keep waiting.
-                _sm_fail_copy(con, req, "That bot didn't answer", base)
+        if not req or req["state"] not in ("downloading", "importing"):
+            continue
+        hit = where.get(req["task_id"])
+        if not hit:
+            lost = req["lost_since"] or now.isoformat()
+            if not req["lost_since"]:
+                _sm_update(req, lost_since=lost)
+            elif now - datetime.fromisoformat(lost) > timedelta(minutes=SM_LOST_MINUTES):
+                _sm_fail_copy(req, "The downloader lost track of it", base)
+            continue
+        bucket, it = hit
+        msg = re.sub(r"\s+", " ", it.get("status_message") or "").strip()
+        if bucket == "complete":
+            _sm_update(req, state="done", progress=100, message="In Calibre",
+                    finished_at=now.isoformat(), lost_since=None)
+        elif bucket in ("error", "cancelled"):
+            why = "Calibre can't import that format" if "format not supported" in msg.lower() else \
+                  ("That copy was cancelled" if bucket == "cancelled" else (msg or "That copy failed"))
+            _sm_fail_copy(req, why, base)
+        elif _sm_bot_stalled(req, bucket, it, now) and _sm_next_copy(req) is not None:
+            # Shelfmark would wait 2 minutes for a bot that's offline or has its own queue;
+            # another bot with the same file is seconds away. With no other copy, keep waiting.
+            _sm_fail_copy(req, "That bot didn't answer", base)
+        else:
+            prog = max(req["progress"] or 0, float(it.get("progress") or 0))   # only ever forward
+            state = "importing" if "waiting for completed" in msg.lower() else "downloading"
+            if state == "importing":
+                prog = max(prog, 99)
+            stalled = req["stalled_since"]
+            if msg.lower().startswith("stalled"):
+                stalled = stalled or now.isoformat()
+                # nobody seeding is hopeless sooner than a slow swarm
+                limit = SM_DEAD_MINUTES if re.search(r"\b0 seeds?\b", msg.lower()) else SM_STALL_MINUTES
+                if now - datetime.fromisoformat(stalled) > timedelta(minutes=limit):
+                    _sm_fail_copy(req, "That copy stalled", base)
+                    continue
             else:
-                prog = max(req["progress"] or 0, float(it.get("progress") or 0))   # only ever forward
-                state = "importing" if "waiting for completed" in msg.lower() else "downloading"
-                if state == "importing":
-                    prog = max(prog, 99)
-                stalled = req["stalled_since"]
-                if msg.lower().startswith("stalled"):
-                    stalled = stalled or now.isoformat()
-                    # nobody seeding is hopeless sooner than a slow swarm
-                    limit = SM_DEAD_MINUTES if re.search(r"\b0 seeds?\b", msg.lower()) else SM_STALL_MINUTES
-                    if now - datetime.fromisoformat(stalled) > timedelta(minutes=limit):
-                        _sm_fail_copy(con, req, "That copy stalled", base)
-                        continue
-                else:
-                    stalled = None
-                _sm_set(con, req["id"], state=state, progress=prog, message=msg or bucket.capitalize(),
-                        stalled_since=stalled, lost_since=None)
+                stalled = None
+            _sm_update(req, state=state, progress=prog, message=msg or bucket.capitalize(),
+                    stalled_since=stalled, lost_since=None)
 
 
 def _sm_list(con, where="1=1", args=()):
@@ -9270,11 +9304,14 @@ def book_requests_search(q: str, user=Depends(current_user)):
     with db() as con:
         live = {r["provider_id"]: r for r in _sm_list(con, "r.state NOT IN ('cancelled','failed')")}
     cfg = calibre_cfg()
-    for i, b in enumerate(results):
+    for b in results:
         r = live.get(b["provider_id"])
         b["request"] = {"id": r["id"], "state": r["state"]} if r else None
-        # the first dozen are worth a look in Calibre (cached; the LAN answers fast)
-        b["in_calibre"] = calibre_match(b["title"], ", ".join(b["authors"]), cfg) if cfg and i < 12 and not r else None
+        b["in_calibre"] = None
+    # the first dozen are worth a look in Calibre (cached; the LAN answers fast)
+    look = [b for b in results[:12] if not b["request"]] if cfg else []
+    for b, hit in zip(look, _parallel(lambda b: calibre_match(b["title"], ", ".join(b["authors"]), cfg), look)):
+        b["in_calibre"] = hit
     return {"results": results}
 
 
@@ -9290,7 +9327,7 @@ def _sm_match_book(con, book_id):
     try:
         found = sm_search(f"{sm_main_title(title)} {author}".strip())
     except httpx.HTTPError:
-        raise HTTPException(502, "The book downloader isn't answering")
+        raise HTTPException(504, "The book downloader isn't answering. Try again in a minute.")
     for f in found:
         fw = set(_sm_words(sm_main_title(f["title"])))
         aw = set(_sm_words(" ".join(f["authors"])))
@@ -9304,34 +9341,34 @@ def book_request_create(request: Request, user=Depends(current_user), body=Depen
     if not shelfmark_url():
         raise HTTPException(400, "Book requests aren't set up")
 
-    def work():
+    book_id = int_or_400(body["book_id"], "book_id") if body.get("book_id") else None
+    if book_id and not body.get("provider_id"):
         with db() as con:
-            book_id = body.get("book_id")
-            if book_id and not body.get("provider_id"):
-                b, f = _sm_match_book(con, int(book_id))
-                found = {**f, "cover": b["cover"] or f["cover"]}
-            else:
-                if not body.get("provider_id") or not body.get("title"):
-                    raise HTTPException(400, "provider_id and title required")
-                found = {"provider": body.get("provider") or "openlibrary", "provider_id": body["provider_id"],
-                         "title": body["title"], "authors": body.get("authors") or [], "year": body.get("year"),
-                         "cover": body.get("cover")}
-            dup = con.execute("""SELECT id FROM book_requests WHERE provider_id=? AND state NOT IN
-                ('cancelled','failed') ORDER BY created_at DESC LIMIT 1""", (found["provider_id"],)).fetchone()
-            if dup:
-                return dup["id"], True
+            b, f = _sm_match_book(con, book_id)
+        found = {**f, "cover": b["cover"] or f["cover"]}
+    else:
+        if not body.get("provider_id") or not body.get("title"):
+            raise HTTPException(400, "provider_id and title required")
+        authors = body.get("authors") or []
+        cover = body.get("cover")
+        found = {"provider": str(body.get("provider") or "openlibrary"), "provider_id": str(body["provider_id"]),
+                 "title": str(body["title"]), "authors": [str(a) for a in authors] if isinstance(authors, list) else [],
+                 "year": body.get("year"),
+                 "cover": cover if isinstance(cover, str) and cover.startswith("https://") else None}
+    with db(write=True) as con:         # two taps must find each other here
+        dup = con.execute("""SELECT id FROM book_requests WHERE provider_id=? AND state NOT IN
+            ('cancelled','failed') ORDER BY created_at DESC LIMIT 1""", (found["provider_id"],)).fetchone()
+        if dup:
+            rid = dup["id"]
+        else:
             now = datetime.now().isoformat()
-            cur = con.execute("""INSERT INTO book_requests(user_id,book_id,provider,provider_id,title,author,year,
+            rid = con.execute("""INSERT INTO book_requests(user_id,book_id,provider,provider_id,title,author,year,
                 cover,state,message,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (user["id"], book_id, found["provider"], found["provider_id"], found["title"],
                  ", ".join(found["authors"]), str(found["year"] or "") or None, found["cover"], "finding",
-                 "Looking for copies", now, now))
-            return cur.lastrowid, False
-
-    rid, existed = work()
-    with db() as con:
+                 "Looking for copies", now, now)).lastrowid
         r = _sm_list(con, "r.id=?", (rid,))[0]
-    return {**_sm_row(r, user["id"]), "already": existed}
+    return {**_sm_row(r, user["id"]), "already": bool(dup)}
 
 
 @app.get("/api/book-requests")
@@ -9385,7 +9422,10 @@ def book_request_cancel(rid: int, user=Depends(current_user)):
 def book_request_retry(rid: int, user=Depends(current_user)):
     """Look for copies again from scratch (indexers change; a stalled torrent may be back)."""
     with db() as con:
-        _sm_owned(con, rid, user)
+        r = _sm_owned(con, rid, user)
+    if r["task_id"] and r["state"] in ("downloading", "importing"):
+        _sm_cancel_task(r["task_id"])      # else it finishes too, as a second copy
+    with db() as con:
         _sm_set(con, rid, state="finding", message="Looking for copies", candidates=None, tried="[]",
                 attempts=0, progress=0, task_id=None, release=None, manual=0, finished_at=None,
                 refresh=1)        # ask IRC afresh: Shelfmark keeps even an empty IRC answer for 30 days
@@ -9406,23 +9446,25 @@ def book_request_delete(rid: int, user=Depends(current_user)):
 
 @app.post("/api/book-requests/{rid}/pick")
 def book_request_pick(rid: int, user=Depends(current_user), body=Depends(json_body)):
-
-    def work():
-        with db() as con:
-            r = _sm_owned(con, rid, user)
-            cand = next((c for c in json.loads(r["candidates"] or "[]") if c["source_id"] == body.get("source_id")), None)
-            if not cand:
-                raise HTTPException(404, "that copy isn't in the list any more")
-            if r["task_id"] and r["state"] in ("downloading", "importing"):
-                _sm_cancel_task(r["task_id"])
-            try:
-                _sm_queue(con, r, cand, shelfmark_url(con))
-            except (httpx.HTTPError, RuntimeError) as e:
-                raise HTTPException(502, f"The downloader didn't take it: {e}")
-            _sm_set(con, rid, manual=1, message="Queued the copy you picked")
-            return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"], with_choices=True)
-
-    return work()
+    with db() as con:
+        r = _sm_owned(con, rid, user)
+        base = shelfmark_url(con)
+    cand = next((c for c in json.loads(r["candidates"] or "[]") if c["source_id"] == body.get("source_id")), None)
+    if not cand:
+        raise HTTPException(404, "That copy isn't in the list any more.")
+    if r["task_id"] and r["state"] in ("downloading", "importing"):
+        _sm_cancel_task(r["task_id"])
+    try:
+        _sm_queue(r, cand, base, manual=1, message="Queued the copy you picked")
+    except RequestChanged:
+        raise HTTPException(409, "This request just changed. Have another look.")
+    except RuntimeError as e:            # Shelfmark said no, and why
+        raise HTTPException(400, f"The downloader didn't take it: {e}")
+    except httpx.HTTPError as e:
+        log.warning("book request %s: pick failed: %s", rid, _err_text(e))
+        raise HTTPException(504, "The book downloader isn't answering. Try again in a minute.")
+    with db() as con:
+        return _sm_row(_sm_list(con, "r.id=?", (rid,))[0], user["id"], with_choices=True)
 
 
 @app.get("/api/admin/shelfmark")
@@ -9499,21 +9541,26 @@ def set_registration(_=Depends(admin_user), body=Depends(json_body)):
 
 @app.post("/api/users")
 def create_or_update_user(_=Depends(admin_user), body=Depends(json_body)):
-    with db() as con:
+    password = str(body.get("password") or "")
+    if password and len(password) < 4:
+        raise HTTPException(400, "The password needs at least 4 characters.")
+    hashed = hash_pw(password) if password else None
+    with db(write=True) as con:
         if body.get("id"):
-            if body.get("password"):
-                con.execute("UPDATE users SET pass=? WHERE id=?", (hash_pw(body["password"]), body["id"]))
+            if hashed:
+                con.execute("UPDATE users SET pass=? WHERE id=?", (hashed, body["id"]))
             if "plex_username" in body:
                 con.execute("UPDATE users SET plex_username=? WHERE id=?",
                             (body["plex_username"] or None, body["id"]))
         else:
-            if not (body.get("username") or "").strip() or len(body.get("password") or "") < 4:
-                raise HTTPException(400, "username and a 4+ char password required")
+            username = str(body.get("username") or "").strip()
+            if not username or not hashed:
+                raise HTTPException(400, "Give them a username and a password of at least 4 characters.")
             if con.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE",
-                           (body["username"].strip(),)).fetchone():
+                           (username,)).fetchone():
                 raise HTTPException(409, "that username is taken")
             cur = con.execute("""INSERT INTO users(username,pass,is_admin,plex_username,created_at)
-                VALUES(?,?,?,?,?)""", (body["username"].strip(), hash_pw(body["password"]),
+                VALUES(?,?,?,?,?)""", (username, hashed,
                 1 if body.get("is_admin") else 0, body.get("plex_username"),
                 datetime.now().isoformat()))
             ensure_default_list(con, cur.lastrowid)
@@ -9527,7 +9574,7 @@ def refresh_catalog():
     with db() as con:
         ids = [r["id"] for r in con.execute("""
             SELECT DISTINCT s.id FROM shows s JOIN follows f ON f.show_id=s.id
-            WHERE (s.status NOT IN ('Ended','Canceled')
+            WHERE (COALESCE(s.status,'') NOT IN ('Ended','Canceled')
                OR EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=s.id
                           AND (e.air_date IS NULL OR e.air_date>date('now','localtime'))))
             AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=s.id AND e.source='custom')""")]
@@ -9538,6 +9585,22 @@ def refresh_catalog():
                 upsert_show(con, sid)
         except Exception:  # noqa: BLE001
             log.exception("refresh failed for %s", sid)
+
+
+def refresh_upcoming_movies():
+    """Films on a watchlist that aren't out yet, or only just: release dates move, and
+    nothing else asks TMDB about a film again once it's here."""
+    since = (date.today() - timedelta(days=14)).isoformat()
+    with db() as con:
+        ids = [r["id"] for r in con.execute("""SELECT DISTINCT m.id FROM movies m
+            JOIN movie_states s ON s.movie_id=m.id AND s.state='watchlist'
+            WHERE COALESCE(m.release_date,'')='' OR m.release_date>=?""", (since,))]
+    for mid in ids:
+        try:
+            with db() as con:
+                upsert_movie(con, mid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("refresh failed for movie %s: %s", mid, e)
 
 
 # ---------------------------------------------------------------- static
@@ -9698,7 +9761,8 @@ def _igdb_img(image_id, size="t_cover_big_2x"):
 def igdb_row(g):
     """One IGDB game as Marquee's row: flat fields for the shelf, the rest in details."""
     ts = g.get("first_release_date")
-    rel = datetime.fromtimestamp(ts).date().isoformat() if ts else None
+    # midnight UTC on the day: read as household time it would be the evening before
+    rel = datetime.fromtimestamp(ts, timezone.utc).date().isoformat() if ts else None
     comps = g.get("involved_companies") or []
     dev = [c["company"]["name"] for c in comps if c.get("developer") and c.get("company")]
     pub = [c["company"]["name"] for c in comps if c.get("publisher") and c.get("company")]
@@ -9766,8 +9830,10 @@ def igdb_game(gid, raise_errors=False):
 def igdb_ttb(gid):
     """How long it takes to beat (hours): main story, main + extras, completionist."""
     d = igdb("game_time_to_beats", f"fields hastily,normally,completely,count; where game_id = {int(gid)};")
+    if d is None:
+        return None              # IGDB didn't answer
     if not d:
-        return None
+        return {}                # nobody has said
     t = d[0]
     hrs = lambda s: round(s / 3600, 1) if s else None
     return {"main": hrs(t.get("hastily")), "extra": hrs(t.get("normally")),
@@ -9819,7 +9885,7 @@ def _gm_require(user):
 
 @app.get("/api/games/search")
 def games_search(q: str, user=Depends(current_user)):
-    q = q.strip().replace('"', "")
+    q = re.sub(r'["\\]', "", q).strip()
     if len(q) < 2:
         return {"results": []}
     skip = ",".join(map(str, GM_SKIP_TYPES))
@@ -9865,7 +9931,7 @@ def games_add(user=Depends(current_user), body=Depends(json_body)):
     state = body.get("state") or "want"
     if state not in GAME_STATES:
         raise HTTPException(400, "unknown game state")
-    platform = (body.get("platform") or "").strip()[:40] or None
+    platform = str(body.get("platform") or "").strip()[:40] or None
     g = igdb_game(gid, True)
     if not g:
         raise HTTPException(404, "IGDB doesn't know that game")
@@ -10000,28 +10066,54 @@ def league_sessions(gid: int, before: str, user=Depends(current_user)):
         return _league_history(con, user["id"], gid, date_or_none(before, "before"))
 
 
+def _gm_refresh_ttb(gid):
+    t = igdb_ttb(gid)
+    if t is None:
+        return
+    with db() as con:
+        con.execute("UPDATE games SET ttb_main=?, ttb_extra=?, ttb_complete=?, ttb_checked=? WHERE id=?",
+                    (t.get("main"), t.get("extra"), t.get("complete"), datetime.now().isoformat(), gid))
+
+
+_gm_refreshing = set()
+
+
+def _gm_refresh(gid, ttb):
+    """Bring a known game up to date behind the page that's showing it."""
+    if gid in _gm_refreshing:
+        return
+    _gm_refreshing.add(gid)
+
+    def go():
+        try:
+            g = igdb_game(gid)
+            if g:
+                with db() as con:
+                    upsert_game(con, g)
+            if ttb:
+                _gm_refresh_ttb(gid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("game %s refresh: %s", gid, e)
+        finally:
+            _gm_refreshing.discard(gid)
+    threading.Thread(target=go, daemon=True).start()
+
+
 @app.get("/api/game/{gid}")
 def game_detail(gid: int, user=Depends(current_user)):
     uid = user["id"]
+    ago = lambda days: (datetime.now() - timedelta(days=days)).isoformat()
     with db() as con:
-        r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
-        stale = not r or not r["last_refreshed"] or r["last_refreshed"] < (datetime.now() - timedelta(days=14)).isoformat()
-    if stale:
+        r = con.execute("SELECT last_refreshed, ttb_checked FROM games WHERE id=?", (gid,)).fetchone()
+    if not r:
         g = igdb_game(gid)
-        if g:
-            with db() as con:
-                upsert_game(con, g)
-        elif not r:
+        if not g:
             raise HTTPException(404, "game not found")
-    with db() as con:
-        r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
-        need_ttb = r["ttb_checked"] is None or r["ttb_checked"] < (datetime.now() - timedelta(days=30)).isoformat()
-    if need_ttb:
-        t = igdb_ttb(gid)
         with db() as con:
-            con.execute("UPDATE games SET ttb_main=?, ttb_extra=?, ttb_complete=?, ttb_checked=? WHERE id=?",
-                        ((t or {}).get("main"), (t or {}).get("extra"), (t or {}).get("complete"),
-                         datetime.now().isoformat(), gid))
+            upsert_game(con, g)
+        _gm_refresh_ttb(gid)
+    elif (r["last_refreshed"] or "") < ago(14) or (r["ttb_checked"] or "") < ago(30):
+        _gm_refresh(gid, ttb=(r["ttb_checked"] or "") < ago(30))
     with db() as con:
         r = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
         item = _game_out(r)
@@ -10090,6 +10182,18 @@ def _gm_add_growth(con, uid, gid, source, ext, ended, delta, meta, now):
     _gm_promote_playing(con, uid, gid, started)
 
 
+def _sync_error(e, who):
+    """What a failed sync says in Settings. An httpx error's own text is a URL, and Steam's
+    carries the household's API key."""
+    if isinstance(e, httpx.HTTPError):
+        log.warning("%s: %s", who, _err_text(e))
+        return f"{who} isn't answering. Marquee will try again."
+    if isinstance(e, (KeyError, ValueError)):
+        log.warning("%s: unexpected answer: %r", who, e)
+        return f"{who} sent something Marquee couldn't read. It will try again."
+    return getattr(e, "detail", None) or str(e)
+
+
 def _record_sync(uid, provider, err):
     now = datetime.now().isoformat()
     with db() as con:
@@ -10101,7 +10205,11 @@ def _record_sync(uid, provider, err):
 @app.post("/api/game/{gid}/state")
 def game_state(gid: int, user=Depends(current_user), body=Depends(json_body)):
     uid, now = user["id"], datetime.now().isoformat()
-    with db() as con:
+    if body.get("state") != "none":
+        with db() as con:                 # may ask IGDB, so before the write lock is taken
+            if not ensure_game(con, gid):
+                raise HTTPException(404, "game not found")
+    with db(write=True) as con:
         if body.get("state") == "none":
             snap = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
             con.execute("DELETE FROM game_states WHERE user_id=? AND game_id=?", (uid, gid))
@@ -10110,15 +10218,13 @@ def game_state(gid: int, user=Depends(current_user), body=Depends(json_body)):
             return {"ok": True, "snapshot": dict(snap) if snap else None}
         cur = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
         if not cur:
-            if not ensure_game(con, gid):
-                raise HTTPException(404, "game not found")
             _gm_add_state(con, uid, gid, body.get("state") or "want")
             cur = con.execute("SELECT * FROM game_states WHERE user_id=? AND game_id=?", (uid, gid)).fetchone()
         state = body.get("state") or cur["state"]
         if state not in GAME_STATES:
             raise HTTPException(400, "unknown game state")
         rating = rating_or_none(body["rating"]) if "rating" in body else cur["rating"]
-        platform = ((body.get("platform") or "").strip()[:40] or None) if "platform" in body else cur["platform"]
+        platform = (str(body.get("platform") or "").strip()[:40] or None) if "platform" in body else cur["platform"]
         minutes = max(0, int_or_400(body["minutes"], "minutes")) if "minutes" in body else cur["minutes"]
         completed = (1 if body["completed"] else 0) if "completed" in body else cur["completed"]
         if "started_at" in body:
@@ -10175,7 +10281,7 @@ def game_log_session(gid: int, user=Depends(current_user), body=Depends(json_bod
         con.execute("""INSERT INTO game_sessions(user_id,game_id,started_at,ended_at,minutes,source,meta,created_at)
             VALUES(?,?,?,?,?,'manual',?,?)""", (uid, gid, start.isoformat(timespec="seconds"),
             end.isoformat(timespec="seconds"), minutes,
-            json.dumps({"note": (body.get("note") or "").strip()[:200]}) if body.get("note") else None,
+            json.dumps({"note": str(body.get("note") or "").strip()[:200]}) if body.get("note") else None,
             datetime.now().isoformat()))
         _gm_bump(con, uid, gid, minutes, end.isoformat(timespec="seconds"))
         _gm_promote_playing(con, uid, gid, start.isoformat(timespec="seconds"))
@@ -10184,7 +10290,7 @@ def game_log_session(gid: int, user=Depends(current_user), body=Depends(json_bod
 
 @app.post("/api/game/session/{sid}")
 def game_edit_session(sid: int, user=Depends(current_user), body=Depends(json_body)):
-    with db() as con:
+    with db(write=True) as con:       # deleting twice mustn't take its minutes off twice
         s = con.execute("SELECT * FROM game_sessions WHERE id=? AND user_id=?", (sid, user["id"])).fetchone()
         if not s:
             raise HTTPException(404)
@@ -10200,7 +10306,7 @@ def game_edit_session(sid: int, user=Depends(current_user), body=Depends(json_bo
             raise HTTPException(400, "minutes must be between 1 and 1440")
         start = datetime.fromisoformat(s["started_at"])
         if body.get("date"):
-            d = datetime.fromisoformat(date_or_none(body["date"]))
+            d = date.fromisoformat(date_or_none(body["date"])[:10])
             start = start.replace(year=d.year, month=d.month, day=d.day)
         con.execute("UPDATE game_sessions SET started_at=?, ended_at=?, minutes=? WHERE id=?",
                     (start.isoformat(timespec="seconds"),
@@ -10704,7 +10810,9 @@ def _riot_sync(uid):
                 if not s:
                     continue
                 added += _riot_store(uid, product, mid, s)
-                newest = max(newest, int(datetime.fromisoformat(s["started_at"]).timestamp()))
+                # a second on: the list includes startTime itself, so a latest match someone
+                # had deleted from their log would come straight back
+                newest = max(newest, int(datetime.fromisoformat(s["started_at"]).timestamp()) + 1)
             cur[product] = newest
             with db() as con:
                 con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'",
@@ -10719,7 +10827,7 @@ def _riot_sync(uid):
         with db() as con:
             con.execute("UPDATE game_accounts SET cursor=? WHERE user_id=? AND provider='riot'", (json.dumps(cur), uid))
     except (RiotError, HTTPException, httpx.HTTPError) as e:
-        err = getattr(e, "detail", None) or str(e)
+        err = _sync_error(e, "Riot")
         if err == "decrypt":
             err = "Riot couldn't read the saved account — unlink and link it again"
         log.warning("riot sync for user %s: %s", uid, err)
@@ -10780,7 +10888,7 @@ def riot_history_account(uid, budget=300):
                 h.update(done=True, finished_at=datetime.now().isoformat())
                 log.info("riot history for user %s: %s League, %s TFT matches", uid, h["lol"]["n"], h["tft"]["n"])
         except (RiotError, httpx.HTTPError) as e:
-            h["error"] = str(e)
+            h["error"] = _sync_error(e, "Riot")
             log.warning("riot history for user %s: %s", uid, e)
         _save_history(uid, "riot", h)
         return moved
@@ -10989,7 +11097,7 @@ def _steam_sync(uid):
             _save_history(uid, "steam", {"done": catalogue_ok, "games": (hist.get("games") or 0) + imported,
                                          "finished_at": now.isoformat() if catalogue_ok else None})
     except (HTTPException, httpx.HTTPError) as e:
-        err = getattr(e, "detail", None) or str(e)
+        err = _sync_error(e, "Steam")
         log.warning("steam sync for user %s: %s", uid, err)
     _record_sync(uid, "steam", err)
     return {"added": added, "imported": imported, "error": err}
@@ -11323,7 +11431,7 @@ def playtime_sync_account(uid, source):
                 _save_history(uid, source, {"done": catalogue_ok, "games": (hist.get("games") or 0) + imported,
                                             "finished_at": datetime.now().isoformat() if catalogue_ok else None})
         except (LinkError, httpx.HTTPError, ValueError, KeyError) as e:
-            err = str(e)
+            err = _sync_error(e, "PlayStation" if source == "psn" else "Nintendo")
             log.warning("%s sync for user %s: %s", source, uid, err)
         _record_sync(uid, source, err)
         return {"added": added, "imported": imported, "error": err}
@@ -11462,14 +11570,20 @@ def games_sync_now(provider: str, user=Depends(current_user)):
 @app.post("/api/games/accounts/{provider}/unlink")
 def games_unlink(provider: str, user=Depends(current_user), body=Depends(json_body)):
     """Stop syncing. Play already recorded stays unless asked to go too."""
-    with db() as con:
+    with db(write=True) as con:
         con.execute("DELETE FROM game_accounts WHERE user_id=? AND provider=?", (user["id"], provider))
         if provider == "steam":
             con.execute("DELETE FROM steam_playtime WHERE user_id=?", (user["id"],))
         if body.get("forget"):
+            # PlayStation and Nintendo add each title's lifetime total to the shelf, sessions
+            # included, so that total is what comes off. Sessions alone would leave the rest
+            # behind, and linking again would add it a second time.
+            tbl, own = (("game_playtime", " AND game_id IS NOT NULL") if provider in PLAYTIME_SOURCES
+                        else ("game_sessions", ""))
+            gone = con.execute(f"""SELECT game_id, SUM(minutes) m FROM {tbl} WHERE user_id=? AND source=?{own}
+                    GROUP BY game_id""", (user["id"], provider)).fetchall()
             con.execute("DELETE FROM game_playtime WHERE user_id=? AND source=?", (user["id"], provider))
-            for r in con.execute("""SELECT game_id, SUM(minutes) m FROM game_sessions WHERE user_id=? AND source=?
-                    GROUP BY game_id""", (user["id"], provider)).fetchall():
+            for r in gone:
                 con.execute("UPDATE game_states SET minutes=MAX(0, COALESCE(minutes,0)-?) WHERE user_id=? AND game_id=?",
                             (r["m"] or 0, user["id"], r["game_id"]))
             con.execute("DELETE FROM game_sessions WHERE user_id=? AND source=?", (user["id"], provider))
@@ -11478,9 +11592,11 @@ def games_unlink(provider: str, user=Depends(current_user), body=Depends(json_bo
 
 @app.exception_handler(404)
 async def spa_fallback(request: Request, exc):
-    if request.url.path.startswith(("/api/", "/static/")):
-        return JSONResponse({"detail": "not found"}, status_code=404)
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    if request.url.path.startswith(("/api/", "/static/", "/avatars/", "/banners/")):
+        # a handler that said why keeps its words; an unknown path only has Starlette's
+        why = getattr(exc, "detail", None)
+        return JSONResponse({"detail": why if why and why != "Not Found" else "not found"}, status_code=404)
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
 
 
 def seed_milestones(con):
@@ -11494,6 +11610,28 @@ def seed_milestones(con):
     con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('milestones_seeded',?)",
                 (datetime.now().isoformat(),))
     log.info("seeded milestones for %d user/show pairs", len(pairs))
+
+
+def fix_game_release_dates(con):
+    """Release dates used to be read off IGDB's midnight-UTC stamps in household time, so west
+    of Greenwich every one was stored a day early. Runs once."""
+    if setting(con, "igdb_dates_utc"):
+        return
+    n = 0
+    for r in con.execute("SELECT id, release_date FROM games WHERE release_date IS NOT NULL").fetchall():
+        try:
+            d = datetime.combine(date.fromisoformat(r["release_date"]), datetime.min.time())
+        except ValueError:
+            continue
+        # the stored day began the evening before only if midnight UTC falls on it here
+        nxt = d + timedelta(days=1)
+        if nxt.replace(tzinfo=timezone.utc).astimezone().date() == d.date():
+            con.execute("UPDATE games SET release_date=?, year=? WHERE id=?",
+                        (nxt.date().isoformat(), nxt.year, r["id"]))
+            n += 1
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('igdb_dates_utc',?)", (datetime.now().isoformat(),))
+    if n:
+        log.info("moved %d game release dates to the right day", n)
 
 
 def run_every(interval, delay, *fns):
@@ -11587,10 +11725,11 @@ def startup():
         for u in con.execute("SELECT id FROM users").fetchall():
             ensure_default_list(con, u["id"])
         seed_milestones(con)
+        fix_game_release_dates(con)
     os.makedirs(os.path.join(DATA, "avatars"), exist_ok=True)
     os.makedirs(os.path.join(DATA, "banners"), exist_ok=True)
     ensure_vapid()
-    run_every(12 * 3600, 120, refresh_catalog)
+    run_every(12 * 3600, 120, refresh_catalog, refresh_upcoming_movies)
     run_every(75, 90, plex_poll_tick)
     run_every(1800, 150, notif_scan)
     run_every(6 * 3600, 25, imdb_tick)
