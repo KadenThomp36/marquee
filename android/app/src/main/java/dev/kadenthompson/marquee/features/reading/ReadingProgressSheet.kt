@@ -8,18 +8,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -40,8 +41,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -49,7 +54,7 @@ import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.ChipRow
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.PrimaryButton
@@ -62,11 +67,11 @@ import dev.kadenthompson.marquee.model.ReadingKind
 import dev.kadenthompson.marquee.model.bookEnd
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.session.LocalSession
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDateTime
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** What the one progress sheet is logging against, with the unit maths for every mode. */
 data class ProgressTarget(
@@ -132,7 +137,7 @@ data class ProgressTarget(
         ProgressMode.PCT -> "%"; ProgressMode.CHAPTERS -> if (n == 1) "chapter" else "chapters"; else -> if (n == 1) "page" else "pages"
     }
 
-    fun positionLabel(shown: Int) = when (mode) { ProgressMode.PCT -> "$shown%"; ProgressMode.CHAPTERS -> "ch $shown"; else -> "p. $shown" }
+    fun positionLabel(shown: Int) = when (mode) { ProgressMode.PCT -> "$shown%"; ProgressMode.CHAPTERS -> "chapter $shown"; else -> "page $shown" }
 }
 
 sealed interface ProgressOutcome {
@@ -176,25 +181,27 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     val startDisplay = target.live?.let { target.display(it.startPos ?: target.progress) }
     val gained = maxOf(0, position - (startDisplay ?: position))
 
+    // Saving runs in the app's scope, so swiping the sheet away doesn't leave the shelf behind the server.
+    // Closing runs in the sheet's own, so it can't close another one opened since.
     fun close() = scope.launch { sheet.hide(); onDismiss() }
 
-    fun save() = scope.launch {
+    fun save() = session.scope.launch {
         val c = session.client ?: return@launch
         busy = true; failure = null
         val pos = storedPos()
         try {
             if (isLive) {
                 try { c.send("$path/session/end", body("pos" to pos)) } catch (e: Exception) {
-                    failure = "Couldn't save the session — it's still running. Try again in a moment."; return@launch
+                    failure = "Couldn't save the session, so it's still running. Try again in a moment."; return@launch
                 }
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                summary = if (gained > 0) "Nice session — ${if (target.mode == ProgressMode.PCT) "+$gained%" else "+$gained ${target.unitName(gained)}"}." else "Session saved."
+                summary = if (gained > 0) "Session saved, ${if (target.mode == ProgressMode.PCT) "$gained%" else "$gained ${target.unitName(gained)}"} read" else "Session saved"
                 onSaved(ProgressOutcome.SessionEnded(pos)); session.noteReading()
                 delay(1600); close(); return@launch
             }
             if (pos == target.progress) { close(); return@launch }
             try { c.send("$path/state", body("progress" to pos)) } catch (e: Exception) {
-                failure = "Couldn't save — check your connection and try again."; return@launch
+                failure = "Couldn't save. Check your connection and try again."; return@launch
             }
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             onSaved(ProgressOutcome.Progress(pos)); session.noteReading()
@@ -203,25 +210,25 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     }
 
     /** Finish at the story end, or — [here] — on the page you're on, which then becomes the story end. */
-    fun finish(here: Boolean = false) = scope.launch {
+    fun finish(here: Boolean = false) = session.scope.launch {
         val c = session.client ?: return@launch
         val total = if (here) storedPos() else target.canonicalTotal ?: return@launch
         busy = true; failure = null
         try {
             if (isLive) try { c.send("$path/session/end", body("pos" to total)) } catch (e: Exception) {
-                failure = "Couldn't save the session — it's still running. Try again in a moment."; return@launch
+                failure = "Couldn't save the session, so it's still running. Try again in a moment."; return@launch
             }
             try { c.send("$path/state", body("state" to "finished", "progress" to total, "end_page" to total.takeIf { here })) } catch (e: Exception) {
-                failure = "Couldn't save — check your connection and try again."; return@launch
+                failure = "Couldn't save. Check your connection and try again."; return@launch
             }
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-            summary = "Finished ${target.title}."
+            summary = "Finished ${target.title}"
             onSaved(ProgressOutcome.Finished(total)); session.noteReading()
             delay(1400); close()
         } finally { busy = false }
     }
 
-    fun discard() = scope.launch {
+    fun discard() = session.scope.launch {
         val c = session.client ?: return@launch
         busy = true
         try { c.send("$path/session/end", body("discard" to true)); onSaved(ProgressOutcome.Discarded); session.noteReading(); close() }
@@ -230,7 +237,7 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground, dragHandle = null) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(MQ.gutter), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(MQ.gutter), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isLive) "End session" else "Progress", style = T.headline, color = C.ink, modifier = Modifier.weight(1f))
                 TextButton(onClick = { close() }) { Text("Cancel", style = T.sub, color = C.brass) }
@@ -246,12 +253,14 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
                         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (typing) {
                                 var text by remember { mutableStateOf(position.toString()) }
+                                val focus = remember { FocusRequester() }
+                                LaunchedEffect(Unit) { focus.requestFocus() }
                                 BasicTextField(text, { t -> text = t.filter(Char::isDigit).take(6); text.toIntOrNull()?.let { position = clamp(it) } },
                                     textStyle = T.body(44f, 700).copy(color = C.ink), singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { typing = false }), modifier = Modifier.width(170.dp))
+                                    keyboardActions = KeyboardActions(onDone = { typing = false }), cursorBrush = SolidColor(C.brass), modifier = Modifier.width(120.dp).focusRequester(focus))
                             } else Text(if (target.mode == ProgressMode.PCT) "$position%" else "$position", style = T.body(44f, 700).copy(fontFeatureSettings = "tnum"),
-                                color = C.ink, modifier = Modifier.clickable { typing = true })
+                                color = C.ink, modifier = Modifier.clickable(onClickLabel = "Type a number", role = Role.Button) { typing = true })
                             Text(caption(target, position, upper), style = T.sub, color = C.inkMuted, modifier = Modifier.padding(bottom = 10.dp))
                         }
                         if (target.mode == ProgressMode.CHAPTERS && position > 0) target.chapterTitles[position]?.takeIf { it.isNotEmpty() }?.let {
@@ -273,13 +282,13 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
                         Row {
                             Text("0", style = T.caption, color = C.inkMuted)
                             Spacer(Modifier.weight(1f))
-                            if (isLive && startDisplay != null) Text("session began at ${target.positionLabel(startDisplay)}", style = T.caption, color = C.inkMuted)
+                            if (isLive && startDisplay != null) Text("Started at ${target.positionLabel(startDisplay)}", style = T.caption, color = C.inkMuted)
                             Spacer(Modifier.weight(1f))
                             Text(if (target.mode == ProgressMode.PCT) "100%" else "$upper", style = T.caption, color = C.inkMuted)
                         }
                     }
                     ChipRow {
-                        ChipButton("", Icons.Filled.Remove) { position = clamp(position - 1) }
+                        ChipButton("-1") { position = clamp(position - 1) }
                         val inc = when (target.mode) { ProgressMode.PAGES -> listOf(1, 10, 25, 50); ProgressMode.CHAPTERS -> listOf(1, 3, 5); else -> listOf(1, 5, 10) }
                         inc.forEach { s -> ChipButton("+$s") { position = clamp(position + s) } }
                     }
@@ -290,10 +299,10 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         PrimaryButton(if (isLive) "Save session" else "Save", { save() }, busy = busy)
-                        if (reachedEnd) ChipButton("Finished it", Icons.Filled.Verified, on = true, enabled = !busy) { finish() }
+                        if (reachedEnd) ChipButton("Mark finished", Icons.Filled.Verified, on = true, enabled = !busy) { finish() }
                         if (canEndHere) {
-                            ChipButton("Finished it on p. $herePos", Icons.Filled.Verified, on = nearEnd, enabled = !busy) { finish(here = true) }
-                            Text("The rest is back matter — saved as where the story ends", style = T.caption, color = C.inkMuted)
+                            ChipButton("Finished on page $herePos", Icons.Filled.Verified, on = nearEnd, enabled = !busy) { finish(here = true) }
+                            Text("Saves this page as where the story ends", style = T.caption, color = C.inkMuted)
                         }
                         if (isLive) QuietButton("Discard session", { confirmDiscard = true })
                     }
@@ -311,9 +320,9 @@ fun ReadingProgressSheet(target: ProgressTarget, onDismiss: () -> Unit, onSaved:
 }
 
 private fun caption(t: ProgressTarget, pos: Int, upper: Int?) = when (t.mode) {
-    ProgressMode.PCT -> t.canonicalTotal?.let { "p. ${t.stored(pos)} of $it" } ?: ""
-    ProgressMode.CHAPTERS -> if (upper == null) t.unitName(pos) else if (t.kind == ReadingKind.BOOK) "of $upper chapters · p. ${t.stored(pos)}" else "of $upper chapters"
-    else -> upper?.let { if (t.endKnown) "· story ends on p. $it" else "of $it pages" } ?: "pages"
+    ProgressMode.PCT -> t.canonicalTotal?.let { "page ${t.stored(pos)} of $it" } ?: ""
+    ProgressMode.CHAPTERS -> if (upper == null) t.unitName(pos) else if (t.kind == ReadingKind.BOOK) "of $upper chapters, page ${t.stored(pos)}" else "of $upper chapters"
+    else -> upper?.let { if (t.endKnown) "of $it, where the story ends" else "of $it pages" } ?: "pages"
 }
 
 /** Seconds since [startedAt], ticking every second. Null when the stamp doesn't parse. */
@@ -329,11 +338,11 @@ fun rememberElapsedSeconds(startedAt: String): Long? {
 private fun SessionStrip(live: ActiveSession, gained: Int, t: ProgressTarget) {
     val secs = rememberElapsedSeconds(live.startedAt) ?: return
     val pace = (secs / 60.0).takeIf { it >= 3 && gained > 0 }?.let { m ->
-        "~${(gained / m * 60).roundToInt()} ${when (t.mode) { ProgressMode.PCT -> "%/hr"; ProgressMode.CHAPTERS -> "ch/hr"; else -> "p/hr" }}"
+        (gained / m * 60).roundToInt().let { if (t.mode == ProgressMode.PCT) "$it% an hour" else "$it ${t.unitName(it)} an hour" }
     }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.brassSoft).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
         Stat("Reading for", formatTimer(secs))
-        Stat("This session", if (t.mode == ProgressMode.PCT) "+$gained%" else "+$gained ${t.unitName(gained)}")
+        Stat("This session", if (t.mode == ProgressMode.PCT) "$gained%" else "$gained ${t.unitName(gained)}")
         pace?.let { Stat("Pace", it) }
     }
 }
@@ -346,7 +355,7 @@ fun formatTimer(secs: Long): String {
 @Composable
 private fun Stat(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Eyebrow(label)
+        Label(label)
         Text(value, style = T.headline.copy(fontFeatureSettings = "tnum"), color = C.ink)
     }
 }

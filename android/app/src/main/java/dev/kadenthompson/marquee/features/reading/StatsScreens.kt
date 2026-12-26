@@ -26,36 +26,37 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
-import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.ErrorState
-import dev.kadenthompson.marquee.design.Eyebrow
 import dev.kadenthompson.marquee.design.ExpandableText
 import dev.kadenthompson.marquee.design.FoldSpread
+import dev.kadenthompson.marquee.design.Label
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.LoadingList
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
+import dev.kadenthompson.marquee.design.MqColors
 import dev.kadenthompson.marquee.design.Poster
 import dev.kadenthompson.marquee.design.RemoteImage
 import dev.kadenthompson.marquee.design.ScreenScaffold
@@ -78,9 +79,10 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
-import kotlinx.coroutines.launch
+import dev.kadenthompson.marquee.session.say
 import java.time.LocalDate
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private fun sourceColor(c: dev.kadenthompson.marquee.design.MqColors, s: String) = when (s) { "folio" -> c.chartAqua; "ios", "iphone", "android" -> c.chartViolet; "web" -> c.chartBlue; else -> c.brass }
 
@@ -91,7 +93,7 @@ fun BookStatsScreen(bookId: Int) {
     val data = rememberRemote<BookStats>("bookstats-$bookId") { it.get("book/$bookId/stats") }
     var editing by remember { mutableStateOf<BookStats.Sitting?>(null) }
     val s = data.value
-    ScreenScaffold(s?.book?.displayTitle ?: "Reading stats", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
+    ScreenScaffold("Reading stats", { nav.popBackStack() }, refreshing = data.refreshing, onRefresh = { data.refresh() }) { pad ->
         when {
             s != null -> FoldSpread(contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp), spacing = 20.dp, leading = {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -102,37 +104,36 @@ fun BookStatsScreen(bookId: Int) {
                 if (s.live != null) Text("Reading now", style = T.sub, color = C.brass)
                 s.recentFolio?.let { FolioSyncedLine(it) }
                 val pace = s.pace.pagesPerHour?.let { "${it.roundToInt()}" to "pages an hour" }
-                    ?: s.pace.pctPerHour?.let { "${LibraryFormat.one(it)}%" to "of the book an hour" } ?: ("—" to "pace, after timed sittings")
-                val cells = listOf(statDuration(s.totals.minutes) to "reading time", "${s.totals.sessions}" to if (s.totals.sessions == 1) "sitting" else "sittings",
-                    pace, (s.totals.avgMinutes?.let { statDuration(it) } ?: "—") to "typical sitting")
+                    ?: s.pace.pctPerHour?.let { "${LibraryFormat.one(it)}%" to "of the book an hour" }
+                val cells = listOfNotNull(statDuration(s.totals.minutes) to "reading time", "${s.totals.sessions}" to if (s.totals.sessions == 1) "sitting" else "sittings",
+                    pace, s.totals.avgMinutes?.let { statDuration(it) to "typical sitting" })
                 Column(Modifier.fillMaxWidth().mqPanel(16.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     cells.chunked(2).forEach { row -> Row { row.forEach { (v, l) -> Column(Modifier.weight(1f)) { Text(v, style = T.body(22f, 800).copy(fontFeatureSettings = "tnum"), color = C.ink); Text(l, style = T.caption, color = C.inkMuted) } } } }
-                    if (s.sources.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (s.sources.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         s.sources.forEach { src -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(sourceColor(C, src.source))); Text(src.label, style = T.caption, color = C.inkSoft)
-                            Text("${src.sessions} · ${statDuration(src.minutes)}", style = T.caption, color = C.inkMuted) } }
+                            Text("${src.sessions}, ${statDuration(src.minutes)}", style = T.caption, color = C.inkMuted) } }
                     }
                 }
-                if (s.sessions.isNotEmpty()) { Eyebrow("The whole book"); BookRibbon(s) }
-                if (s.days.isNotEmpty()) { Eyebrow("Days you read it"); ReadingCalendar(s.days) }
+                if (s.sessions.isNotEmpty()) { SectionHeader("The whole book"); BookRibbon(s) }
+                if (s.days.isNotEmpty()) { SectionHeader("Days you read it"); ReadingCalendar(s.days) }
                 if (s.chapters.isNotEmpty()) ChapterPace(s.chapters)
             }, trailing = {
                 SectionHeader("Sittings", count = "${s.sessions.size}")
-                if (s.sessions.isEmpty()) Text("No sittings yet. Start a session on the book’s page, or read it in Folio — every sitting lands here with its time, pages and chapters.", style = T.sub, color = C.inkMuted)
+                if (s.sessions.isEmpty()) Text("Sessions you start on the book’s page, or read in Folio, are listed here with their time and pages.", style = T.sub, color = C.inkMuted)
                 else {
-                    Text("Tap one to fix its date, length or pages.", style = T.caption, color = C.inkMuted)
                     s.sessions.groupBy { it.startedAt.take(7) }.forEach { (key, items) ->
-                        Eyebrow(MQTime.monthKeyLabel(key))
+                        Label(MQTime.monthKeyLabel(key))
                         Column(Modifier.fillMaxWidth().mqPanel()) {
                             items.forEachIndexed { i, it ->
-                                SittingRow(it, s.book.pages) { editing = it }
+                                SittingRow(it, s.book.pages, s.sources.size > 1) { editing = it }
                                 if (i < items.lastIndex) HorizontalDivider(color = C.hairline)
                             }
                         }
                     }
                 }
             })
-            data.error != null -> ErrorState(data.error!!) { data.refresh() }
+            data.error != null -> Box(Modifier.padding(pad)) { ErrorState(data.error!!) { data.refresh() } }
             else -> Box(Modifier.padding(pad)) { LoadingList(3) }
         }
     }
@@ -147,7 +148,7 @@ private fun MarqueeSign(s: BookStats) {
         s.forecast != null -> {
             val f = s.forecast
             val rate = if (f.unit == "pct") "${LibraryFormat.one(f.perDay ?: 0.0)}% a day" else "${LibraryFormat.one(f.perDay ?: 0.0)} pages a day"
-            Triple("Finishing around", MQTime.short(f.date).ifEmpty { null }, "${f.days} day${if (f.days == 1) "" else "s"} at your recent $rate" + (f.hoursLeft?.let { " — about ${statDuration((it * 60).roundToInt())} of reading left" } ?: ""))
+            Triple("Finishing around", MQTime.short(f.date).ifEmpty { null }, "${f.days} day${if (f.days == 1) "" else "s"} at your recent $rate" + (f.hoursLeft?.let { ", about ${statDuration((it * 60).roundToInt())} left" } ?: ""))
         }
         st?.readingState == ReadingState.READING -> Triple("No finish date yet", null, "A forecast appears after a few sittings in the last three weeks.")
         else -> return
@@ -185,7 +186,7 @@ private fun BookRibbon(s: BookStats) {
             listOf(0.25f, 0.5f, 0.75f).forEach { drawLine(colors.ground.copy(alpha = 0.6f), Offset(it * size.width, 0f), Offset(it * size.width, size.height), 1f) }
             here?.let { h -> val x = (h * size.width).toFloat(); drawLine(colors.ink, Offset(x, -2f), Offset(x, size.height + 2f), 3f) }
         }
-        Row { Text("start", style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); if (story != null) Text("you’re here · ${(minOf(1.0, story) * 100).roundToInt()}%", style = T.caption, color = C.ink); Spacer(Modifier.weight(1f)); Text(if (endF < 1) "story ends p. ${s.book.storyEnd} · back matter" else "end", style = T.caption, color = C.inkMuted) }
+        Row { Text("Start", style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); if (story != null) Text("${(minOf(1.0, story) * 100).roundToInt()}% read", style = T.caption, color = C.ink); Spacer(Modifier.weight(1f)); Text(if (endF < 1) "Story ends on page ${s.book.storyEnd}" else "End", style = T.caption, color = C.inkMuted) }
     }
 }
 
@@ -212,7 +213,7 @@ private fun ReadingCalendar(days: List<BookStats.Day>) {
                 drawRoundRect(if (v > 0) brass.copy(alpha = (0.2 + 0.8 * v / max).toFloat()) else empty, Offset(w * cell + 1, d * cell + 1), Size(cell - 2, cell - 2), CornerRadius(3f))
             }
         }
-        Text("${days.size} day${if (days.size == 1) "" else "s"} · ${MQTime.short(first.toString())} – ${MQTime.short(last.toString())}${if (capped) " · last 53 weeks shown" else ""}", style = T.caption, color = C.inkMuted)
+        Text("${days.size} day${if (days.size == 1) "" else "s"}, ${MQTime.short(first.toString())} to ${MQTime.short(last.toString())}${if (capped) ". Showing the last 53 weeks." else ""}", style = T.caption, color = C.inkMuted)
     }
 }
 
@@ -222,7 +223,7 @@ private fun ChapterPace(chapters: List<BookStats.Chapter>) {
     val shown = if (all) chapters else chapters.take(12)
     val typical = chapters.mapNotNull { it.perHour }.sorted().let { if (it.isEmpty()) null else it[it.size / 2] }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Eyebrow("Chapter by chapter")
+        SectionHeader("Chapter by chapter")
         Column(Modifier.fillMaxWidth().mqPanel()) {
             shown.forEachIndexed { i, c ->
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -230,25 +231,24 @@ private fun ChapterPace(chapters: List<BookStats.Chapter>) {
                     Text(statDuration(c.minutes.roundToInt()), style = T.caption.copy(fontFeatureSettings = "tnum"), color = C.inkSoft, modifier = Modifier.width(76.dp))
                     val ph = c.perHour
                     val tint = if (ph != null && typical != null) (if (ph > typical * 1.15) C.chartGreen else if (ph < typical * 0.85) C.chartOrange else C.inkSoft) else C.inkMuted
-                    Text(ph?.let { "${it.roundToInt()}${if (c.paceUnit == "pct") "%" else " p"}/h" } ?: "—", style = T.caption.copy(fontFeatureSettings = "tnum"), color = tint, modifier = Modifier.width(64.dp))
+                    Text(ph?.let { "${it.roundToInt()}${if (c.paceUnit == "pct") "%" else " p"} an hour" } ?: "", style = T.caption.copy(fontFeatureSettings = "tnum"), color = tint, textAlign = TextAlign.End, modifier = Modifier.width(88.dp))
                 }
                 if (i < shown.lastIndex) HorizontalDivider(color = C.hairline)
             }
         }
-        if (chapters.size > 12) Text(if (all) "Show fewer" else "Show all ${chapters.size}", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable { all = !all })
+        if (chapters.size > 12) Text(if (all) "Show fewer" else "Show all ${chapters.size}", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(role = Role.Button) { all = !all }.padding(vertical = 4.dp))
     }
 }
 
 @Composable
-private fun SittingRow(s: BookStats.Sitting, pages: Int?, onClick: () -> Unit) {
+private fun SittingRow(s: BookStats.Sitting, pages: Int?, showSource: Boolean, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(sourceColor(C, s.source)))
             Text(MQTime.dayLabel(s.startedAt), style = T.body(14f, 700), color = C.ink, modifier = Modifier.weight(1f))
-            Text(listOfNotNull(if (s.checkpoint) null else statDuration(s.minutes), s.pages?.takeIf { it > 0 }?.let { "$it p" }).joinToString(" · "), style = T.caption.copy(fontFeatureSettings = "tnum"), color = C.inkSoft)
-            Text(s.sourceLabel, style = T.body(10f, 700), color = sourceColor(C, s.source))
+            Text(listOfNotNull(if (s.checkpoint) null else statDuration(s.minutes), s.pages?.takeIf { it > 0 }?.let { "$it page${if (it == 1) "" else "s"}" }).joinToString(", "), style = T.caption.copy(fontFeatureSettings = "tnum"), color = C.inkSoft)
+            if (showSource) Text(s.sourceLabel, style = T.caption, color = sourceColor(C, s.source))
         }
-        val ch = listOfNotNull(s.startChapter, s.endChapter?.takeIf { it != s.startChapter }).joinToString(" → ")
+        val ch = listOfNotNull(s.startChapter, s.endChapter?.takeIf { it != s.startChapter }).joinToString(" to ")
         if (ch.isNotEmpty()) Text(ch, style = T.caption, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         s.span(pages)?.let { (a, b) ->
             val col = sourceColor(C, s.source); val track = C.panelRaised
@@ -264,12 +264,10 @@ private fun SittingRow(s: BookStats.Sitting, pages: Int?, onClick: () -> Unit) {
 fun BookBrowseScreen(by: String, name: String) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val data = rememberRemote<BrowseResponse>("browse-$by-$name") { it.get("books/browse", mapOf("by" to by, "name" to name)) }
-    var added by remember { mutableStateOf(setOf<Int>()) }
     val b = data.value
-    ScreenScaffold(name, { nav.popBackStack() }) { pad ->
+    ScreenScaffold(if (by == "author") "Author" else "Series", { nav.popBackStack() }) { pad ->
         when {
             b != null -> LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp, bottom = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -277,11 +275,10 @@ fun BookBrowseScreen(by: String, name: String) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (b.isAuthor) RemoteImage(b.header?.image, Modifier.size(72.dp).clip(CircleShape), placeholder = Icons.Filled.AutoStories)
-                            else Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(C.brassSoft), contentAlignment = Alignment.Center) { Icon(Icons.Filled.AutoStories, null, tint = C.brass) }
+                            
                             Column {
-                                Text(if (b.isAuthor) "AUTHOR" else "SERIES", style = T.eyebrow, color = C.brass)
                                 Text(b.header?.name ?: name, style = T.title, color = C.ink)
-                                b.header?.booksCount?.let { Text("$it books on Hardcover", style = T.caption, color = C.inkMuted) }
+                                Text(b.header?.booksCount?.let { "$it books" } ?: "", style = T.sub, color = C.inkSoft)
                             }
                         }
                         b.header?.bio?.takeIf { it.isNotEmpty() }?.let { ExpandableText(it, 4) }
@@ -299,17 +296,16 @@ fun BookBrowseScreen(by: String, name: String) {
                 }
                 if (b.more.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(if (b.isAuthor) "More by ${b.header?.name ?: name}" else "The rest of the series", count = "${b.more.size}") }
-                    items(b.more, key = { "m${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, listOfNotNull(r.year?.toString(), r.communityRating?.let { "★ ${LibraryFormat.one(it)}" }).joinToString(" · "), null,
-                        { nav.push(BookRoute(r.hcId, preview = true)) }, badge = if (b.isAuthor) null else SeriesPosition.label(r.seriesPos), isAdded = r.hcId in added) { st, _ ->
-                        added = added + r.hcId
-                        scope.launch {
+                    items(b.more.distinctBy { it.hcId }, key = { "m${it.hcId}" }) { r -> AddableTile(r.cover, r.displayTitle, r.year?.toString() ?: "", r.communityRating,
+                        { nav.push(BookRoute(r.hcId, preview = true)) }, badge = if (b.isAuthor) null else SeriesPosition.label(r.seriesPos)) { st, undo ->
+                        session.scope.launch {
                             val sent = runCatching { session.client?.send("books/add", bookAddBody(r, st)) }
-                            session.noteReading()   // even if the screen closed meanwhile: the server may have added it
-                            sent.onFailure { added = added - r.hcId; snackbar.showSnackbar(it.friendly) }
+                            session.noteReading()
+                            sent.onFailure { undo(); session.handle(it); snackbar.say("Couldn't add it: ${it.friendly}") }
                         } } }
                 }
             }
-            data.error != null -> ErrorState(data.error!!) { data.refresh() }
+            data.error != null -> Box(Modifier.padding(pad)) { ErrorState(data.error!!) { data.refresh() } }
             else -> Box(Modifier.padding(pad)) { LoadingList(3) }
         }
     }
@@ -330,21 +326,21 @@ fun ReadingStatsScreen() {
         when {
             v != null -> FoldSpread(contentPadding = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = pad.calculateTopPadding() + 8.dp), spacing = 18.dp, leading = {
                 if (v.books != null && v.manga != null) Segmented(listOf("Books", "Manga"), tab) { tab = it }
-                if (s == null || s.isEmpty) Text("Nothing logged yet. Progress and sessions land here as you read.", style = T.sub, color = C.inkMuted)
+                if (s == null || s.isEmpty) Text("Your pace, streaks and finished titles build up here as you log progress.", style = T.sub, color = C.inkMuted)
                 else ReadingStatsTop(s, unit)
             }, trailing = {
                 if (s != null && !s.isEmpty) ReadingStatsCharts(s, unit)
             })
-            data.error != null -> ErrorState(data.error!!) { data.refresh() }
+            data.error != null -> Box(Modifier.padding(pad)) { ErrorState(data.error!!) { data.refresh() } }
             else -> Box(Modifier.padding(pad)) { LoadingList(3) }
         }
     }
 }
 
 @Composable
-fun StatTile(value: String, label: String, modifier: Modifier = Modifier, accent: Boolean = false) {
+fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier.mqPanel().padding(13.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, style = T.body(22f, 800).copy(fontFeatureSettings = "tnum"), color = if (accent) C.brass else C.ink, maxLines = 1)
+        Text(value, style = T.body(22f, 800).copy(fontFeatureSettings = "tnum"), color = C.ink, maxLines = 1)
         Text(label, style = T.caption, color = C.inkMuted, maxLines = 2)
     }
 }
@@ -352,53 +348,55 @@ fun StatTile(value: String, label: String, modifier: Modifier = Modifier, accent
 @Composable
 private fun ReadingStatsTop(s: ReadingStats, unit: String) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile(s.totals.week.grouped, "$unit this week", Modifier.weight(1f), true)
-            StatTile(s.totals.month.grouped, "$unit this month", Modifier.weight(1f))
+        listOfNotNull(
+            s.totals.week.grouped to "$unit this week", s.totals.month.grouped to "$unit this month", s.totals.year.grouped to "$unit this year",
+            "${s.finished.year}" to "finished this year, ${s.finished.all} in all",
+            "${LibraryFormat.one(s.totals.hoursAll)} hrs" to "over ${s.totals.sessions} session${if (s.totals.sessions == 1) "" else "s"}",
+            s.pace?.let { "${it.roundToInt()}" to "$unit an hour" },
+            "${s.streak.current}" to "day streak, best ${s.streak.longest}",
+            s.avgSessionMin?.let { "$it min" to "typical session" },
+        ).chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { (v, l) -> StatTile(v, l, Modifier.weight(1f)) }; if (row.size == 1) Spacer(Modifier.weight(1f)) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile(s.totals.year.grouped, "$unit this year", Modifier.weight(1f))
-            StatTile("${s.finished.year}", "finished this year · ${s.finished.all} all time", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile("${LibraryFormat.one(s.totals.hoursAll)} h", "reading time · ${s.totals.sessions} sessions", Modifier.weight(1f))
-            StatTile(s.pace?.let { "${it.roundToInt()}" } ?: "—", "$unit an hour", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile("${s.streak.current}", "day streak · best ${s.streak.longest}", Modifier.weight(1f), s.streak.current > 0)
-            StatTile(s.avgSessionMin?.let { "$it min" } ?: "—", "typical session", Modifier.weight(1f))
-        }
-        s.fastest?.let { Text("Fastest finish: ${it.title} in ${it.days} day${if (it.days == 1) "" else "s"}", style = T.caption, color = C.inkSoft) }
-        s.longest?.let { Text("Longest: ${it.title} — ${it.units.grouped} $unit", style = T.caption, color = C.inkSoft) }
-        s.bigDay?.let { Text("Biggest day: ${MQTime.medium(it.date)} — ${it.units} $unit", style = T.caption, color = C.inkSoft) }
+        s.fastest?.let { Text("Fastest finish: ${it.title} in ${it.days} day${if (it.days == 1) "" else "s"}", style = T.sub, color = C.inkSoft) }
+        s.longest?.let { Text("Longest: ${it.title}, ${it.units.grouped} $unit", style = T.sub, color = C.inkSoft) }
+        s.bigDay?.let { Text("Biggest day: ${it.units} $unit on ${MQTime.medium(it.date)}", style = T.sub, color = C.inkSoft) }
     }
 }
 
 @Composable
 private fun ReadingStatsCharts(s: ReadingStats, unit: String) {
-    val brass = C.brass; val hair = C.hairline
     s.daily30?.takeIf { it.isNotEmpty() }?.let { daily ->
-        Eyebrow("Last 30 days")
-        BarChart(daily.map { it.units.toFloat() }, Modifier.fillMaxWidth().height(110.dp), brass, hair)
+        ChartBlock("Last 30 days", daily.map { it.units.toFloat() }, ends = MQTime.short(daily.first().date) to MQTime.short(daily.last().date), unit = unit)
     }
     s.monthly?.takeIf { it.isNotEmpty() }?.let { months ->
-        Eyebrow("By month")
-        BarChart(months.map { it.units.toFloat() }, Modifier.fillMaxWidth().height(130.dp), brass, hair)
-        Row { Text(MQTime.monthKeyLabel(months.first().key), style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); Text(MQTime.monthKeyLabel(months.last().key), style = T.caption, color = C.inkMuted) }
+        ChartBlock("By month", months.map { it.units.toFloat() }, ends = MQTime.monthKeyLabel(months.first().key) to MQTime.monthKeyLabel(months.last().key), unit = unit)
     }
-    s.clock?.takeIf { it.size == 24 && it.any { v -> v > 0 } }?.let { clock ->
-        Eyebrow("When you read")
-        BarChart(clock.map { it.toFloat() }, Modifier.fillMaxWidth().height(90.dp), C.chartViolet, hair)
-        Row { listOf("12a", "6a", "12p", "6p", "").forEach { Text(it, style = T.caption, color = C.inkMuted, modifier = Modifier.weight(1f)) } }
-    }
-    s.weekday?.takeIf { it.size == 7 && it.any { v -> v > 0 } }?.let { wd ->
-        Eyebrow("Days of the week")
-        BarChart(wd.map { it.toFloat() }, Modifier.fillMaxWidth().height(80.dp), C.chartAqua, hair)
-        Row { listOf("M", "T", "W", "T", "F", "S", "S").forEach { Text(it, style = T.caption, color = C.inkMuted, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
-    }
+    s.clock?.takeIf { it.size == 24 && it.any { v -> v > 0 } }?.let { clock -> ChartBlock("When you read", clock.map { it.toFloat() }, ticks = hourTicks) }
+    s.weekday?.takeIf { it.size == 7 && it.any { v -> v > 0 } }?.let { wd -> ChartBlock("Days of the week", wd.map { it.toFloat() }, ticks = listOf("M", "T", "W", "T", "F", "S", "S"), centred = true) }
     s.ratingHist?.takeIf { it.isNotEmpty() }?.let { h ->
-        Eyebrow("Your ratings")
-        BarChart((1..10).map { (h[it.toString()] ?: 0).toFloat() }, Modifier.fillMaxWidth().height(80.dp), C.brassBright, hair, colorFor = { i -> dev.kadenthompson.marquee.design.MqColors.rating(i + 1) })
+        ChartBlock("Your ratings", (1..10).map { (h[it.toString()] ?: 0).toFloat() }, ticks = (1..10).map { "$it" }, centred = true, colorFor = { i -> MqColors.rating(i + 1) })
+    }
+}
+
+/** Every six hours along a 24-bar chart. */
+val hourTicks = listOf("12 am", "6 am", "12 pm", "6 pm")
+
+/** A titled bar chart: its highest value marked on the axis, and what the bars run along underneath. */
+@Composable
+fun ChartBlock(
+    title: String, values: List<Float>, ends: Pair<String, String>? = null, ticks: List<String>? = null, centred: Boolean = false,
+    unit: String? = null, colorFor: ((Int) -> Color)? = null,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val top = (values.maxOrNull() ?: 0f).roundToInt()
+        Row(verticalAlignment = Alignment.Bottom) {
+            Label(title, Modifier.weight(1f), color = C.ink)
+            if (unit != null) Text("Most: ${top.grouped} $unit", style = T.caption, color = C.inkMuted)
+        }
+        BarChart(values, Modifier.fillMaxWidth().height(110.dp).semantics { contentDescription = title }, C.brass, C.hairline, colorFor = colorFor)
+        if (ends != null) Row { Text(ends.first, style = T.caption, color = C.inkMuted); Spacer(Modifier.weight(1f)); Text(ends.second, style = T.caption, color = C.inkMuted) }
+        if (ticks != null) Row { ticks.forEach { Text(it, style = T.caption, color = C.inkMuted, maxLines = 1, modifier = Modifier.weight(1f), textAlign = if (centred) TextAlign.Center else TextAlign.Start) } }
     }
 }
 

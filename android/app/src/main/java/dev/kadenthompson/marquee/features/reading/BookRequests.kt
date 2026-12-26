@@ -22,13 +22,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FindInPage
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.List
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -58,12 +58,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
 import dev.kadenthompson.marquee.design.ChipRow
 import dev.kadenthompson.marquee.design.EmptyState
+import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.MQTime
 import dev.kadenthompson.marquee.design.Poster
@@ -85,6 +87,7 @@ import dev.kadenthompson.marquee.features.requests.RequesterRow
 import dev.kadenthompson.marquee.features.requests.SheetTitle
 import dev.kadenthompson.marquee.model.BookRequest
 import dev.kadenthompson.marquee.model.BookRequestChoice
+import dev.kadenthompson.marquee.model.BookRequestConfig
 import dev.kadenthompson.marquee.model.BookRequestList
 import dev.kadenthompson.marquee.model.BookRequestPhase
 import dev.kadenthompson.marquee.model.CalibreCopy
@@ -98,7 +101,7 @@ import dev.kadenthompson.marquee.net.ApiError
 import dev.kadenthompson.marquee.net.body
 import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -125,7 +128,7 @@ private fun PhaseProgress(r: BookRequest, modifier: Modifier = Modifier) {
     if (r.phase.isActive) RequestProgressTrack(
         if (r.phase == BookRequestPhase.IMPORTING) 1f else r.fraction,
         if (r.phase == BookRequestPhase.DOWNLOADING) r.percent else null,
-        note = if (r.phase == BookRequestPhase.FINDING) "Searching every indexer, about a minute" else r.message,
+        note = if (r.phase == BookRequestPhase.FINDING) "Looking for copies. This takes a minute or two." else r.message,
         indeterminate = r.phase == BookRequestPhase.FINDING, modifier = modifier,
     ) else r.message?.takeIf { it.isNotEmpty() }?.let { Text(it, style = T.caption, color = C.inkSoft, modifier = modifier) }
 }
@@ -138,7 +141,7 @@ private fun PhaseProgress(r: BookRequest, modifier: Modifier = Modifier) {
 fun BookRequestControl(bookId: Int, title: String, cover: String?) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     var request by remember { mutableStateOf<BookRequest?>(null) }
     var inCalibre by remember { mutableStateOf<CalibreCopy?>(null) }
     var loaded by remember { mutableStateOf(false) }
@@ -164,14 +167,13 @@ fun BookRequestControl(bookId: Int, title: String, cover: String?) {
             val created: BookRequest = c.post("book-requests", body("book_id" to bookId))
             request = created
             if (created.already == true) notice = if (created.isMine) "You'd already asked for this one." else "${created.requestedBy ?: "Someone"} had already asked for this one."
-        } catch (e: ApiError.Http) { failure = e.friendly; notFound = e.status == 404 } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly } finally { busy = false }
+        } catch (e: ApiError.Http) { failure = e.friendly; notFound = e.status == 404 } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
-    // create() and act() can run in the detail sheet's scope, so closing the sheet cancels them: that isn't a failure
     suspend fun act(verb: String) {
         val id = request?.id ?: return
         failure = null; notFound = false
         try { session.client?.post<BookRequest>("book-requests/$id/$verb")?.let { request = it } }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e.friendly }
+        catch (e: Exception) { failure = e.friendly }
     }
 
     LaunchedEffect(bookId) { session.loadBookRequestConfig() }
@@ -184,7 +186,7 @@ fun BookRequestControl(bookId: Int, title: String, cover: String?) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         val r = request
         if (r != null && r.phase != BookRequestPhase.CANCELLED && !(r.phase == BookRequestPhase.FAILED && inCalibre != null && !anyway)) {
-            PhasePill(r.phase, modifier = Modifier.clip(CircleShape).clickable { details = true })
+            PhasePill(r.phase, modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { details = true })
             PhaseProgress(r, Modifier.widthIn(max = 260.dp))
         } else if (inCalibre != null && !anyway) {
             RequestStatusPill("In Calibre", Icons.Filled.CheckCircle, RequestTone.READY, modifier = Modifier.clip(CircleShape).clickable { details = true })
@@ -193,7 +195,7 @@ fun BookRequestControl(bookId: Int, title: String, cover: String?) {
         failure?.let { f ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(f, style = T.caption, color = C.inkSoft, modifier = Modifier.weight(1f, fill = false))
-                if (notFound) Text("Search for it", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable { nav.push(BookRequestsRoute(title)) })
+                if (notFound) Text("Search for it", style = T.body(12f, 700), color = C.brass, modifier = Modifier.clickable(role = Role.Button) { nav.push(BookRequestsRoute(title)) })
             }
         }
         notice?.let { Text(it, style = T.caption, color = C.inkMuted) }
@@ -217,6 +219,8 @@ fun BookRequestDetailSheet(
     val scope = rememberCoroutineScope()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var current by remember { mutableStateOf(request) }
+    // The page behind keeps polling, so the sheet moves with the download.
+    LaunchedEffect(request) { if (request != null) current = request }
     var detail by remember { mutableStateOf<BookRequest?>(null) }
     var picking by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -232,12 +236,14 @@ fun BookRequestDetailSheet(
     val isInCalibre = inCalibre != null || phase == BookRequestPhase.DONE
     LaunchedEffect(shown?.id) { shown?.id?.let { id -> detail = runCatching { session.client?.get<BookRequest>("book-requests/$id") }.getOrNull() } }
     fun close() = scope.launch { sheet.hide(); onDismiss() }
-    fun act(verb: String) = scope.launch {
+    fun act(verb: String) = session.scope.launch {
         val id = shown?.id ?: return@launch
         busy = true; failure = null
         try { val u: BookRequest = session.client!!.post("book-requests/$id/$verb"); current = u; onUpdate(u) } catch (e: Exception) { failure = e.friendly } finally { busy = false }
     }
 
+    // In place of this sheet rather than on top of it; closing it comes back here.
+    if (picking && shown != null) { CopyPickerSheet(shown, onDismiss = { picking = false }) { current = it; onUpdate(it) }; return }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = C.ground) {
         Column(Modifier.navigationBarsPadding()) {
             SheetTitle(if (shown == null) "In Calibre" else "Book request") { close() }
@@ -255,9 +261,9 @@ fun BookRequestDetailSheet(
                 shown?.let { if (it.phase.isActive || it.phase == BookRequestPhase.PICK || it.phase == BookRequestPhase.FAILED) PhaseProgress(it) }
                 if (isInCalibre) RequestDetailSection("In Calibre") {
                     if (inCalibre != null) RequestFactRow(Icons.Filled.LibraryBooks, RequestTone.READY, inCalibre.title ?: shown?.displayTitle ?: title,
-                        listOf(inCalibre.authors?.joinToString(", ") ?: "", inCalibre.summary).filter { it.isNotEmpty() }.joinToString(" · "))
-                    else RequestFactRow(Icons.Filled.LibraryBooks, RequestTone.READY, "Filed into the library",
-                        listOf(copy?.format?.uppercase() ?: "", RequestWhen.relative(shown?.finishedAt ?: shown?.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "))
+                        listOf(inCalibre.authors?.joinToString(", ") ?: "", inCalibre.summary).filter { it.isNotEmpty() }.joinToString(", "))
+                    else RequestFactRow(Icons.Filled.LibraryBooks, RequestTone.READY, "Added to the library",
+                        listOf(copy?.format?.uppercase() ?: "", RequestWhen.relative(shown?.finishedAt ?: shown?.updatedAt)).filter { it.isNotEmpty() }.joinToString(", "))
                 }
                 if (shown != null) {
                     val others = choices.count { it.title != copy?.title }
@@ -265,7 +271,7 @@ fun BookRequestDetailSheet(
                         if (copy != null) RequestFactRow(Icons.Filled.Description, if (shown.phase == BookRequestPhase.DONE) RequestTone.READY else if (shown.phase.isActive) RequestTone.WORKING else RequestTone.MUTED,
                             copy.title ?: "Untitled copy", copy.summary, dense = true)
                         else RequestFactRow(Icons.Filled.FindInPage, RequestTone.MUTED, if (shown.phase == BookRequestPhase.FINDING) "Still looking" else "No copy chosen yet",
-                            if (shown.phase == BookRequestPhase.FINDING) "The indexers are being searched." else if (choices.isEmpty()) null else "${choices.size} cop${if (choices.size == 1) "y" else "ies"} found to choose from")
+                            if (shown.phase == BookRequestPhase.FINDING) null else if (choices.isEmpty()) null else "${choices.size} cop${if (choices.size == 1) "y" else "ies"} found to choose from")
                         if (copy != null && others > 0) {
                             HorizontalDivider(Modifier.padding(start = 50.dp), color = C.hairline)
                             RequestFactRow(Icons.Filled.Inventory2, RequestTone.MUTED, "$others other cop${if (others == 1) "y" else "ies"} found", if ((shown.attempts ?: 0) > 1) "${shown.attempts} tried so far" else null)
@@ -289,13 +295,12 @@ fun BookRequestDetailSheet(
             }
         }
     }
-    if (picking && shown != null) CopyPickerSheet(shown, onDismiss = { picking = false }) { current = it; onUpdate(it) }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, containerColor = C.panelRaised,
         title = { Text(if (shown?.isMine == true) "Delete your request?" else "Delete ${shown?.requestedBy?.let { "${it}’s" } ?: "their"} request?", style = T.headline, color = C.ink) },
         text = { Text("The request comes off the list for everyone${if (phase?.isActive == true) " and its download stops" else ""}. ${if (isInCalibre) "The copy in Calibre stays." else "Nothing in Calibre changes."}", style = T.body, color = C.inkSoft) },
         confirmButton = { TextButton({
             confirmDelete = false
-            scope.launch {
+            session.scope.launch {
                 val id = shown?.id ?: return@launch
                 busy = true
                 try { session.client?.send("book-requests/$id/delete"); onDeleted(); close() } catch (e: Exception) { failure = e.friendly } finally { busy = false }
@@ -306,7 +311,7 @@ fun BookRequestDetailSheet(
     if (confirmAnother) AlertDialog(onDismissRequest = { confirmAnother = false }, containerColor = C.panelRaised,
         title = { Text("Request another copy?", style = T.headline, color = C.ink) },
         text = { Text("Marquee finds a fresh ebook copy and adds it to Calibre. The copy that’s there now stays.", style = T.body, color = C.inkSoft) },
-        confirmButton = { TextButton({ confirmAnother = false; scope.launch { onRequestAnother(); close() } }) { Text("Request another copy", color = C.brass) } },
+        confirmButton = { TextButton({ confirmAnother = false; session.scope.launch { onRequestAnother(); close() } }) { Text("Request another copy", color = C.brass) } },
         dismissButton = { TextButton({ confirmAnother = false }) { Text("Not now", color = C.inkSoft) } })
 }
 
@@ -314,9 +319,9 @@ fun BookRequestDetailSheet(
 @Composable
 fun CopyPickerSheet(request: BookRequest, onDismiss: () -> Unit, onPicked: (BookRequest) -> Unit) {
     val session = LocalSession.current
-    val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<BookRequest?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var pickFailure by remember { mutableStateOf<String?>(null) }
     var confirming by remember { mutableStateOf<BookRequestChoice?>(null) }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { session.client!!.get<BookRequest>("book-requests/${request.id}") }.onSuccess { detail = it }.onFailure { error = it.friendly } }
@@ -327,6 +332,7 @@ fun CopyPickerSheet(request: BookRequest, onDismiss: () -> Unit, onPicked: (Book
             SheetTitle("Choose a copy", onClose = onDismiss)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = MQ.gutter).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 (detail ?: request).message?.takeIf { it.isNotEmpty() }?.let { Text(it, style = T.sub, color = C.inkSoft) }
+                pickFailure?.let { ErrorLine(it) }
                 when {
                     detail == null && error == null -> CircularProgressIndicator(color = C.brass)
                     error != null -> ErrorLine(error!!)
@@ -339,7 +345,7 @@ fun CopyPickerSheet(request: BookRequest, onDismiss: () -> Unit, onPicked: (Book
                                     if (ch.wasTried) RequestStatusPill("Tried, didn’t work", Icons.AutoMirrored.Filled.Undo, RequestTone.MUTED, true)
                                 }
                                 Text(ch.title ?: "Untitled copy", style = T.body(14f, 600), color = C.ink)
-                                Text(listOf(ch.summary, ch.indexer ?: "").filter { it.isNotEmpty() }.joinToString(" · "), style = T.caption, color = C.inkMuted)
+                                Text(listOf(ch.summary, ch.indexer ?: "").filter { it.isNotEmpty() }.joinToString(", "), style = T.caption, color = C.inkMuted)
                             }
                             if (i < choices.lastIndex) HorizontalDivider(color = C.hairline)
                         }
@@ -353,10 +359,10 @@ fun CopyPickerSheet(request: BookRequest, onDismiss: () -> Unit, onPicked: (Book
             title = { Text("Download this copy?", style = T.headline, color = C.ink) }, text = { Text(ch.title ?: "", style = T.body, color = C.inkSoft) },
             confirmButton = { TextButton({
                 confirming = null
-                scope.launch {
+                session.scope.launch {
                     busy = true
                     try { val u: BookRequest = session.client!!.post("book-requests/${request.id}/pick", body("source_id" to ch.sourceId)); onPicked(u); onDismiss() }
-                    catch (e: Exception) { error = e.friendly } finally { busy = false }
+                    catch (e: Exception) { pickFailure = e.friendly } finally { busy = false }
                 }
             }) { Text("Download it", color = C.brass) } },
             dismissButton = { TextButton({ confirming = null }) { Text("Cancel", color = C.inkSoft) } })
@@ -368,17 +374,16 @@ fun CopyPickerSheet(request: BookRequest, onDismiss: () -> Unit, onPicked: (Book
 fun BookRequestCard(r: BookRequest, onUpdate: (BookRequest) -> Unit, onDeleted: () -> Unit) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val phase = r.phase
     val canManage = r.isMine || session.me?.isAdmin == true
-    fun act(verb: String) = scope.launch {
+    fun act(verb: String) = session.scope.launch {
         try { onUpdate(session.client!!.post<BookRequest>("book-requests/${r.id}/$verb")) } catch (e: Exception) { failure = e.friendly }
     }
-    Column(Modifier.fillMaxWidth().mqPanel(16.dp).alpha(if (phase == BookRequestPhase.CANCELLED) 0.72f else 1f).clickable { details = true }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().mqPanel(16.dp).alpha(if (phase == BookRequestPhase.CANCELLED) 0.72f else 1f).clickable(role = Role.Button) { details = true }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
             Poster(r.cover, Modifier.width(56.dp), radius = 8.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -390,7 +395,7 @@ fun BookRequestCard(r: BookRequest, onUpdate: (BookRequest) -> Unit, onDeleted: 
             }
         }
         when (phase) {
-            BookRequestPhase.FINDING -> RequestProgressTrack(note = "Looking for copies… this takes a minute or two", indeterminate = true)
+            BookRequestPhase.FINDING -> PhaseProgress(r)
             BookRequestPhase.DOWNLOADING -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 RequestProgressTrack(r.fraction, r.percent, note = r.message)
                 r.copy?.summary?.takeIf { it.isNotEmpty() }?.let { Text(it, style = T.caption, color = C.inkMuted) }
@@ -429,19 +434,28 @@ private fun CancelRequestDialog(title: String, phase: BookRequestPhase?, onDismi
 fun BookRequestsScreen(initialQuery: String?) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf(initialQuery ?: "") }
     var results by remember { mutableStateOf<List<ShelfmarkBook>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var requests by remember { mutableStateOf<List<BookRequest>?>(null) }
     var enabled by remember { mutableStateOf<Boolean?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<ShelfmarkBook?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadRequests() {
-        runCatching { session.client?.get<BookRequestList>("book-requests") }.getOrNull()?.let { requests = it.requests ?: emptyList(); enabled = it.enabled != false }
+        val c = session.client ?: return
+        try {
+            // Asked every time until it's a yes: "not set up" must be the server's answer, not a missing one.
+            if (enabled != true) enabled = c.get<BookRequestConfig>("book-requests/config").isEnabled
+            if (enabled == true) requests = c.get<BookRequestList>("book-requests").requests ?: emptyList()
+            loadError = null
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            session.handle(e); if (requests == null) loadError = e.friendly
+        }
     }
-    LaunchedEffect(Unit) { session.loadBookRequestConfig(force = true); if (session.bookRequestConfig?.isEnabled != true) enabled = false else loadRequests() }
+    LaunchedEffect(Unit) { loadRequests() }
     val anyActive = requests?.any { it.phase.isActive } == true
     LaunchedEffect(anyActive) { while (anyActive) { delay(4000); loadRequests() } }
     LaunchedEffect(query) {
@@ -465,16 +479,16 @@ fun BookRequestsScreen(initialQuery: String?) {
             val res = results
             val err = searchError
             when {
-                query.trim().length < 2 -> item { Text("Search by title or author. A request finds an ebook and files it into Calibre, usually within a few minutes.", style = T.caption, color = C.inkMuted) }
+                query.trim().length < 2 -> item { Text("Requests go into Calibre, usually within a few minutes.", style = T.caption, color = C.inkMuted) }
                 res == null -> items(3) { Skeleton(height = 80.dp) }
                 err != null -> item { Text(err, style = T.caption, color = C.inkMuted) }
                 res.isEmpty() -> item { Text("Nothing found for “${query.trim()}”. Try the author’s surname, or fewer words.", style = T.caption, color = C.inkMuted) }
-                else -> items(res, key = { it.key }) { b ->
+                else -> items(res.distinctBy { it.key }, key = { it.key }) { b ->
                     Row(Modifier.fillMaxWidth().mqPanel().padding(11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                         Poster(b.cover, Modifier.width(44.dp), radius = 6.dp)
                         Column(Modifier.weight(1f)) {
                             Text(b.displayTitle, style = T.body(14f, 700), color = C.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(listOfNotNull(b.authorLine.takeIf { it.isNotEmpty() }, b.year?.toString()).joinToString(" · "), style = T.caption, color = C.inkMuted, maxLines = 1)
+                            Text(listOfNotNull(b.authorLine.takeIf { it.isNotEmpty() }, b.year?.toString()).joinToString(", "), style = T.caption, color = C.inkMuted, maxLines = 1)
                         }
                         when {
                             b.request != null -> PhasePill(b.request.phase, true)
@@ -486,17 +500,18 @@ fun BookRequestsScreen(initialQuery: String?) {
             }
     }
     val listItems: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
-            item { SectionHeader("Requests in the house", count = requests?.size?.toString()) }
+            item { SectionHeader("Household requests", count = requests?.size?.toString()) }
             val rs = requests
-            if (rs == null) items(3) { Skeleton(height = 110.dp) }
-            else if (rs.isEmpty()) item { Text("Nobody has asked for a book yet. Search to request one.", style = T.sub, color = C.inkMuted) }
+            if (rs == null && loadError != null) item { ErrorState(loadError ?: "") { session.scope.launch { loadRequests() } } }
+            else if (rs == null) items(3) { Skeleton(height = 110.dp) }
+            else if (rs.isEmpty()) item { Text("Books anyone here requests are listed with their progress.", style = T.sub, color = C.inkMuted) }
             else items(rs, key = { it.id }) { r -> BookRequestCard(r, ::replace) { requests = requests?.filterNot { it.id == r.id } } }
     }
     val pad = PaddingValues(start = MQ.gutter, end = MQ.gutter, top = 8.dp, bottom = 32.dp)
 
     ScreenScaffold("Book requests", { nav.popBackStack() }) { sp ->
         Box(Modifier.padding(top = sp.calculateTopPadding())) {
-            if (enabled == false) EmptyState(Icons.Filled.LibraryBooks, "Book requests aren’t set up", "Book requests aren’t set up on this server. An admin can add the book downloader in the web app’s settings.")
+            if (enabled == false) EmptyState(Icons.Filled.LibraryBooks, "Book requests aren’t set up", "An admin can add the book downloader in the web app’s settings.")
             else TwoPane(
                 leading = { LazyColumn(contentPadding = pad, verticalArrangement = Arrangement.spacedBy(10.dp), content = searchItems) },
                 trailing = { LazyColumn(contentPadding = pad, verticalArrangement = Arrangement.spacedBy(12.dp), content = listItems) },
@@ -510,7 +525,7 @@ fun BookRequestsScreen(initialQuery: String?) {
             text = { Text("${if (b.authorLine.isEmpty()) "" else "By ${b.authorLine}. "}Marquee finds an ebook copy and adds it to Calibre. Everyone in the house can see the request.", style = T.body, color = C.inkSoft) },
             confirmButton = { TextButton({
                 confirm = null
-                scope.launch {
+                session.scope.launch {
                     failure = null
                     try {
                         val created: BookRequest = session.client!!.post("book-requests", body("provider" to b.provider, "provider_id" to b.providerId, "title" to b.title,

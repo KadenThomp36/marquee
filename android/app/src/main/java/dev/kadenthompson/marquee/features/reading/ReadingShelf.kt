@@ -21,7 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoveDown
 import androidx.compose.material.icons.filled.Search
@@ -31,7 +31,6 @@ import androidx.compose.material.icons.outlined.MoveToInbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -40,7 +39,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,19 +46,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kadenthompson.marquee.design.C
 import dev.kadenthompson.marquee.design.ChipButton
-import dev.kadenthompson.marquee.design.Eyebrow
+import dev.kadenthompson.marquee.design.ErrorState
 import dev.kadenthompson.marquee.design.LibraryFormat
 import dev.kadenthompson.marquee.design.MQ
 import dev.kadenthompson.marquee.design.Poster
+import dev.kadenthompson.marquee.design.SectionHeader
 import dev.kadenthompson.marquee.design.Segmented
 import dev.kadenthompson.marquee.design.Skeleton
 import dev.kadenthompson.marquee.design.StaleFooter
 import dev.kadenthompson.marquee.design.T
-import dev.kadenthompson.marquee.design.mqPanel
 import dev.kadenthompson.marquee.features.common.EmptyLine
 import dev.kadenthompson.marquee.features.common.NavRow
 import dev.kadenthompson.marquee.features.common.OnArtBadge
@@ -88,10 +87,13 @@ import dev.kadenthompson.marquee.net.friendly
 import dev.kadenthompson.marquee.session.LocalSession
 import dev.kadenthompson.marquee.session.LocalSnackbar
 import dev.kadenthompson.marquee.session.rememberRemote
+import dev.kadenthompson.marquee.session.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
 
 fun bookAddBody(r: BookSearchResult, state: ReadingState) = body(
     "hc_id" to r.hcId, "title" to r.title, "author" to r.author, "year" to r.year, "pages" to r.pages, "cover" to r.cover,
@@ -103,7 +105,7 @@ fun bookAddBody(r: BookSearchResult, state: ReadingState) = body(
 fun ReadingShelf(query: String) {
     val session = LocalSession.current
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
+    val scope = session.scope
     val snackbar = LocalSnackbar.current
     val haptic = LocalHapticFeedback.current
     val shelves = rememberRemote<ReadingShelves>("reading", true, session.readingRevision) { it.get("reading") }
@@ -113,6 +115,7 @@ fun ReadingShelf(query: String) {
     var books by remember { mutableStateOf<List<BookSearchResult>>(emptyList()) }
     var manga by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<ProgressTarget?>(null) }
 
     suspend fun loadActive() { active = runCatching { session.client?.get<ActiveSessionsResponse>("reading/active")?.sessions }.getOrNull() ?: active }
@@ -120,7 +123,8 @@ fun ReadingShelf(query: String) {
     LaunchedEffect(addQuery, kind) {
         searchError = null
         val q = addQuery.trim()
-        if (q.length < 3) { books = emptyList(); manga = emptyList(); return@LaunchedEffect }
+        if (q.length < 3) { books = emptyList(); manga = emptyList(); searching = false; return@LaunchedEffect }
+        searching = true
         delay(450)
         val c = session.client ?: return@LaunchedEffect
         try {
@@ -133,6 +137,7 @@ fun ReadingShelf(query: String) {
             ensureActive()   // a newer query replaced this one; its results stand
             books = emptyList(); manga = emptyList(); searchError = e.friendly
         }
+        searching = false
     }
 
     // `k` pins the shelf for work that outlives a tap: the Books/Manga switch can move meanwhile
@@ -151,7 +156,7 @@ fun ReadingShelf(query: String) {
         if (total != null && next >= total) { target = ProgressTarget(item, k, live(item)); return@launch }
         haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
         patch(item, progress = next)
-        try { session.client?.send("${k.path}/${item.id}/state", body("progress" to next)) }
+        try { session.progressWrites.withLock { session.client?.send("${k.path}/${item.id}/state", body("progress" to next)) } }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             // take back only this tap's step, since a later one may have landed; offline the refresh can't put it right
@@ -161,14 +166,20 @@ fun ReadingShelf(query: String) {
                 withSections(v, t.first.put(undone, t.third.first, t.third.second), k)
             }
             shelves.refresh()
-            snackbar.showSnackbar(e.friendly)
+            session.handle(e)
+            snackbar.say("Couldn't save: ${e.friendly}")
         }
     }
 
     fun move(item: ReadingItem, state: ReadingState) = scope.launch {
+        val k = kind
+        val from = shelves.value?.let { sectionsOf(it, k).take(item.id)?.third }
         patch(item, state)
-        runCatching { session.client?.send("${kind.path}/${item.id}/state", body("state" to state.key)) }.onFailure { snackbar.showSnackbar(it.friendly) }
-        session.noteReading()
+        try { session.client?.send("${k.path}/${item.id}/state", body("state" to state.key)); session.noteReading() }
+        catch (e: Exception) {
+            if (from != null) shelves.mutate { v -> val t = sectionsOf(v, k).take(item.id); if (t == null) v else withSections(v, t.first.put(item, from.first, from.second), k) }
+            session.handle(e); snackbar.say("Couldn't save: ${e.friendly}")
+        }
     }
 
     fun remove(item: ReadingItem) = scope.launch {
@@ -182,12 +193,12 @@ fun ReadingShelf(query: String) {
         takeOff()
         try { session.client?.send("${k.path}/${item.id}/state", body("state" to "none")) }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { putBack(); snackbar.showSnackbar(e.friendly); return@launch }
+        catch (e: Exception) { putBack(); session.handle(e); snackbar.say("Couldn't save: ${e.friendly}"); return@launch }
         val restore = body("state" to (item.readingState?.key ?: spot?.first?.key ?: "want"), "progress" to item.progress, "rating" to item.ratingValue,
             "mode" to item.mode, "started_at" to item.startedAt, "finished_at" to item.finishedAt)
         var message = "Removed ${item.displayTitle}"
         // a failed undo offers Undo again: the progress, rating and dates now live only here
-        while (snackbar.showSnackbar(message, "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+        while (snackbar.say(message, "Undo") == SnackbarResult.ActionPerformed) {
             putBack()
             try { session.client?.send("${k.path}/${item.id}/restore", restore); break }
             catch (e: CancellationException) { throw e }
@@ -195,13 +206,9 @@ fun ReadingShelf(query: String) {
         }
     }
 
-    fun addBook(r: BookSearchResult, s: ReadingState) = scope.launch {
-        runCatching { session.client?.send("books/add", bookAddBody(r, s)) }.onFailure { snackbar.showSnackbar(it.friendly) }
-        addQuery = ""; shelves.refresh()
-    }
-    fun addManga(r: MangaSearchResult, s: ReadingState) = scope.launch {
-        runCatching { session.client?.send("manga/add", body("id" to r.id, "state" to s.key)) }.onFailure { snackbar.showSnackbar(it.friendly) }
-        addQuery = ""; shelves.refresh()
+    fun add(path: String, what: JsonObject, undo: () -> Unit) = scope.launch {
+        try { session.client?.send(path, what); addQuery = ""; session.noteReading() }
+        catch (e: Exception) { undo(); session.handle(e); snackbar.say("Couldn't add it: ${e.friendly}") }
     }
 
     PullToRefreshBox(shelves.refreshing, { shelves.refresh(); scope.launch { loadActive() } }, Modifier.fillMaxSize()) {
@@ -215,18 +222,20 @@ fun ReadingShelf(query: String) {
                         ChipButton("Stats", Icons.AutoMirrored.Filled.ShowChart) { nav.push(ReadingStatsRoute) }
                     }
                     active.forEach { s -> LiveStrip(s) { target = sectionsOf(shelves.value ?: ReadingShelves()).all.firstOrNull { it.id == s.itemId }?.let { ProgressTarget(it, s.readingKind, s) } ?: ProgressTarget(s, null) } }
-                    FilterField(addQuery, { addQuery = it }, if (kind == ReadingKind.BOOK) "Add a book — search Hardcover" else "Add manga · manhwa · manhua", icon = Icons.Filled.Search)
+                    FilterField(addQuery, { addQuery = it }, if (kind == ReadingKind.BOOK) "Add a book" else "Add manga, manhwa or manhua", icon = Icons.Filled.Search)
                     if (kind == ReadingKind.BOOK && addQuery.isEmpty() && session.bookRequestConfig?.isEnabled == true)
-                        NavRow(Icons.Outlined.MoveToInbox, "Request a book for Calibre") { nav.push(BookRequestsRoute()) }
+                        NavRow(Icons.Outlined.MoveToInbox, "Request an ebook") { nav.push(BookRequestsRoute()) }
                 }
             }
-            if (addQuery.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { Eyebrow("Results") }
-                searchError?.let { e -> item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(e) } }
-                if (kind == ReadingKind.BOOK) items(books, key = { "b${it.hcId}" }) { r ->
-                    AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(" · "), r.communityRating, { nav.push(BookRoute(r.hcId, preview = true)) }) { st, _ -> addBook(r, st) }
-                } else items(manga, key = { "m${it.id}" }) { r ->
-                    AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin, r.year?.toString()).joinToString(" · "), r.score, { nav.push(MangaRoute(r.id)) }) { st, _ -> addManga(r, st) }
+            if (addQuery.trim().length >= 3) {
+                val none = if (kind == ReadingKind.BOOK) books.isEmpty() else manga.isEmpty()
+                if (none && searching) items(3) { Skeleton(height = 160.dp) }
+                else if (searchError != null) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine(searchError ?: "") }
+                else if (none) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine("Nothing found for “${addQuery.trim()}”.") }
+                if (kind == ReadingKind.BOOK) items(books.distinctBy { it.hcId }, key = { "b${it.hcId}" }) { r ->
+                    AddableTile(r.cover, r.displayTitle, listOfNotNull(r.author, r.year?.toString()).joinToString(", "), r.communityRating, { nav.push(BookRoute(r.hcId, preview = true)) }) { st, undo -> add("books/add", bookAddBody(r, st), undo) }
+                } else items(manga.distinctBy { it.id }, key = { "m${it.id}" }) { r ->
+                    AddableTile(r.cover, r.displayTitle, listOfNotNull(r.origin?.replaceFirstChar { it.uppercase() }, r.year?.toString()).joinToString(", "), r.score, { nav.push(MangaRoute(r.id)) }) { st, undo -> add("manga/add", body("id" to r.id, "state" to st.key), undo) }
                 }
             }
             val v = shelves.value
@@ -236,7 +245,7 @@ fun ReadingShelf(query: String) {
                     val items = s.items(st).filter { query.isEmpty() || it.displayTitle.contains(query, true) || (it.author?.contains(query, true) ?: false) }
                     if (items.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "h-${st.key}") {
-                            Eyebrow("${if (st == ReadingState.READING) "Reading now" else st.label} · ${items.size}")
+                            SectionHeader(if (st == ReadingState.READING) "Reading now" else st.label, count = "${items.size}")
                         }
                         items(items, key = { "${kind.path}-${it.id}" }) { item ->
                             ReadingTile(item, kind, st, live(item) != null, onIncrement = { increment(item) }, onLog = { target = ProgressTarget(item, kind, live(item)) },
@@ -244,8 +253,9 @@ fun ReadingShelf(query: String) {
                         }
                     }
                 }
-                if (s.all.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine("Nothing on the shelf yet — search above to add your first ${if (kind == ReadingKind.BOOK) "book" else "series"}.") }
-            } else items(6) { Skeleton(height = 160.dp) }
+                if (s.all.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLine("${if (kind == ReadingKind.BOOK) "Books" else "Series"} you add above are kept here, with your progress and stats.") }
+            } else if (shelves.error != null) item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(shelves.error!!) { shelves.refresh() } }
+            else items(6) { Skeleton(height = 160.dp) }
             item(span = { GridItemSpan(maxLineSpan) }) { StaleFooter(shelves.stale && v != null && !shelves.loading) }
         }
     }
@@ -268,7 +278,6 @@ fun LiveStrip(s: ActiveSession, onEnd: () -> Unit) {
     val secs = rememberElapsedSeconds(s.startedAt) ?: 0L
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(C.brassSoft).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(C.brassFill))
         Text(s.title ?: "Reading", style = T.body(14f, 700), color = C.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Text(formatTimer(secs), style = T.numeric, color = C.brass)
         ChipButton("End", on = true, onClick = onEnd)
@@ -280,16 +289,16 @@ fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isL
     val nav = LocalNav.current
     var menu by remember { mutableStateOf(false) }
     Box {
-        Column(Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { nav.push(if (kind == ReadingKind.BOOK) BookRoute(item.id) else MangaRoute(item.id)) }, onLongClick = { menu = true }),
+        Column(Modifier.combinedClickable(onClick = { nav.push(if (kind == ReadingKind.BOOK) BookRoute(item.id) else MangaRoute(item.id)) }, onLongClick = { menu = true }, onLongClickLabel = "More"),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box {
                 Poster(item.cover, Modifier.fillMaxWidth())
                 if (isLive) OnArtBadge("Live", Modifier.align(Alignment.TopStart).padding(6.dp), dot = true)
-                if (item.newChapters > 0) OnArtBadge("+${item.newChapters}", Modifier.align(Alignment.TopEnd).padding(6.dp))
-                item.rating?.takeIf { section == ReadingState.FINISHED }?.let { OnArtBadge("★ $it", Modifier.align(Alignment.TopEnd).padding(6.dp)) }
+                if (item.newChapters > 0) OnArtBadge("${item.newChapters} new", Modifier.align(Alignment.TopEnd).padding(6.dp))
+                item.rating?.takeIf { section == ReadingState.FINISHED }?.let { OnArtBadge("$it", Modifier.align(Alignment.TopEnd).padding(6.dp), icon = Icons.Filled.Star) }
                 val plusOne = item.supportsIncrement(kind) && !isLive
                 if (section == ReadingState.READING) Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp).clip(CircleShape).background(C.brassFill)
-                    .clickable { if (plusOne) onIncrement() else onLog() }, contentAlignment = Alignment.Center) {
+                    .clickable(role = Role.Button) { if (plusOne) onIncrement() else onLog() }, contentAlignment = Alignment.Center) {
                     Icon(if (plusOne) Icons.Filled.Add else Icons.Filled.Tune, if (plusOne) "One more chapter" else "Log progress", tint = C.brassOnFill, modifier = Modifier.size(18.dp))
                 }
             }
@@ -297,10 +306,10 @@ fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isL
             if (section == ReadingState.READING) {
                 Text(item.progressLabel(kind), style = T.caption, color = C.brassBright, maxLines = 1)
                 if (item.total(kind) != null) ProgressBar(item.fraction(kind), height = 4.dp)
-            } else Text(listOfNotNull(if (kind == ReadingKind.BOOK) item.author else item.origin, item.year?.toString()).joinToString(" · "), style = T.caption, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Text(listOfNotNull(if (kind == ReadingKind.BOOK) item.author else item.origin?.replaceFirstChar { it.uppercase() }, item.year?.toString()).joinToString(", "), style = T.caption, color = C.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {
-            DropdownMenuItem({ Text("Log progress…") }, { menu = false; onLog() }, leadingIcon = { Icon(Icons.Filled.Tune, null) })
+            DropdownMenuItem({ Text("Log progress") }, { menu = false; onLog() }, leadingIcon = { Icon(Icons.Filled.Tune, null) })
             ReadingState.entries.filter { it != section && it != ReadingState.FINISHED }.forEach { st ->
                 DropdownMenuItem({ Text("Move to ${st.label}") }, { menu = false; onMove(st) }, leadingIcon = { Icon(Icons.Filled.MoveDown, null) })
             }
@@ -311,25 +320,24 @@ fun ReadingTile(item: ReadingItem, kind: ReadingKind, section: ReadingState, isL
 
 /**
  * A search result that adds straight to Want to read (or Reading). [onAdd]'s second argument unmarks the tile if the add fails.
- * A grid long enough to scroll tiles away passes [isAdded] itself, so the mark outlives the tile.
  */
 @Composable
-fun AddableTile(cover: String?, title: String, subtitle: String, score: Double?, onOpen: () -> Unit, badge: String? = null, isAdded: Boolean? = null, onAdd: (ReadingState, () -> Unit) -> Unit) {
+fun AddableTile(cover: String?, title: String, subtitle: String, score: Double?, onOpen: () -> Unit, badge: String? = null, onAdd: (ReadingState, () -> Unit) -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    var tapped by remember { mutableStateOf(false) }
-    val added = isAdded ?: tapped
+    // Saved, so it's still ticked after scrolling away and back.
+    var added by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpen), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
             Poster(cover, Modifier.fillMaxWidth())
             badge?.let { OnArtBadge(it, Modifier.align(Alignment.TopStart).padding(6.dp)) }
             score?.takeIf { it > 0 }?.let { OnArtBadge(LibraryFormat.one(it), Modifier.align(Alignment.TopEnd).padding(6.dp), icon = Icons.Filled.Star) }
             Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill).clickable(enabled = !added) { menu = true }, contentAlignment = Alignment.Center) {
-                    Icon(if (added) Icons.Filled.ChevronRight else Icons.Filled.Add, "Add $title", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(18.dp))
+                Box(Modifier.size(34.dp).clip(CircleShape).background(if (added) C.panelRaised else C.brassFill).clickable(enabled = !added, role = Role.Button) { menu = true }, contentAlignment = Alignment.Center) {
+                    Icon(if (added) Icons.Filled.Check else Icons.Filled.Add, if (added) "Added" else "Add $title", tint = if (added) C.brass else C.brassOnFill, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(menu, { menu = false }, containerColor = C.panelRaised) {
                     listOf(ReadingState.WANT, ReadingState.READING, ReadingState.FINISHED).forEach { st ->
-                        DropdownMenuItem({ Text(st.label) }, { menu = false; tapped = true; onAdd(st) { tapped = false } })
+                        DropdownMenuItem({ Text(st.label) }, { menu = false; added = true; onAdd(st) { added = false } })
                     }
                 }
             }
