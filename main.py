@@ -1079,7 +1079,7 @@ async def json_body(request: Request):
 
 @app.exception_handler(httpx.HTTPError)
 async def upstream_down(request: Request, exc):
-    # 504, not 503: the web app reads 502 and 503 as "Marquee is restarting"
+    # 504, not 503: older web pages read 502 and 503 as "Marquee is restarting"
     log.warning("%s %s: %s", request.method, request.url.path, _err_text(exc))
     return JSONResponse({"detail": "A service Marquee gets this from isn't answering. Try again in a minute."},
                         status_code=504)
@@ -9956,7 +9956,7 @@ def service_worker():
 
 # ---------------------------------------------------------------- games (opt-in)
 # Video games, per-user opt-in like reading (users.features {"games": 1}). Catalogue and
-# art come from IGDB (Twitch client credentials, admin-set in Settings › Household). Play
+# art come from IGDB (Twitch client credentials, admin-set in Settings › Admin). Play
 # can arrive three ways: logged by hand, Riot match history (League of Legends + TFT,
 # one game_sessions row per match) and Steam playtime deltas. game_states.minutes is the
 # running total for a game; every session that lands adds its minutes to it, deleting
@@ -10015,7 +10015,7 @@ def igdb(endpoint, query, creds=None, raise_errors=False):
     creds = creds or igdb_creds()
     if not creds:
         if raise_errors:
-            raise HTTPException(503, "Game search isn't set up. An admin adds the IGDB key in Settings › Household.")
+            raise HTTPException(503, "Game search isn't set up. An admin adds the IGDB key on the web, in Settings › Admin.")
         return None
     cid, secret = creds
     for attempt in (0, 1):
@@ -11215,7 +11215,7 @@ def steam_get(path, **params):
     with db() as con:
         key = setting(con, "steam_api_key")
     if not key:
-        raise HTTPException(503, "Steam isn't set up. An admin adds the key in Settings › Household.")
+        raise HTTPException(503, "Steam isn't set up. An admin adds the key on the web, in Settings › Admin.")
     r = httpx.get(f"{STEAM_API}{path}", params={"key": key, "format": "json", **params}, timeout=20)
     if r.status_code in (401, 403):
         raise HTTPException(502, "Steam refused the API key")
@@ -11793,7 +11793,7 @@ def games_link(provider: str, user=Depends(current_user), body=Depends(json_body
         with db() as con:
             key = setting(con, "riot_api_key")
         if not key:
-            raise HTTPException(503, "Riot isn't set up. An admin adds the key in Settings › Household.")
+            raise HTTPException(503, "Riot isn't set up. An admin adds the key on the web, in Settings › Admin.")
         puuid, disp = riot_resolve(str(body.get("riot_id") or "").strip(), region)
         with db() as con:
             con.execute("""INSERT OR REPLACE INTO game_accounts(user_id,provider,account_id,display,region,key_fp,
