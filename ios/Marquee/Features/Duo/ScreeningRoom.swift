@@ -613,6 +613,9 @@ private struct ShowtimeClock: View {
                       glow: Color.mqBrassFill.opacity(done ? 0.8 : 0.3), glowRadius: done ? 12 : 4) {
                 Text(elapsed.map(Self.clock) ?? "0:00")
                     .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
+                    // Past ten hours it has two more digits than the ring was sized for.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .monospacedDigit()
                     .foregroundStyle(Color.mqInk)
                     .contentTransition(.numericText())
@@ -662,6 +665,9 @@ private struct SessionClock: View {
             ClockRing(fraction: fraction, diameter: diameter) {
                 Text(ShowtimeClock.clock(elapsed))
                     .font(MarqueeFont.body(diameter * 0.2, .bold, relativeTo: .largeTitle))
+                    // Past ten hours it has two more digits than the ring was sized for.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .monospacedDigit()
                     .foregroundStyle(Color.mqInk)
                 Text(session.total == nil ? "this session"

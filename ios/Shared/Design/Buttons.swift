@@ -11,6 +11,9 @@ public struct MarqueePrimaryButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.mqHeadline)
+            // The largest text sizes on a narrow screen: smaller beats cut off.
+            .minimumScaleFactor(0.6)
+            .multilineTextAlignment(.center)
             .foregroundStyle(Color.mqBrassOnFill)
             .padding(.vertical, 15)
             .padding(.horizontal, 20)
