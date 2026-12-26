@@ -3,6 +3,8 @@ import SwiftUI
 /// What the sheet did, so the screen behind it can update in place.
 enum ReadingProgressOutcome {
     case progress(Int)
+    /// Another unit, saved as it was picked. The sheet stays open.
+    case unit(ProgressMode)
     case finished(Int)
     case sessionEnded(Int)
     case discarded
@@ -11,19 +13,25 @@ enum ReadingProgressOutcome {
 /// "Where did you get to?" — one sheet for every way progress gets logged: from the
 /// detail page, a shelf card, Home's Continue reading rail, or the end of a session.
 ///
-/// A big readout in the unit you track the title in, a track to drag, chips for the
-/// common jumps, and the number itself to tap for an exact position. Finishing is a
+/// A big readout in the unit you track the title in, the switch for that unit, a track
+/// to drag, chips for the common jumps, and the number itself to tap for an exact position. Finishing is a
 /// separate, deliberate button that only appears once you're at the end — one tap
 /// never finishes a book. Ending a session shows that session's own numbers above
 /// Save, and discarding one asks first.
 struct ReadingProgressSheet: View {
-    let target: ReadingProgressTarget
-    let onSaved: (ReadingProgressOutcome) async -> Void
+    /// The title, in the unit picked here if one was.
+    @State private var target: ReadingProgressTarget
+    private let onSaved: (ReadingProgressOutcome) async -> Void
 
     @Environment(Session.self) private var appSession
     @Environment(\.dismiss) private var dismiss
-    @State private var position = 0
-    @State private var prepared = false
+    /// Where the track is, in the unit shown.
+    @State private var position: Int
+    /// The same place as the server stores it, when that's known exactly. Another unit is a
+    /// new way to show it, so switching mustn't round it.
+    @State private var exact: Int
+    /// The last unit still being saved. The next one waits, or they could land out of order.
+    @State private var savingUnit: Task<Void, Never>?
     @State private var typing = false
     /// What's been typed so far. Starts empty: digits added to the number already there turn
     /// "433" into 410433, which the end of the book then cuts to finished.
@@ -34,6 +42,14 @@ struct ReadingProgressSheet: View {
     @State private var confirmingDiscard = false
     @State private var summary: String?
     @State private var savedTick = 0
+
+    init(target: ReadingProgressTarget,
+         onSaved: @escaping (ReadingProgressOutcome) async -> Void) {
+        _target = State(initialValue: target)
+        _position = State(initialValue: target.display(target.progress))
+        _exact = State(initialValue: target.progress)
+        self.onSaved = onSaved
+    }
 
     private var upper: Int? { target.displayTotal }
     private var isLive: Bool { target.live != nil }
@@ -46,7 +62,7 @@ struct ReadingProgressSheet: View {
     private var canFinishHere: Bool {
         guard target.kind == .book, !reachedEnd, let upper, upper > 0, target.canonicalTotal != nil
         else { return false }
-        return position != target.display(target.progress) && position * 2 >= upper
+        return storedPosition != target.progress && position * 2 >= upper
     }
     /// Close to the last page of a book that doesn't know where its story ends: the
     /// story may well be over already.
@@ -59,12 +75,13 @@ struct ReadingProgressSheet: View {
         NavigationStack {
             MarqueeScreen {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 13) {
                         if let summary {
                             summaryView(summary)
                         } else {
                             if isLive { sessionStrip }
                             readout
+                            if target.availableModes.count > 1 { unitPicker }
                             track
                             chips
                             if let failure {
@@ -103,11 +120,6 @@ struct ReadingProgressSheet: View {
             Button("Keep it running", role: .cancel) {}
         } message: {
             Text("Nothing from it will be logged, and your progress stays where it was.")
-        }
-        .onAppear {
-            guard !prepared else { return }
-            position = target.display(target.progress)
-            prepared = true
         }
         .onChange(of: position) { _, new in
             let clamped = clamp(new)
@@ -169,13 +181,27 @@ struct ReadingProgressSheet: View {
         }
     }
 
+    private var unitPicker: some View {
+        Picker("Count in", selection: Binding(get: { target.mode }, set: { choose($0) })) {
+            ForEach(target.availableModes, id: \.self) { mode in
+                switch mode {
+                case .pages: Text("Pages").tag(mode)
+                case .pct: Text("%").accessibilityLabel("Percent").tag(mode)
+                case .chapters: Text("Chapters").tag(mode)
+                }
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
     private var caption: String {
         switch target.mode {
         case .pct:
-            return target.canonicalTotal.map { "page \(target.stored(position)) of \($0)" } ?? ""
+            let unit = target.kind == .book ? "page" : "chapter"
+            return target.canonicalTotal.map { "\(unit) \(storedPosition) of \($0)" } ?? ""
         case .chapters:
             guard let upper else { return target.unitName(position) }
-            if target.kind == .book { return "of \(upper) chapters, page \(target.stored(position))" }
+            if target.kind == .book { return "of \(upper) chapters, page \(storedPosition)" }
             return "of \(upper) chapters"
         case .pages:
             if target.endKnown, let upper { return "of \(upper) pages of story" }
@@ -389,7 +415,30 @@ struct ReadingProgressSheet: View {
     /// Untouched means untouched: hand the stored value back so display rounding
     /// can't move it.
     private var storedPosition: Int {
-        position == target.display(target.progress) ? target.progress : target.stored(position)
+        position == target.display(exact) ? exact : target.stored(position)
+    }
+
+    /// Counts this title in another unit from now on, here and everywhere else. Saved at
+    /// once: it's how the title is shown, not part of the progress Save sends.
+    private func choose(_ mode: ProgressMode) {
+        guard mode != target.mode, let client = appSession.client else { return }
+        typing = false
+        fieldFocused = false
+        failure = nil
+        exact = storedPosition
+        target.rawMode = mode.rawValue
+        position = target.display(exact)
+        let path = "\(target.kind.path)/\(target.itemID)/state"
+        let previous = savingUnit
+        savingUnit = Task {
+            await previous?.value
+            do {
+                try await client.post(path, body: ReadingStateRequest(mode: mode), as: Empty.self)
+                await onSaved(.unit(mode))
+            } catch {
+                failure = "Couldn't save the unit, so it goes back when you close this."
+            }
+        }
     }
 
     private func save() async {

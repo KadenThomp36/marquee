@@ -288,15 +288,6 @@ struct ReadingDetailScreen: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Update progress")
 
-            if availableModes.count > 1 {
-                Picker("Progress mode", selection: Binding(
-                    get: { mode },
-                    set: { value in Task { await save(ReadingStateRequest(mode: value)) } })) {
-                    ForEach(availableModes, id: \.self) { Text(label(for: $0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            }
-
             HStack(spacing: 10) {
                 Text(progressHint)
                     .font(.mqSub)
@@ -309,7 +300,7 @@ struct ReadingDetailScreen: View {
                 .buttonStyle(.mqChip)
                 .accessibilityLabel("Back one")
 
-                // Tap the number for the full sheet: a track, jumps, exact entry.
+                // Tap the number for the full sheet: the unit, a track, jumps, exact entry.
                 Button { openProgress() } label: {
                     Text(displayedProgress)
                         .font(MarqueeFont.body(17, .bold, relativeTo: .title3))
@@ -335,24 +326,6 @@ struct ReadingDetailScreen: View {
         }
     }
 
-    private var availableModes: [ProgressMode] {
-        if kind == .book {
-            var modes: [ProgressMode] = [.pages]
-            if item?.pages != nil { modes.append(.pct) }
-            if item?.chapters != nil, item?.pages != nil { modes.append(.chapters) }
-            return modes
-        }
-        return total != nil ? [.chapters, .pct] : [.chapters]
-    }
-
-    private func label(for mode: ProgressMode) -> String {
-        switch mode {
-        case .pages: "Pages"
-        case .pct: "%"
-        case .chapters: "Chapters"
-        }
-    }
-
     private var fraction: Double {
         guard let total, total > 0 else { return 0 }
         return min(1, Double(state?.progress ?? 0) / Double(total))
@@ -371,7 +344,7 @@ struct ReadingDetailScreen: View {
     private var progressHint: String {
         guard let total else { return kind.unit.capitalizedFirst }
         switch mode {
-        case .pct: return "\(kind.unit.capitalizedFirst) \(state?.progress ?? 0) of \(total)"
+        case .pct: return "\(kind == .book ? "Page" : "Chapter") \(state?.progress ?? 0) of \(total)"
         case .chapters where kind == .book:
             return "Of \(item?.chapters ?? 0) chapters, \(Int((fraction * 100).rounded()))%"
         default:

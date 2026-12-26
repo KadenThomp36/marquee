@@ -323,6 +323,9 @@ struct WatchNextScreen: View {
         switch outcome {
         case .progress(let value):
             updateReading(railID) { $0.progress = value }
+        case .unit(let mode):
+            updateReading(railID) { $0.mode = mode.rawValue }
+            return
         case .sessionEnded(let value):
             updateReading(railID) { $0.progress = max(value, $0.progress ?? 0) }
         case .finished:

@@ -460,6 +460,14 @@ struct ReadingShelfScreen: View {
     /// The sheet saved something — reflect it without a refetch where we can.
     private func apply(_ outcome: ReadingProgressOutcome, to target: ReadingProgressTarget) async {
         switch outcome {
+        case .unit(let mode):
+            shelves.mutate { value in
+                patchByID(&value, kind: target.kind, id: target.itemID) { $0.mode = mode.rawValue }
+            }
+            if let live = target.live, let index = active.firstIndex(where: { $0.id == live.id }) {
+                active[index].mode = mode.rawValue
+            }
+            return
         case .progress(let value), .sessionEnded(let value):
             shelves.mutate { value2 in
                 patchByID(&value2, kind: target.kind, id: target.itemID) { item in

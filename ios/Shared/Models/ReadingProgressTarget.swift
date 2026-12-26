@@ -17,7 +17,8 @@ struct ReadingProgressTarget: Identifiable, Equatable {
     var storyEnd: Int?
     /// A manga's chapter count, or a book's table-of-contents length.
     let chapters: Int?
-    let rawMode: String?
+    /// The unit saved for this title. The sheet changes it when the reader picks another.
+    var rawMode: String?
     /// Set when this sheet is ending a live session.
     let live: ActiveSession?
     /// Chapter number → title, when the book has a TOC or the series a chapter list.
@@ -80,6 +81,13 @@ struct ReadingProgressTarget: Identifiable, Equatable {
         case .pages:
             return natural
         }
+    }
+
+    /// The units this title can be counted in, given what's known about it.
+    var availableModes: [ProgressMode] {
+        guard kind == .book else { return canonicalTotal == nil ? [.chapters] : [.chapters, .pct] }
+        guard (pages ?? 0) > 0 else { return [.pages] }
+        return (chapters ?? 0) > 0 ? [.pages, .pct, .chapters] : [.pages, .pct]
     }
 
     /// The top of the track in display units.
