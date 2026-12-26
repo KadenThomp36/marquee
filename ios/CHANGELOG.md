@@ -1,5 +1,22 @@
 # iOS changelog
 
+## 1.0 (7) — widgets, the Lock Screen and Settings (2026-12-25)
+
+Same servers as build 6.
+
+- The small Up Next widget's poster fills the widget instead of floating inside a border.
+- The medium Currently Reading widget no longer cuts off its first title, and the small one has
+  room for a full title. Tapping a title opens that book or series.
+- Lock Screen widgets open the show or book they name, instead of just the app.
+- A download on the Lock Screen says "15 min left" instead of "00:14:40 left", and its
+  percentage fits the folding iPhone's narrow island.
+- Shortcuts lists each Marquee shortcut once instead of twice.
+- Settings shows three devices with "Show all" for the rest, so a long list of sign-ins no longer
+  buries everything below it.
+- Folio's readers and pairing code fit at the largest text sizes.
+- A person with no credits says so, instead of "Filmography 0".
+- After unpairing, the next person to sign in starts on Next.
+
 ## 1.0 (6) — two crashes fixed, and a full tidy-up (2026-12-25)
 
 Works with any server on web build `20261011a` or newer. On `20261225c` or newer, Hardcover
